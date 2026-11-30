@@ -33,6 +33,7 @@ const TEXT = {
   install: "install viewer",
   installIos: "tap Share, then Add to Home Screen",
   installMac: "choose File, then Add to Dock",
+  credit: "by Christopher DeFoe",
 };
 
 // Accessibility mode: the same switch as the map's own (skycake-a11y), so they agree; it also raises the start screen's
@@ -239,7 +240,7 @@ async function startScreen(manifest: Manifest) {
     syncInstall();
   });
   const headRow = el("div", { className: "head-row" }, el("h1", { textContent: TEXT.choose }), el("div", { className: "head-links" }, el("a", { className: "tutorial-link", href: "?tutorial=1", textContent: TEXT.tutorial }), install));
-  const foot = el("p", {}, `${TEXT.notForNavigation} · `, el("a", { href: "help.html", textContent: TEXT.help }), " · ", el("a", { href: "privacy.html", textContent: TEXT.privacy }), " · ", el("a", { href: "terms.html", textContent: TEXT.terms }), " · ", el("a", { href: "accessibility.html", textContent: TEXT.a11yHelp }));
+  const foot = el("p", {}, `${TEXT.notForNavigation} · `, el("a", { href: "help.html", textContent: TEXT.help }), " · ", el("a", { href: "privacy.html", textContent: TEXT.privacy }), " · ", el("a", { href: "terms.html", textContent: TEXT.terms }), " · ", el("a", { href: "accessibility.html", textContent: TEXT.a11yHelp }), " · ", el("a", { href: "https://chrisdefoe.com", textContent: TEXT.credit }));
   root.replaceChildren(el("section", { className: "areas" }, brand, headRow, steps, list.children.length ? list : el("p", { textContent: "No areas available." }), row, foot));
 }
 
