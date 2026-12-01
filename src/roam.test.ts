@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Procedure } from "./procedure.js";
 import type { Scene } from "./scene.js";
-import { add, fixTags, liftOver, pickAirport, placeOrder, raiseNow, remove, sceneOf, start, TAGS_OPEN_NM, tagOpen, toggleDiagram } from "./roam.js";
+import { add, fixHit, fixTags, liftOver, pickAirport, placeOrder, raiseNow, remove, sceneOf, start, TAGS_OPEN_NM, tagOpen, toggleDiagram } from "./roam.js";
 
 const phx: Procedure[] = JSON.parse(readFileSync(new URL("../data/phoenix/procedures/KPHX.json", import.meta.url), "utf8"));
 const first: Scene = { raise: ["B", "C", "D"], camera: "fit" };
@@ -131,4 +131,17 @@ test("the airplane, then opened tags, then symbols, then the rest", () => {
   const t = (name: string, pri: number, first = false) => ({ name, pri, first: () => first });
   const order = placeOrder([t("tag", 0), t("sym", -1), t("opened", 2, true), t("plane", -2), t("tag2", 1)]).map((x) => x.name);
   assert.deepEqual(order, ["plane", "opened", "sym", "tag", "tag2"]);
+});
+
+test("a tap goes to the nearest fix, not a neighbour whose symbol box reaches it", () => {
+  // A at 0,0 and B 10 px right; a tap on B's point is inside A's padded symbol, but B is nearer.
+  assert.equal(fixHit([10, 0], [{ at: [0, 0] }, { at: [10, 0] }]), 1);
+});
+
+test("a tap on a shown tag picks its fix, even with another fix's point nearer", () => {
+  assert.equal(fixHit([0, -30], [{ at: [0, 0], tag: [-30, -40, 30, -20] }, { at: [5, -28] }]), 0);
+});
+
+test("a tap more than 24 px from every fix and off every tag picks none", () => {
+  assert.equal(fixHit([100, 100], [{ at: [0, 0], tag: [-30, -40, 30, -20] }]), -1);
 });

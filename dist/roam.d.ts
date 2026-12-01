@@ -32,10 +32,6 @@ export declare function toggleDiagram(r: Roam, hasDiagram: (airport: string) => 
 export declare function raiseNow(first: Scene, raised: string[] | null): (Kind | AreaRef)[];
 /** What the viewer shows now: the first scene, plus the diagram while on, plus the shown procedures framed. */
 export declare function sceneOf(r: Roam): Scene;
-/**
- * One tag per fix across all shown procedures: the final's role and altitude win, as within one procedure. A fix is
- * its name at its place, since runway fixes (RW03) share names across airports.
- */
 /** How far above its point a fix's tag sits, px, to clear a symbol h px tall with 2 px to spare between their boxes. */
 export declare const liftOver: (h: number) => number;
 /** The order tags claim space in: by pri (the airplane -2, symbols -1), except a tag that must show (first) goes right
@@ -57,4 +53,17 @@ export declare function tagOpen(o: {
     question: boolean;
     cameraNm: number;
 }): boolean;
+/**
+ * Which fix a tap or pointer at p is on (an index, -1 for none): a shown tag's box (screen px, left top right bottom,
+ * padded 6 px) picks its fix; else the fix whose point is nearest, within 24 px. A symbol sits on its point, so this
+ * covers it, without a neighbour's symbol box claiming a tap on a nearer fix.
+ */
+export declare function fixHit(p: [x: number, y: number], fixes: {
+    at: [x: number, y: number];
+    tag?: [number, number, number, number];
+}[]): number;
+/**
+ * One tag per fix across all shown procedures: the final's role and altitude win, as within one procedure. A fix is
+ * its name at its place, since runway fixes (RW03) share names across airports.
+ */
 export declare function fixTags(procedures: Procedure[]): Fix[];

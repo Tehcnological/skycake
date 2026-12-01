@@ -74,10 +74,6 @@ export function sceneOf(r: Roam): Scene {
 
 const RANK: Record<Segment, number> = { final: 0, common: 1, transition: 2, missed: 3, vectors: 4 };
 
-/**
- * One tag per fix across all shown procedures: the final's role and altitude win, as within one procedure. A fix is
- * its name at its place, since runway fixes (RW03) share names across airports.
- */
 /** How far above its point a fix's tag sits, px, to clear a symbol h px tall with 2 px to spare between their boxes. */
 export const liftOver = (h: number) => h / 2 + 7;
 
@@ -99,6 +95,26 @@ export function tagOpen(o: { kind: FixKind | null | undefined; highlighted: bool
   return !o.kind || o.highlighted || o.pointed || o.question || o.cameraNm < TAGS_OPEN_NM;
 }
 
+/**
+ * Which fix a tap or pointer at p is on (an index, -1 for none): a shown tag's box (screen px, left top right bottom,
+ * padded 6 px) picks its fix; else the fix whose point is nearest, within 24 px. A symbol sits on its point, so this
+ * covers it, without a neighbour's symbol box claiming a tap on a nearer fix.
+ */
+export function fixHit(p: [x: number, y: number], fixes: { at: [x: number, y: number]; tag?: [number, number, number, number] }[]): number {
+  const onTag = fixes.findIndex(({ tag: b }) => b && p[0] > b[0] - 6 && p[0] < b[2] + 6 && p[1] > b[1] - 6 && p[1] < b[3] + 6);
+  if (onTag >= 0) return onTag;
+  let best = -1, bestD = 24;
+  fixes.forEach(({ at }, i) => {
+    const d = Math.hypot(at[0] - p[0], at[1] - p[1]);
+    if (d < bestD) [best, bestD] = [i, d];
+  });
+  return best;
+}
+
+/**
+ * One tag per fix across all shown procedures: the final's role and altitude win, as within one procedure. A fix is
+ * its name at its place, since runway fixes (RW03) share names across airports.
+ */
 export function fixTags(procedures: Procedure[]): Fix[] {
   const tags = new Map<string, Fix>();
   for (const p of procedures) {
