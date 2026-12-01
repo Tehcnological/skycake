@@ -48,6 +48,19 @@ export function cifpPositions(lines: string[]): Map<string, [number, number]> {
   return at;
 }
 
+/** Waypoint types from the CIFP's enroute and terminal waypoint records, keyed like cifpPositions: W an RNAV waypoint,
+ * R a named intersection, C both. */
+export function cifpWaypointTypes(lines: string[]): Map<string, string> {
+  const types = new Map<string, string>();
+  for (const l of lines) {
+    if (l[0] !== "S") continue;
+    const sec = l[4] === "P" ? `P${l[12]}` : l.slice(4, 6);
+    const key = sec === "PC" ? `${sec}|${l.slice(6, 10).trim()}|${l.slice(13, 18).trim()}` : sec === "EA" ? `${sec}|${l.slice(13, 18).trim()}|${l.slice(19, 21)}` : null;
+    if (key && !types.has(key)) types.set(key, l[26]);
+  }
+  return types;
+}
+
 /** The key cifpPositions files a leg's fix under. */
 export function cifpFixKey(l: string, airport: string, fix: string): string {
   const sec = l.slice(36, 38);

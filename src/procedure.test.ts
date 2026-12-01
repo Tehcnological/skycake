@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { airportsOffMap, clipPath, constraint, parseProcedures, type Point, type Procedure } from "./procedure.js";
+import { airportsOffMap, clipPath, constraint, legKind, legSpeed, parseProcedures, type Point, type Procedure } from "./procedure.js";
 import type { AirspaceFile, Bounds } from "./airspace.js";
-import { nm } from "./cifp.js";
+import { cifpWaypointTypes, nm } from "./cifp.js";
 
 // KPHX ILS RWY 25L from CIFP 2611, with its fixes.
 const CIFP = String.raw`
@@ -398,4 +398,40 @@ test("built Miami data: the Keys up to Palm Beach, the sea at sea level, Fort My
   assert.ok(lo === 0 && hi > 10 && hi < 400, `${lo} to ${hi}`);
   // The TAC stops above its Florida Keys inset, which is not drawn where the Keys are.
   assert.ok(f.charts.tac!.bounds.s > 25.478);
+});
+
+// Real CIFP 2612 legs: speed limits (at or below, at or above, at), a VOR and an NDB as the leg's fix, and a fly-by
+// RNAV waypoint with its record.
+const SPEED_BELOW = "SCANP CYXXCYEMADEE74KONAH 010KONAHK1EA0E       IF                                 + 16000     18000270               -     055052607";
+const SPEED_ABOVE = "SUSAP KIAHK4EDOOBI35ALL   020HHARTK4PC0E       TF                                 B 1300010000     230               +     219542506";
+const SPEED_AT = "SCANP PAFAPAEHRDNG46RW20R 020ROAADPAPC0EY      TF                                 B 0650005000     210                     076212310";
+const VOR_LEG = "SCANP PAAQPADPALMR54RW16  020BGQ  PAD 0VE  R   DF                                 + 04000                                  056601812";
+const NDB_LEG = "SCANP PACDPADCHUNA21RW08  020ELF  PADB0N   L   CFYCDB PA      3332001828000100D                                            061842010";
+const QAQCE = "SUSAP KPHXK2CQAQCE K20    W     N33255124W112184374                       E0097     NAR           QAQCE(CNF)               879152605";
+const QAQCE_LEG = "SUSAP KPHXK2FI07L  AAVONA 020QAQCEK2PC0E       TF                                 + 04000                           0 DS   887751310";
+
+test("legSpeed reads the speed limit and its descriptor", () => {
+  assert.equal(legSpeed(SPEED_BELOW), "270K-");
+  assert.equal(legSpeed(SPEED_ABOVE), "230K+");
+  assert.equal(legSpeed(SPEED_AT), "210K");
+  assert.equal(legSpeed(VOR_LEG), null);
+});
+
+test("legKind: navaids, fly-over, intersections, fly-by, runways", () => {
+  const lines = [...CIFP.split("\n").filter((l) => l[0] === "S"), QAQCE];
+  const types = cifpWaypointTypes(lines);
+  const leg = (fix: string, seq: string) => lines.find((l) => l.slice(29, 34).trim() === fix && l.slice(26, 29) === seq)!;
+  assert.equal(legKind(VOR_LEG, types, "PAAQ"), "vor");
+  assert.equal(legKind(NDB_LEG, types, "PACD"), "ndb");
+  assert.equal(legKind(leg("POPKE", "060"), types, "KPHX"), "flyover"); // "EY  "
+  assert.equal(legKind(leg("BUDME", "030"), types, "KPHX"), "int"); // PC type R
+  assert.equal(legKind(leg("FIXAR", "020"), types, "KPHX"), "int"); // PC type C: charted as an intersection
+  assert.equal(legKind(QAQCE_LEG, types, "KPHX"), "flyby"); // PC type W
+  assert.equal(legKind(leg("RW25L", "030"), types, "KPHX"), null); // runway
+});
+
+test("ILS 25L fixes carry their kind and speed", () => {
+  const zerlo = ils()!.fixes.find((f) => f.name === "ZERLO")!;
+  assert.equal(zerlo.kind, "int");
+  assert.equal(zerlo.speed, null);
 });

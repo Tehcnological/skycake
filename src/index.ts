@@ -1,7 +1,7 @@
 // skycake: interactive 3D airspace and instrument procedures over real FAA charts. Not for navigation.
 export { mount, LABELS, type Labels, type Options } from "./ui.js";
 export { KINDS, type AirspaceFile, type Area, type Bounds, type ChartName, type Kind } from "./airspace.js";
-export type { Airport, Fix, Path, Point, ProcType, Procedure, Segment } from "./procedure.js";
+export type { Airport, Fix, FixKind, Path, Point, ProcType, Procedure, Segment } from "./procedure.js";
 export type { PlateRef, Scene, Target } from "./scene.js";
 export type { ChartEntry } from "./tpp.js";
 export type { Question } from "./question.js";
