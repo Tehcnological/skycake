@@ -16,7 +16,7 @@ import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeome
 import { groundFt } from "./airclass.js";
 import { clipRing, deepest, feetText, hundreds, inRing, modeOf, shownIn, tappable as canTap } from "./airspace.js";
 import { isTap, twoFingers } from "./gesture.js";
-import { fixTags, tagOpen } from "./roam.js";
+import { fixTags, liftOver, placeOrder, tagOpen } from "./roam.js";
 import { FIX_SVG } from "./symbols.js";
 import { along, flightLine, flightShares } from "./fly.js";
 import { PLANE_GLB } from "./plane.js";
@@ -300,14 +300,14 @@ a11y = false) {
     const place = () => {
         const { clientWidth: w, clientHeight: h } = host;
         const taken = [];
-        for (const t of [...approachTags, ...airportTags, ...airwayTags, ...shelfTags]) {
+        for (const t of [...placeOrder(approachTags), ...airportTags, ...airwayTags, ...shelfTags]) {
             // The airplane's altitude stays with tags off: an airplane question is asked about it. Fix symbols are part of the path.
             let show = (tagsOn || t.el.classList.contains("plane") || t.el.classList.contains("sym")) && t.live();
             if (show) {
                 if (!t.w)
                     [t.w, t.h] = [t.el.offsetWidth, t.el.offsetHeight];
                 v.set(t.at.x, t.at.y * world.scale.y, t.at.z).project(camera);
-                const x = (v.x * 0.5 + 0.5) * w - t.w / 2, y = (-v.y * 0.5 + 0.5) * h - (t.centered ? t.h / 2 : t.h + (t.lift ?? 6));
+                const x = (v.x * 0.5 + 0.5) * w - t.w / 2, y = (-v.y * 0.5 + 0.5) * h - (t.centered ? t.h / 2 : t.h + (t.over ? liftOver(t.over.h || 16) : 6));
                 const box = [x - 2, y - 2, x + t.w + 2, y + t.h + 2];
                 show = v.z < 1 && x > 0 && x + t.w < w && y > 0 && y + t.h < h && !taken.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1]);
                 if (show) {
@@ -1109,8 +1109,12 @@ a11y = false) {
                 tapFn({ area: l?.area.id ?? null, at: fix ?? latLon(p.x, p.z) });
             return tell(l, e);
         }
-        // A tap on a fix opens its tag (a finger has no hover); a tap anywhere else closes it.
-        open(fixUnder(e));
+        // A tap on a fix opens its tag (a finger has no hover), and leaves the airspace under it alone; a tap anywhere else
+        // closes it.
+        const f = fixUnder(e);
+        open(f);
+        if (f)
+            return tell(null, e);
         // A second tap on the same area only hides its label; areas are lowered from the Airspace list.
         if (l && picked === l) {
             picked = null;
@@ -1299,7 +1303,9 @@ a11y = false) {
                         mark.style.opacity = "0.3";
                     sym = addTag(mark, at, -1, () => tNow >= from, approachTags, { centered: true });
                 }
-                const tag = addTag(node, at, f.role === "FAF" || f.role === "MAP" ? 0 : f.role ? 1 : 2, () => tNow >= from && opens(), approachTags, f.kind ? { lift: 12 } : {});
+                // A tag someone asked for (pointed at, tapped, highlighted, a question's answer) shows over nearby symbols.
+                const first = () => lit || question || f === pointedFix || f === openedFix;
+                const tag = addTag(node, at, f.role === "FAF" || f.role === "MAP" ? 0 : f.role ? 1 : 2, () => tNow >= from && opens(), approachTags, { over: sym, first });
                 shownFixes.push({ fix: f, tag, sym });
             }
             // The airplane, at a point or flying a procedure's route; its tag is the altitude.
@@ -1397,7 +1403,7 @@ a11y = false) {
             const at = (lat, lon) => [lat, lon];
             return [
                 ...areas.map((l) => ({ area: l.area.id, name: l.area.name, floor: feetText(l.area.floor, data.ground), ceiling: feetText(l.area.ceiling, data.ground) })),
-                ...shownFixes.filter(({ fix: f, tag }) => tag.live() && seen(X(f.lon), nm(f.ft), Z(f.lat))).map(({ fix: f }) => ({ fix: f.name, name: f.name, at: at(f.lat, f.lon) })),
+                ...shownFixes.filter(({ fix: f, tag, sym }) => (sym ?? tag).live() && seen(X(f.lon), nm(f.ft), Z(f.lat))).map(({ fix: f }) => ({ fix: f.name, name: f.name, at: at(f.lat, f.lon) })),
                 ...data.airports.filter((a) => a.procedures.length && seen(X(a.lon), nm(a.elev), Z(a.lat))).map((a) => ({ airport: a.id, name: a.name, at: at(a.lat, a.lon) })),
             ];
         },

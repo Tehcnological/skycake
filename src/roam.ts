@@ -78,6 +78,16 @@ const RANK: Record<Segment, number> = { final: 0, common: 1, transition: 2, miss
  * One tag per fix across all shown procedures: the final's role and altitude win, as within one procedure. A fix is
  * its name at its place, since runway fixes (RW03) share names across airports.
  */
+/** How far above its point a fix's tag sits, px, to clear a symbol h px tall with 2 px to spare between their boxes. */
+export const liftOver = (h: number) => h / 2 + 7;
+
+/** The order tags claim space in: by pri (the airplane -2, symbols -1), except a tag that must show (first) goes right
+ * after the airplane. Stable, so equal ranks keep their order. */
+export function placeOrder<T extends { pri: number; first?: () => boolean }>(tags: T[]): T[] {
+  const rank = (t: T) => (t.pri > -2 && t.first?.() ? -1.5 : t.pri);
+  return tags.map((t) => [rank(t), t] as const).sort((a, b) => a[0] - b[0]).map(([, t]) => t);
+}
+
 /** Closer than this (camera to the point it looks at, NM), every shown fix's tag opens. */
 export const TAGS_OPEN_NM = 25;
 

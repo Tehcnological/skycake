@@ -36,6 +36,14 @@ export declare function sceneOf(r: Roam): Scene;
  * One tag per fix across all shown procedures: the final's role and altitude win, as within one procedure. A fix is
  * its name at its place, since runway fixes (RW03) share names across airports.
  */
+/** How far above its point a fix's tag sits, px, to clear a symbol h px tall with 2 px to spare between their boxes. */
+export declare const liftOver: (h: number) => number;
+/** The order tags claim space in: by pri (the airplane -2, symbols -1), except a tag that must show (first) goes right
+ * after the airplane. Stable, so equal ranks keep their order. */
+export declare function placeOrder<T extends {
+    pri: number;
+    first?: () => boolean;
+}>(tags: T[]): T[];
 /** Closer than this (camera to the point it looks at, NM), every shown fix's tag opens. */
 export declare const TAGS_OPEN_NM = 25;
 /**

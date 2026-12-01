@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Procedure } from "./procedure.js";
 import type { Scene } from "./scene.js";
-import { add, fixTags, pickAirport, raiseNow, remove, sceneOf, start, TAGS_OPEN_NM, tagOpen, toggleDiagram } from "./roam.js";
+import { add, fixTags, liftOver, pickAirport, placeOrder, raiseNow, remove, sceneOf, start, TAGS_OPEN_NM, tagOpen, toggleDiagram } from "./roam.js";
 
 const phx: Procedure[] = JSON.parse(readFileSync(new URL("../data/phoenix/procedures/KPHX.json", import.meta.url), "utf8"));
 const first: Scene = { raise: ["B", "C", "D"], camera: "fit" };
@@ -121,4 +121,14 @@ test("question open shows every tag", () => assert.equal(tagOpen({ ...shut, ques
 test("no kind keeps today's tag", () => {
   assert.equal(tagOpen({ ...shut, kind: undefined }), true);
   assert.equal(tagOpen({ ...shut, kind: null }), true);
+});
+
+test("a fix's tag clears its symbol at 16 and 22 px, boxes padded 2 px", () => {
+  for (const h of [16, 22]) assert.ok(liftOver(h) - 2 > h / 2 + 2 + 1, String(h));
+});
+
+test("the airplane, then opened tags, then symbols, then the rest", () => {
+  const t = (name: string, pri: number, first = false) => ({ name, pri, first: () => first });
+  const order = placeOrder([t("tag", 0), t("sym", -1), t("opened", 2, true), t("plane", -2), t("tag2", 1)]).map((x) => x.name);
+  assert.deepEqual(order, ["plane", "opened", "sym", "tag", "tag2"]);
 });
