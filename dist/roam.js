@@ -54,6 +54,40 @@ export function sceneOf(r) {
     return scene;
 }
 const RANK = { final: 0, common: 1, transition: 2, missed: 3, vectors: 4 };
+/** How far above its point a fix's tag sits, px, to clear a symbol h px tall with 2 px to spare between their boxes. */
+export const liftOver = (h) => h / 2 + 7;
+/** The order tags claim space in: by pri (the airplane -2, symbols -1), except a tag that must show (first) goes right
+ * after the airplane. Stable, so equal ranks keep their order. */
+export function placeOrder(tags) {
+    const rank = (t) => (t.pri > -2 && t.first?.() ? -1.5 : t.pri);
+    return tags.map((t) => [rank(t), t]).sort((a, b) => a[0] - b[0]).map(([, t]) => t);
+}
+/** Closer than this (camera to the point it looks at, NM), every shown fix's tag opens. */
+export const TAGS_OPEN_NM = 25;
+/**
+ * Whether a fix's text tag opens: far out a fix shows only its symbol. Zoomed in, pointed at or tapped, highlighted by a
+ * lesson, or with a question open (its names are the answers), the tag opens. A fix with no symbol always shows its tag.
+ */
+export function tagOpen(o) {
+    return !o.kind || o.highlighted || o.pointed || o.question || o.cameraNm < TAGS_OPEN_NM;
+}
+/**
+ * Which fix a tap or pointer at p is on (an index, -1 for none): a shown tag's box (screen px, left top right bottom,
+ * padded 6 px) picks its fix; else the fix whose point is nearest, within 24 px. A symbol sits on its point, so this
+ * covers it, without a neighbour's symbol box claiming a tap on a nearer fix.
+ */
+export function fixHit(p, fixes) {
+    const onTag = fixes.findIndex(({ tag: b }) => b && p[0] > b[0] - 6 && p[0] < b[2] + 6 && p[1] > b[1] - 6 && p[1] < b[3] + 6);
+    if (onTag >= 0)
+        return onTag;
+    let best = -1, bestD = 24;
+    fixes.forEach(({ at }, i) => {
+        const d = Math.hypot(at[0] - p[0], at[1] - p[1]);
+        if (d < bestD)
+            [best, bestD] = [i, d];
+    });
+    return best;
+}
 /**
  * One tag per fix across all shown procedures: the final's role and altitude win, as within one procedure. A fix is
  * its name at its place, since runway fixes (RW03) share names across airports.

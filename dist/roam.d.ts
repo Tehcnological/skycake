@@ -1,4 +1,4 @@
-import type { Fix, Procedure, ProcType } from "./procedure.js";
+import type { Fix, FixKind, Procedure, ProcType } from "./procedure.js";
 import type { Kind } from "./airspace.js";
 import type { AreaRef, Camera, ProcedureRef, Scene } from "./scene.js";
 /**
@@ -32,6 +32,36 @@ export declare function toggleDiagram(r: Roam, hasDiagram: (airport: string) => 
 export declare function raiseNow(first: Scene, raised: string[] | null): (Kind | AreaRef)[];
 /** What the viewer shows now: the first scene, plus the diagram while on, plus the shown procedures framed. */
 export declare function sceneOf(r: Roam): Scene;
+/** How far above its point a fix's tag sits, px, to clear a symbol h px tall with 2 px to spare between their boxes. */
+export declare const liftOver: (h: number) => number;
+/** The order tags claim space in: by pri (the airplane -2, symbols -1), except a tag that must show (first) goes right
+ * after the airplane. Stable, so equal ranks keep their order. */
+export declare function placeOrder<T extends {
+    pri: number;
+    first?: () => boolean;
+}>(tags: T[]): T[];
+/** Closer than this (camera to the point it looks at, NM), every shown fix's tag opens. */
+export declare const TAGS_OPEN_NM = 25;
+/**
+ * Whether a fix's text tag opens: far out a fix shows only its symbol. Zoomed in, pointed at or tapped, highlighted by a
+ * lesson, or with a question open (its names are the answers), the tag opens. A fix with no symbol always shows its tag.
+ */
+export declare function tagOpen(o: {
+    kind: FixKind | null | undefined;
+    highlighted: boolean;
+    pointed: boolean;
+    question: boolean;
+    cameraNm: number;
+}): boolean;
+/**
+ * Which fix a tap or pointer at p is on (an index, -1 for none): a shown tag's box (screen px, left top right bottom,
+ * padded 6 px) picks its fix; else the fix whose point is nearest, within 24 px. A symbol sits on its point, so this
+ * covers it, without a neighbour's symbol box claiming a tap on a nearer fix.
+ */
+export declare function fixHit(p: [x: number, y: number], fixes: {
+    at: [x: number, y: number];
+    tag?: [number, number, number, number];
+}[]): number;
 /**
  * One tag per fix across all shown procedures: the final's role and altitude win, as within one procedure. A fix is
  * its name at its place, since runway fixes (RW03) share names across airports.

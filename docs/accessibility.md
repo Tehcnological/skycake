@@ -15,7 +15,7 @@ This document lists every change `skycake` makes in accessibility mode, for site
 |---|---|
 | Higher-contrast text and border defaults: `--sc-soft` `#dedede`, `--sc-muted` `#c0c0c0`, `--sc-dim` `#ababab`, `--sc-frame` `#8a8a8a`, `--sc-edge` `var(--sc-frame)`, and `--sc-accent` `#6aa6e8` (each uses the host site's matching token first if defined) | 1.4.3, 1.4.11 |
 | Focus ring: 3 px in the text color with a dark halo, drawn inside the map's frame | 2.4.7 |
-| Map tags increase to 13 px on opaque dark backgrounds (`#14171c`), fixes get solid borders, and airspace rims and ribs draw 1.5× wider | 1.4.3, 1.4.11 |
+| Map tags increase to 13 px on opaque dark backgrounds (`#14171c`), fixes get solid borders, fix symbols draw at 22 px instead of 16, and airspace rims and ribs draw 1.5× wider | 1.4.3, 1.4.11 |
 | No motion: camera moves jump and tooltips appear immediately (loading spinner slows to 3 s) | 2.2.2, 2.3.3 |
 | Controls are at least 48 px (44 px with the mode off), most control text is at least 16 px, and the phone header (56 px) and tab bar (64 px) are taller | 2.5.8, 1.4.4 |
 | Phone tabs always show full names (even with the mode off) and scroll horizontally when they do not fit | 1.4.10 |

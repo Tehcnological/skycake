@@ -8,6 +8,9 @@ export type Path = {
     seg: Segment;
     pts: Point[];
 };
+/** A fix's chart symbol: fly-by or fly-over RNAV waypoint, VOR, NDB, or ground-based intersection. */
+export type FixKind = "flyby" | "flyover" | "vor" | "ndb" | "int";
+/** kind and speed: missing from procedure data built before they were added. */
 export type Fix = {
     name: string;
     lat: number;
@@ -16,6 +19,8 @@ export type Fix = {
     alt: string | null;
     role: "IAF" | "IF" | "FAF" | "MAP" | null;
     seg: Segment;
+    kind?: FixKind | null;
+    speed?: string | null;
 };
 export type Procedure = {
     airport: string;
@@ -55,6 +60,8 @@ type Row = {
     alt: string | null;
     ft: number | null;
     role: Fix["role"];
+    kind: FixKind | null;
+    speed: string | null;
     angle: number | null;
     /** Recommended navaid, for DME legs. */
     nav?: [number, number];
@@ -66,6 +73,10 @@ export declare function constraint(l: string): {
     alt: string | null;
     ft: number | null;
 };
+/** A leg's speed limit as "210K", with + (at or above) or - (at or below); null without one. */
+export declare function legSpeed(l: string): string | null;
+/** The chart symbol for a leg's fix, from its section, its waypoint description code and its waypoint record's type. */
+export declare function legKind(l: string, types: Map<string, string>, airport: string): FixKind | null;
 /** A flat local grid: nautical miles east and north of the airport. */
 declare function grid(airport: [number, number], variation: number): {
     to: (lat: number, lon: number) => [number, number];

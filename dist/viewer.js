@@ -16,7 +16,8 @@ import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeome
 import { groundFt } from "./airclass.js";
 import { clipRing, deepest, feetText, hundreds, inRing, modeOf, shownIn, tappable as canTap } from "./airspace.js";
 import { isTap, twoFingers } from "./gesture.js";
-import { fixTags } from "./roam.js";
+import { fixHit, fixTags, liftOver, placeOrder, tagOpen } from "./roam.js";
+import { FIX_SVG } from "./symbols.js";
 import { along, flightLine, flightShares } from "./fly.js";
 import { PLANE_GLB } from "./plane.js";
 const FT_PER_NM = 6076;
@@ -289,23 +290,24 @@ a11y = false) {
     const airwayTags = [];
     let approachTags = [];
     let tagsOn = true;
-    const addTag = (node, at, pri, live, list) => {
+    const addTag = (node, at, pri, live, list, more = {}) => {
         tagBox.append(node);
         node.style.visibility = "hidden";
-        list.push({ el: node, at, pri, live, w: 0, h: 0 });
+        list.push({ el: node, at, pri, live, w: 0, h: 0, ...more });
+        return list[list.length - 1];
     };
     const v = new THREE.Vector3();
     const place = () => {
         const { clientWidth: w, clientHeight: h } = host;
         const taken = [];
-        for (const t of [...approachTags, ...airportTags, ...airwayTags, ...shelfTags]) {
-            // The airplane's altitude stays with tags off: an airplane question is asked about it.
-            let show = (tagsOn || t.el.classList.contains("plane")) && t.live();
+        for (const t of [...placeOrder(approachTags), ...airportTags, ...airwayTags, ...shelfTags]) {
+            // The airplane's altitude stays with tags off: an airplane question is asked about it. Fix symbols are part of the path.
+            let show = (tagsOn || t.el.classList.contains("plane") || t.el.classList.contains("sym")) && t.live();
             if (show) {
                 if (!t.w)
                     [t.w, t.h] = [t.el.offsetWidth, t.el.offsetHeight];
                 v.set(t.at.x, t.at.y * world.scale.y, t.at.z).project(camera);
-                const x = (v.x * 0.5 + 0.5) * w - t.w / 2, y = (-v.y * 0.5 + 0.5) * h - t.h - 6;
+                const x = (v.x * 0.5 + 0.5) * w - t.w / 2, y = (-v.y * 0.5 + 0.5) * h - (t.centered ? t.h / 2 : t.h + (t.over ? liftOver(t.over.h || 16) : 6));
                 const box = [x - 2, y - 2, x + t.w + 2, y + t.h + 2];
                 show = v.z < 1 && x > 0 && x + t.w < w && y > 0 && y + t.h < h && !taken.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1]);
                 if (show) {
@@ -794,6 +796,8 @@ a11y = false) {
         }
     });
     let shownFixes = [];
+    // What opens a fix's tag besides zoom and highlight: the mouse over it, a tap or keyboard focus on it, a question open.
+    let pointedFix = null, openedFix = null, focusedFix = null, question = false;
     // Accessibility mode's number badges: their own layer, never hidden behind a tag, so every number on a list is on the map.
     const badgeBox = el("div", "badges");
     badgeBox.setAttribute("aria-hidden", "true");
@@ -896,25 +900,27 @@ a11y = false) {
     };
     // A fix sits at its altitude, so the ground under a tap on it can be miles past it in a tilted view: a tap on a shown
     // fix's tag, or within 24 px of its point, is at the fix.
-    const fixAt = (e) => {
+    const fixUnder = (e) => {
         if (!tagsOn)
             return null;
         const r = renderer.domElement.getBoundingClientRect();
-        let best = null, bestD = 24;
-        for (const { fix, tag } of shownFixes) {
-            if (!tag.live())
-                continue;
-            const b = tag.el.getBoundingClientRect();
-            if (tag.el.style.visibility === "visible" && e.clientX > b.left - 6 && e.clientX < b.right + 6 && e.clientY > b.top - 6 && e.clientY < b.bottom + 6)
-                return [fix.lat, fix.lon];
+        const live = shownFixes.filter(({ tag, sym }) => (sym ?? tag).live());
+        const i = fixHit([e.clientX, e.clientY], live.map(({ tag }) => {
+            const b = tag.el.style.visibility === "visible" ? tag.el.getBoundingClientRect() : null;
             v.set(tag.at.x, tag.at.y * world.scale.y, tag.at.z).project(camera);
-            if (v.z >= 1)
-                continue;
-            const d = Math.hypot(r.left + (v.x * 0.5 + 0.5) * r.width - e.clientX, r.top + (-v.y * 0.5 + 0.5) * r.height - e.clientY);
-            if (d < bestD)
-                [best, bestD] = [fix, d];
-        }
-        return best && [best.lat, best.lon];
+            // Behind the camera, a fix is never the nearest point.
+            const at = v.z < 1 ? [r.left + (v.x * 0.5 + 0.5) * r.width, r.top + (-v.y * 0.5 + 0.5) * r.height] : [Infinity, Infinity];
+            return { at, ...(b && { tag: [b.left, b.top, b.right, b.bottom] }) };
+        }));
+        return i < 0 ? null : live[i].fix;
+    };
+    const fixAt = (e) => {
+        const f = fixUnder(e);
+        return f && [f.lat, f.lon];
+    };
+    const open = (f) => {
+        if (f !== openedFix)
+            [openedFix, dirty] = [f, true];
     };
     const pick = (e) => {
         for (const t of shelfTags) {
@@ -961,10 +967,18 @@ a11y = false) {
     }, { passive: false });
     el3d.addEventListener("pointermove", (e) => {
         usePointer(e);
-        if (e.pointerType === "mouse" && !e.buttons)
+        if (e.pointerType === "mouse" && !e.buttons) {
             tell(pick(e), e);
+            const f = fixUnder(e);
+            if (f !== pointedFix)
+                [pointedFix, dirty] = [f, true];
+        }
     });
-    el3d.addEventListener("pointerleave", () => label(null, 0, 0));
+    el3d.addEventListener("pointerleave", () => {
+        label(null, 0, 0);
+        if (pointedFix)
+            [pointedFix, dirty] = [null, true];
+    });
     // A tap (not a drag): a flat area rises; a raised one is picked, then lowers on the next tap.
     let down = [0, 0], downAt = 0, most = 0;
     let downType = "";
@@ -1087,6 +1101,12 @@ a11y = false) {
                 tapFn({ area: l?.area.id ?? null, at: fix ?? latLon(p.x, p.z) });
             return tell(l, e);
         }
+        // A tap on a fix opens its tag (a finger has no hover), and leaves the airspace under it alone; a tap anywhere else
+        // closes it.
+        const f = fixUnder(e);
+        open(f);
+        if (f)
+            return tell(null, e);
         // A second tap on the same area only hides its label; areas are lowered from the Airspace list.
         if (l && picked === l) {
             picked = null;
@@ -1204,6 +1224,7 @@ a11y = false) {
                 set(l, sc.raised.has(l.area.id));
             world.scale.y = sc.height;
             tagsOn = sc.tags;
+            [pointedFix, openedFix, focusedFix] = [null, null, null];
             void showChart(sc.chart);
             clearRoute();
             unfocus();
@@ -1258,12 +1279,26 @@ a11y = false) {
             shownFixes = [];
             for (const f of fixTags(procs)) {
                 const cls = f.seg === "final" || f.seg === "common" ? "g" : f.seg === "missed" ? "y" : "w";
-                const node = el("div", `tag fix ${cls}${hlFix(f.name) ? " hl" : ""}`, el("b", "", f.name, ...(f.role ? [el("i", "", f.role)] : [])), ...(f.alt ? [el("span", "alt", f.alt)] : []));
-                if (dim(hlFix(f.name) || hlProcs.some((p) => p.fixes.some((x) => x.name === f.name))) < 1)
+                const lit = hlFix(f.name), limits = [f.alt, f.speed].filter(Boolean).join(" ");
+                const node = el("div", `tag fix ${cls}${lit ? " hl" : ""}`, el("b", "", f.name, ...(f.role ? [el("i", "", f.role)] : [])), ...(limits ? [el("span", "alt", limits)] : []));
+                const faded = dim(lit || hlProcs.some((p) => p.fixes.some((x) => x.name === f.name))) < 1;
+                if (faded)
                     node.style.opacity = "0.3";
-                const from = shows.get(f) ?? 0;
-                addTag(node, new THREE.Vector3(X(f.lon), nm(f.ft), Z(f.lat)), f.role === "FAF" || f.role === "MAP" ? 0 : f.role ? 1 : 2, () => tNow >= from, approachTags);
-                shownFixes.push({ fix: f, tag: approachTags[approachTags.length - 1] });
+                const from = shows.get(f) ?? 0, at = new THREE.Vector3(X(f.lon), nm(f.ft), Z(f.lat));
+                const opens = () => tagOpen({ kind: f.kind, highlighted: lit, pointed: f === pointedFix || f === openedFix || f === focusedFix, question, cameraNm: camera.position.distanceTo(controls.target) });
+                // Symbols claim their space before every tag but the airplane's; a fix's tag sits clear above its symbol.
+                let sym;
+                if (f.kind) {
+                    const mark = el("div", `tag sym ${cls}${lit ? " hl" : ""}`);
+                    mark.innerHTML = FIX_SVG[f.kind];
+                    if (faded)
+                        mark.style.opacity = "0.3";
+                    sym = addTag(mark, at, -1, () => tNow >= from, approachTags, { centered: true });
+                }
+                // A tag someone asked for (pointed at, tapped, highlighted, a question's answer) shows over nearby symbols.
+                const first = () => lit || question || f === pointedFix || f === openedFix || f === focusedFix;
+                const tag = addTag(node, at, f.role === "FAF" || f.role === "MAP" ? 0 : f.role ? 1 : 2, () => tNow >= from && opens(), approachTags, { over: sym, first });
+                shownFixes.push({ fix: f, tag, sym });
             }
             // The airplane, at a point or flying a procedure's route; its tag is the altitude.
             const plane = sc.airplane;
@@ -1280,7 +1315,7 @@ a11y = false) {
             }
             if (flight) {
                 // The altitude shows even if the model fails to load: an airplane question is asked about it.
-                addTag(el("div", "tag plane"), planeTagAt, -1, () => true, approachTags);
+                addTag(el("div", "tag plane"), planeTagAt, -2, () => true, approachTags);
                 planeTag = approachTags[approachTags.length - 1];
                 void loadCraft();
             }
@@ -1360,12 +1395,15 @@ a11y = false) {
             const at = (lat, lon) => [lat, lon];
             return [
                 ...areas.map((l) => ({ area: l.area.id, name: l.area.name, floor: feetText(l.area.floor, data.ground), ceiling: feetText(l.area.ceiling, data.ground) })),
-                ...shownFixes.filter(({ fix: f, tag }) => tag.live() && seen(X(f.lon), nm(f.ft), Z(f.lat))).map(({ fix: f }) => ({ fix: f.name, name: f.name, at: at(f.lat, f.lon) })),
+                ...shownFixes.filter(({ fix: f, tag, sym }) => (sym ?? tag).live() && seen(X(f.lon), nm(f.ft), Z(f.lat))).map(({ fix: f }) => ({ fix: f.name, name: f.name, at: at(f.lat, f.lon) })),
                 ...data.airports.filter((a) => a.procedures.length && seen(X(a.lon), nm(a.elev), Z(a.lat))).map((a) => ({ airport: a.id, name: a.name, at: at(a.lat, a.lon) })),
             ];
         },
         focus: (c) => {
             unfocus();
+            // A fix with keyboard focus opens its tag until focus moves on.
+            if (focusedFix)
+                [focusedFix, dirty] = [null, true];
             if (!c)
                 return;
             if ("area" in c) {
@@ -1375,6 +1413,7 @@ a11y = false) {
                 const [lat, lon] = c.at;
                 // A fix is ringed at its altitude, an airport on the ground.
                 const fix = "fix" in c ? shownFixes.find(({ fix: f }) => f.name === c.fix && f.lat === lat && f.lon === lon)?.fix : undefined;
+                focusedFix = fix ?? null;
                 focusMark = loop(circle(X(lon), Z(lat), 0.4), 0xffffff, 3, fix && nm(fix.ft));
             }
             world.add(focusMark);
@@ -1400,6 +1439,7 @@ a11y = false) {
         },
         hints: (on) => {
             host.classList.toggle("sc-no-hints", !on);
+            question = !on;
             for (const t of approachTags)
                 t.w = 0; // the altitudes change the tags' widths
             dirty = true;

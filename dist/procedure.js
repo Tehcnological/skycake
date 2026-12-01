@@ -1,4 +1,4 @@
-import { approachName, cifpFixKey, cifpPositions, cifpRole, nm } from "./cifp.js";
+import { approachName, cifpFixKey, cifpPositions, cifpRole, cifpWaypointTypes, nm } from "./cifp.js";
 // shortcut: climb legs assume this gradient and turns are corners, since the file gives no speed; true fly-by paths
 // need a performance model.
 const CLIMB_FT_PER_NM = 300;
@@ -25,7 +25,28 @@ function coord(s) {
     const v = Number(s.slice(1, n)) + Number(s.slice(n, n + 2)) / 60 + Number(s.slice(n + 2)) / 360000;
     return s[0] === "S" || s[0] === "W" ? -v : v;
 }
-function row(l, airport, at) {
+/** A leg's speed limit as "210K", with + (at or above) or - (at or below); null without one. */
+export function legSpeed(l) {
+    const s = l.slice(99, 102).trim();
+    return /^\d+$/.test(s) ? `${Number(s)}K${l[117] === "+" || l[117] === "-" ? l[117] : ""}` : null;
+}
+/** The chart symbol for a leg's fix, from its section, its waypoint description code and its waypoint record's type. */
+export function legKind(l, types, airport) {
+    const fix = l.slice(29, 34).trim(), sec = l.slice(36, 38);
+    if (!fix)
+        return null;
+    if (sec === "D " || l[39] === "V")
+        return "vor";
+    if (sec === "DB" || sec === "PN" || l[39] === "N")
+        return "ndb";
+    if (l[39] === "G" || l[39] === "A")
+        return null;
+    if (l[40] === "Y" || l[40] === "B")
+        return "flyover";
+    const type = types.get(cifpFixKey(l, airport, fix));
+    return type === "R" || type === "C" ? "int" : "flyby";
+}
+function row(l, airport, at, types) {
     const fix = l.slice(29, 34).trim();
     const angle = Number(l.slice(102, 106));
     const navId = l.slice(50, 54).trim(), navSec = l.slice(78, 80);
@@ -40,6 +61,8 @@ function row(l, airport, at) {
         dist: l.slice(74, 78).trim(),
         ...constraint(l),
         role: cifpRole(l),
+        kind: legKind(l, types, airport),
+        speed: legSpeed(l),
         angle: angle ? Math.abs(angle) / 100 : null,
         nav: navId ? at.get(key(navSec, navId, l.slice(54, 56))) : undefined,
         center: ctrId ? at.get(key(ctrSec, ctrId, l.slice(112, 114))) : undefined,
@@ -329,6 +352,7 @@ const STAR_ROUTE = { enroute: "147F", common: "258M", runway: "369S" };
 export function parseProcedures(text, b) {
     const lines = text.split(/\r?\n/).filter((l) => l[0] === "S");
     const at = cifpPositions(lines);
+    const types = cifpWaypointTypes(lines);
     const inside = (lat, lon) => lat >= b.s && lat <= b.n && lon >= b.w && lon <= b.e;
     const airports = [];
     const procedures = [];
@@ -360,7 +384,7 @@ export function parseProcedures(text, b) {
         const variation = (rec[51] === "W" ? -1 : 1) * (Number(rec.slice(52, 56)) / 10);
         const g = grid(apt, variation);
         const runways = new Map(r.rwy.map((l) => [l.slice(13, 18).trim(), [coord(l.slice(32, 41)), coord(l.slice(41, 51)), Number(l.slice(66, 71)) || elev]]));
-        const mine = parse(id, r.procs, g, elev, runways, (l) => row(l, id, at), b, inside);
+        const mine = parse(id, r.procs, g, elev, runways, (l) => row(l, id, at, types), b, inside);
         if (!mine.length)
             continue;
         procedures.push(...mine);
@@ -520,7 +544,7 @@ function parse(airport, lines, g, elev, runways, toRow, b, inside) {
                 // The final's role and altitude win over the same fix on a transition or in a hold.
                 if (old && rank[old.seg] <= rank[w.seg] && !(old.alt === null && r.alt))
                     continue;
-                fixes.set(r.fix, { name: r.fix, lat: r.pos[0], lon: r.pos[1], ft: near[2], alt: r.alt, role: w.role ? r.role : null, seg: w.seg });
+                fixes.set(r.fix, { name: r.fix, lat: r.pos[0], lon: r.pos[1], ft: near[2], alt: r.alt, role: w.role ? r.role : null, seg: w.seg, kind: r.kind, speed: r.speed });
             }
         }
         if (!paths.length || (sub === "F" && !paths.some((p) => p.seg === "final")))
