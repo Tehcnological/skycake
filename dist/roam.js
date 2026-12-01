@@ -58,6 +58,15 @@ const RANK = { final: 0, common: 1, transition: 2, missed: 3, vectors: 4 };
  * One tag per fix across all shown procedures: the final's role and altitude win, as within one procedure. A fix is
  * its name at its place, since runway fixes (RW03) share names across airports.
  */
+/** Closer than this (camera to the point it looks at, NM), every shown fix's tag opens. */
+export const TAGS_OPEN_NM = 25;
+/**
+ * Whether a fix's text tag opens: far out a fix shows only its symbol. Zoomed in, pointed at or tapped, highlighted by a
+ * lesson, or with a question open (its names are the answers), the tag opens. A fix with no symbol always shows its tag.
+ */
+export function tagOpen(o) {
+    return !o.kind || o.highlighted || o.pointed || o.question || o.cameraNm < TAGS_OPEN_NM;
+}
 export function fixTags(procedures) {
     const tags = new Map();
     for (const p of procedures) {
