@@ -354,6 +354,13 @@ html.skycake-full, html.skycake-full body { overflow: hidden; overscroll-behavio
 .skycake .view .fix b { display: flex; align-items: center; gap: 5px; color: #fff; font-weight: 700; }
 .skycake .view .fix i { padding: 0 4px; border-radius: 3px; background: #22d36b; color: #07150d; font-size: 9px; font-style: normal; }
 .skycake .view .fix.w i { background: #fff; color: #111; }
+/* Fix symbols (src/symbols.ts): ink in the segment's color, placed before every tag so tags yield to them. */
+.skycake .view .tag.sym { z-index: 1; width: 16px; height: 16px; color: #fff; }
+.skycake .view .sym svg { display: block; width: 100%; height: 100%; }
+.skycake .view .sym.g { color: #22d36b; }
+.skycake .view .sym.y { color: #ffc21a; }
+.skycake .view .tag.sym.hl { box-shadow: none; }
+.skycake .view .sym.hl svg { filter: drop-shadow(0 0 3px #fff) drop-shadow(0 0 6px rgb(255 255 255 / 0.7)); }
 /* Highlighted fixes and airports; the airplane's altitude. */
 .skycake .view .tag.hl { border-color: #fff; box-shadow: 0 0 0 2px #fff, 0 0 12px rgb(255 255 255 / 0.6); }
 .skycake .view .tag.plane { z-index: 2; padding: 2px 6px; border: 1.5px solid #fff; border-radius: 5px; background: #14171cf0; color: #fff; font-weight: 700; }
@@ -536,6 +543,7 @@ html.skycake-full, html.skycake-full body { overflow: hidden; overscroll-behavio
 /* Larger tags on solid backgrounds. */
 .skycake[data-a11y] .view .tag { font-size: 13px; }
 .skycake[data-a11y] .view .fix { border-color: #fff; background: #14171c; }
+.skycake[data-a11y] .view .tag.sym { width: 22px; height: 22px; }
 .skycake[data-a11y] .view .tag.apt, .skycake[data-a11y] .view .tag.plane, .skycake[data-a11y] .view .wp { background: #14171c; }
 @media (prefers-reduced-motion: reduce) {
   .skycake *:not(.sc-spinner), .skycake *::before, .skycake *::after { transition: none !important; animation: none !important; }
