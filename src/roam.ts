@@ -1,6 +1,6 @@
 // Free-roam state: which procedures are shown (any number, from any airport), the current airport (the last one
 // searched or picked from), and whether its diagram is on. sceneOf() turns it into the scene the viewer shows.
-import type { Fix, Procedure, ProcType, Segment } from "./procedure.js";
+import type { Fix, FixKind, Procedure, ProcType, Segment } from "./procedure.js";
 import type { Kind } from "./airspace.js";
 import type { AreaRef, Camera, ProcedureRef, Scene } from "./scene.js";
 
@@ -78,6 +78,17 @@ const RANK: Record<Segment, number> = { final: 0, common: 1, transition: 2, miss
  * One tag per fix across all shown procedures: the final's role and altitude win, as within one procedure. A fix is
  * its name at its place, since runway fixes (RW03) share names across airports.
  */
+/** Closer than this (camera to the point it looks at, NM), every shown fix's tag opens. */
+export const TAGS_OPEN_NM = 25;
+
+/**
+ * Whether a fix's text tag opens: far out a fix shows only its symbol. Zoomed in, pointed at or tapped, highlighted by a
+ * lesson, or with a question open (its names are the answers), the tag opens. A fix with no symbol always shows its tag.
+ */
+export function tagOpen(o: { kind: FixKind | null | undefined; highlighted: boolean; pointed: boolean; question: boolean; cameraNm: number }): boolean {
+  return !o.kind || o.highlighted || o.pointed || o.question || o.cameraNm < TAGS_OPEN_NM;
+}
+
 export function fixTags(procedures: Procedure[]): Fix[] {
   const tags = new Map<string, Fix>();
   for (const p of procedures) {

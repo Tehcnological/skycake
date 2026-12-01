@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Procedure } from "./procedure.js";
 import type { Scene } from "./scene.js";
-import { add, fixTags, pickAirport, raiseNow, remove, sceneOf, start, toggleDiagram } from "./roam.js";
+import { add, fixTags, pickAirport, raiseNow, remove, sceneOf, start, TAGS_OPEN_NM, tagOpen, toggleDiagram } from "./roam.js";
 
 const phx: Procedure[] = JSON.parse(readFileSync(new URL("../data/phoenix/procedures/KPHX.json", import.meta.url), "utf8"));
 const first: Scene = { raise: ["B", "C", "D"], camera: "fit" };
@@ -110,4 +110,15 @@ test("the raise to use: the first scene's at first, then whatever is raised on s
   assert.deepEqual(raiseNow(first, null), ["B", "C", "D"]);
   assert.deepEqual(raiseNow(first, ["d-chandler-class-d"]), [{ area: "d-chandler-class-d" }]);
   assert.deepEqual(raiseNow(first, []), []);
+});
+
+const shut = { kind: "flyby" as const, highlighted: false, pointed: false, question: false, cameraNm: 80 };
+test("far out, a fix shows only its symbol", () => assert.equal(tagOpen(shut), false));
+test("zoomed in opens tags", () => assert.equal(tagOpen({ ...shut, cameraNm: TAGS_OPEN_NM - 1 }), true));
+test("pointed at or tapped opens", () => assert.equal(tagOpen({ ...shut, pointed: true }), true));
+test("highlighted opens at any distance", () => assert.equal(tagOpen({ ...shut, highlighted: true, cameraNm: 500 }), true));
+test("question open shows every tag", () => assert.equal(tagOpen({ ...shut, question: true }), true));
+test("no kind keeps today's tag", () => {
+  assert.equal(tagOpen({ ...shut, kind: undefined }), true);
+  assert.equal(tagOpen({ ...shut, kind: null }), true);
 });
