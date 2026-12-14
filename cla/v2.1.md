@@ -94,7 +94,7 @@ TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT WILL YOU BE LIABL
 
 7.1 You agree that We may assign or transfer this Agreement, and any or all of the rights and licenses You grant under it, to any person or entity, without further consent from You, and without notice to You except as stated in Section 7.2. This includes an assignment or transfer to an entity that Christopher DeFoe controls or forms, or to a successor to or acquirer of a Material or of the business related to it. Section 6.3 applies to every such assignment.
 
-7.2 After an assignment of this Agreement, references to "We" and "Us" mean the assignee, to the extent of the assignment. The assignment covers the Contributions You Submitted before the assignment, whether or not notice is given. It also covers the Contributions You Submit afterwards, without You accepting this Agreement again, once notice of the assignment is posted in the project's repository (such as in this Agreement or the project's CONTRIBUTING.md) or otherwise given to You.
+7.2 After an assignment of this Agreement, references to "We" and "Us" mean the assignee, to the extent of the assignment, for Contributions You Submitted before the assignment, whether or not notice is given. Any Contribution You Submit after the assignment but before notice is given is granted to the assignor and included in the assignment. Once notice of the assignment is posted in the project's repository (such as in this Agreement or the project's CONTRIBUTING.md) or otherwise given to You, this Agreement covers the Contributions You Submit afterwards directly for the assignee, without You accepting it again.
 
 7.3 This Agreement binds and benefits the parties and their respective successors and permitted assigns.
 
