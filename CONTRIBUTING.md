@@ -33,7 +33,6 @@ npm run demo    # http://localhost:5179/demo/, and /www/ after npm run app
 - On-screen words are short, and sites can replace any of them through `labels`. Free roam's are real defaults; walkthrough and quiz words default to "Placeholder: ...", since the sites write them.
 - Add or update a test in `src/*.test.ts` for logic that can run outside a browser (scenes, search, procedures, gestures).
 - If you change the public API (`mount`, `Options`, `Labels`, `Scene` or exports), update the README.
-- Never use Garmin or G1000 names.
 
 ## Pull requests
 
