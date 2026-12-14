@@ -255,17 +255,7 @@ Then open `http://localhost:5179/www/`.
 
 ### Hosting on Cloudflare Pages
 
-SkyCake Viewer deploys to the `skycake-site` Cloudflare Pages project via direct upload (not connected to Git) on Cloudflare's free tier.
-
-- [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) runs automatically after `CI` passes on a push to `main` (including merged data cycle PRs), and supports manual dispatch on `main`.
-- A `build` job runs with no secrets. It checks that `HEAD` is the newest commit on `main` so an old CI re-run cannot roll the site back. It then runs `npm run app` and uploads `www/` as an artifact.
-- A `deploy` job in the `production` environment (restricted to `main`) installs `wrangler` from `.github/deploy/` and uploads `www/` using secret `CLOUDFLARE_API_TOKEN` (Account > Cloudflare Pages > Edit) and repository variable `CLOUDFLARE_ACCOUNT_ID`.
-- Manual deploy from a local machine:
-
-```sh
-npm run app
-npx wrangler pages deploy www --project-name skycake-site --branch main
-```
+skycake.app is built and deployed from the private `skycake-site` repo, which clones this repo's `main`, runs `npm run app` and uploads the result to the `skycake-site` Cloudflare Pages project (direct upload, not connected to Git) on Cloudflare's free tier. This repo has no deploy workflow: uploading `www/` on its own would replace the site's homepage with the viewer.
 
 - For the `skycake.app` custom domain: open the Pages project, go to Custom domains > Set up a custom domain, enter `skycake.app`, and activate it. An apex domain must be a zone on the same Cloudflare account (automatic if registered through Cloudflare; otherwise add the domain on the Free plan and point its nameservers to Cloudflare first). `.app` requires HTTPS, which Pages provisions automatically. Add `www.skycake.app` the same way if needed.
 
@@ -347,7 +337,7 @@ Not covered by CI:
 
 Fork PRs run on `pull_request` with no secrets, and first-time contributors require maintainer approval to run workflows. External review apps (Cursor Bugbot, Codex) are independent of CI and should stay out of required checks so a skipped review cannot block a merge.
 
-All GitHub Actions in `.github/workflows/` are pinned to full commit SHAs. [`.github/dependabot.yml`](.github/dependabot.yml) opens monthly PRs to update those action pins and `.github/deploy/` (`wrangler`). npm security updates are enabled in repository settings.
+All GitHub Actions in `.github/workflows/` are pinned to full commit SHAs. [`.github/dependabot.yml`](.github/dependabot.yml) opens monthly PRs to update those action pins. npm security updates are enabled in repository settings.
 
 To enforce `build-and-test` as a required check while allowing admins to push directly to `main`:
 
