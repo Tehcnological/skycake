@@ -30,7 +30,7 @@ Every published version is kept, unchanged, in [`cla/`](../cla/). `CLA.md` is al
 |---|---|---|---|
 | 1.0 | 2026-12-14 | `cla/v1.0.md` | Short custom text. No one accepted it. |
 | 2.0 | 2026-12-14 | `cla/v2.0.md` | Adapted from Harmony HA-CLA-I 1.0, Option Five. Withdrawn 2026-12-14 for revision before anyone accepted it. |
-| 2.1 | 2026-12-14 | `cla/v2.1.md` | Section 2.3: sixty-day grace period for temporary unavailability under the Submission Date license. Sections 7.1 and 7.2: notice of an assignment. Contributions before notice go to the assignor and pass in the assignment; after notice, directly to the assignee. |
+| 2.1 | 2026-12-14 | `cla/v2.1.md` | Section 2.3: sixty-day grace period for temporary unavailability under the Submission Date license. Sections 7.1 and 7.2: notice of an assignment. Contributions before notice go to the assignor and pass in the assignment; after notice, directly to the assignee. Gist revision `f7b132b817266464b78fe58916d78ce18c7a40b3`. |
 
 - `cla/SHA256SUMS` holds each file's SHA-256, taken over the text with LF line ends. `src/cla.test.ts` (run by `npm test` and CI) fails if a version file changes, if a file is missing from the list, or if `CLA.md` differs from the newest version.
 - A published version is never edited, even for a typo: publish a new version instead (see "Changing the agreement"). A version counts as published once it is on `main`.
@@ -64,7 +64,7 @@ The allowlist in each repository's CLA assistant settings:
 Christopher DeFoe does these himself; they need his GitHub sign-in.
 
 1. **Files.** Copy from skycake, unchanged: `cla/` (every version and `SHA256SUMS`) and `CLA.md`. If the repository runs `node:test` tests through `tsx`, copy `src/cla.test.ts` too, so the version files stay immutable; otherwise rely on skycake's copy.
-2. **The Gist** (once, shared by every repository): a public Gist on `Tehcnological` with one file, `CLA.md`, holding the current version word for word: `gh gist create --public -d "Contributor License Agreement" CLA.md`. Never edit it except to publish a new version (see "Changing the agreement").
+2. **The Gist** (once, shared by every repository; skycake's is https://gist.github.com/Tehcnological/a08c8b243278d8a6633bc875e55f18e9): a public Gist on `Tehcnological` with one file, `CLA.md`, holding the current version word for word: `gh gist create --public -d "Contributor License Agreement" CLA.md`. Never edit it except to publish a new version (see "Changing the agreement").
 3. **Sign in** at [cla-assistant.io](https://cla-assistant.io) with GitHub, and install the [CLA assistant GitHub App](https://github.com/apps/cla-assistant) on `Tehcnological` for the repositories that use the agreement (it has its own rate limits, which the project recommends over its OAuth access).
 4. **Link the repository** to the Gist in CLA assistant. In the link's settings, tick "Share the Gist" and set the allowlist ("Specify usernames ... exempt from signing"): `Tehcnological,dependabot[bot],github-actions[bot]`. Do not use the `*[bot]` wildcard: anyone can make an app whose name ends in `[bot]`.
 5. **Docs.** The CONTRIBUTING.md section and pull request template line from "Adopting it in another project".
