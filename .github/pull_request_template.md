@@ -9,4 +9,4 @@
 - [ ] Data only from public domain FAA and USGS sources, built by `npm run data`
 - [ ] README updated if the public API (`mount`, `Options`, `Labels`, `Scene`) changed
 - [ ] CHANGELOG.md updated under Unreleased
-- [ ] Copyright in this change assigned to Christopher DeFoe (outside contributors, see CONTRIBUTING.md)
+- [ ] Outside contributors: I agree to the [Contributor License Agreement](https://github.com/Tehcnological/skycake/blob/main/CLA.md) for this change

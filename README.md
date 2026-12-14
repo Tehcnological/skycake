@@ -359,6 +359,8 @@ EOF
 
 ## License
 
-AGPL-3.0-only ([LICENSE](LICENSE)). Copyright Christopher DeFoe. If you build `skycake` into your own site or product, the AGPL requires you to publish that source code under the same license.
+MPL-2.0 ([LICENSE](LICENSE)). Copyright Christopher DeFoe and contributors. MPL-2.0 is file-level copyleft: whoever distributes skycake's files, changed or not, makes their source available under MPL-2.0; code in separate files of your own can use any license.
+
+Everything published before 2026-12-14, including releases 1.0.0 to 1.0.2, was released under AGPL-3.0-only, and copies received under that license keep it. Third-party parts keep their own licenses: three.js (MIT) and the airplane model (CC BY 3.0), see [NOTICE.md](NOTICE.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) before sending changes, [SECURITY.md](SECURITY.md) to report a vulnerability, [NOTICE.md](NOTICE.md) for data and model credits, and [CHANGELOG.md](CHANGELOG.md) for release history.
