@@ -29,7 +29,7 @@ Every published version is kept, unchanged, in [`cla/`](../cla/). `CLA.md` is al
 | Version | Date | File | Notes |
 |---|---|---|---|
 | 1.0 | 2026-12-14 | `cla/v1.0.md` | Short custom text. No one accepted it. |
-| 2.0 | 2026-12-14 | `cla/v2.0.md` | Adapted from Harmony HA-CLA-I 1.0, Option Five. |
+| 2.0 | 2026-12-14 | `cla/v2.0.md` | Adapted from Harmony HA-CLA-I 1.0, Option Five. Withdrawn 2026-12-14 for revision before anyone accepted it; the `CLA` workflow is disabled until the next version is published (`gh workflow enable cla.yml`). |
 
 - `cla/SHA256SUMS` holds each file's SHA-256, taken over the text with LF line ends. `src/cla.test.ts` (run by `npm test` and CI) fails if a version file changes, if a file is missing from the list, or if `CLA.md` differs from the newest version.
 - A published version is never edited, even for a typo: publish a new version instead (see "Changing the agreement"). A version counts as published once it is on `main`.
