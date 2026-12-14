@@ -22,4 +22,4 @@ In scope:
 - **SkyCake Viewer** (`app/`). Its service worker caches the app and the areas a person saves; it reads `?area=` and `?scene=` from the URL. A way to make it load or cache something from another site, or run script from a URL, is in scope.
 - **The workflows** in `.github/workflows/`. A way for a pull request or an issue to get a write token or push to the repo is in scope.
 
-Out of scope: problems in a site that uses skycake (they belong to that site), and the accuracy of the FAA data. skycake is not for navigation.
+Out of scope: problems in a site that uses skycake (they belong to that site), and the accuracy of the FAA data.
