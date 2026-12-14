@@ -339,12 +339,10 @@ Fork PRs run on `pull_request` with no secrets, and first-time contributors requ
 
 All GitHub Actions in `.github/workflows/` are pinned to full commit SHAs. [`.github/dependabot.yml`](.github/dependabot.yml) opens monthly PRs to update those action pins. npm security updates are enabled in repository settings.
 
-To enforce `build-and-test` and CLA assistant's `license/cla` check ([docs/cla.md](docs/cla.md)) as required checks while allowing admins to push directly to `main` (this call replaces the whole setting, so keep both):
+`main` requires the `build-and-test` check, CLA assistant's `license/cla` check ([docs/cla.md](docs/cla.md)) and one code owner approval; admins can still push directly. To add a required check without touching the rest (`gh api repos/Tehcnological/skycake/branches/main/protection` shows the current setting):
 
 ```sh
-gh api -X PUT repos/Tehcnological/skycake/branches/main/protection --input - <<'EOF'
-{"required_status_checks":{"strict":false,"contexts":["build-and-test","license/cla"]},"enforce_admins":false,"required_pull_request_reviews":null,"restrictions":null}
-EOF
+gh api -X POST repos/Tehcnological/skycake/branches/main/protection/required_status_checks/contexts --input - <<<'{"contexts":["<check>"]}'
 ```
 
 ## License

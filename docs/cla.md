@@ -69,7 +69,13 @@ Christopher DeFoe does these himself; they need his GitHub sign-in.
 4. **Link the repository** to the Gist in CLA assistant. In the link's settings, tick "Share the Gist" and set the allowlist ("Specify usernames ... exempt from signing"): `Tehcnological,dependabot[bot],github-actions[bot]`. Do not use the `*[bot]` wildcard: anyone can make an app whose name ends in `[bot]`.
 5. **Docs.** The CONTRIBUTING.md section and pull request template line from "Adopting it in another project".
 6. **Test.** From another GitHub account, open a pull request: CLA assistant comments and `license/cla` is pending. Sign through the link: it passes. Close the pull request. (Or let a contributor's first pull request be the test.)
-7. **Require the check** on the default branch. This call replaces the whole protection setting, so list every check the repository already requires (`gh api repos/Tehcnological/<repo>/branches/main/protection` shows them):
+7. **Require the check** on the default branch. If the branch already requires status checks (`gh api repos/Tehcnological/<repo>/branches/main/protection` shows them), add it without touching the rest of the setting:
+
+```sh
+gh api -X POST repos/Tehcnological/<repo>/branches/main/protection/required_status_checks/contexts --input - <<<'{"contexts":["license/cla"]}'
+```
+
+If the branch has no protection yet, this sets it up with the CI check and `license/cla`, leaving admins able to push (a PUT replaces the whole setting, so never run it on a branch that already has one):
 
 ```sh
 gh api -X PUT repos/Tehcnological/<repo>/branches/main/protection --input - <<'EOF'
@@ -89,7 +95,7 @@ EOF
 Signatures already made stay valid: Section 6.6 accepts any electronic acceptance, and the exported records and the texts in `cla/` are the evidence.
 
 1. Export the CSV if the site still answers.
-2. Remove `license/cla` from the required checks so pull requests are not blocked (setup step 7 without it).
+2. Remove `license/cla` from the required checks so pull requests are not blocked: `gh api -X DELETE repos/Tehcnological/<repo>/branches/main/protection/required_status_checks/contexts --input - <<<'{"contexts":["license/cla"]}'`.
 3. In the meantime, check by hand: each outside commit author accepts in writing on the pull request (for example, a comment saying they have read and accept the Contributor License Agreement version `<version>` and confirm Section 3), and the maintainer adds them to the kept records before merging.
 4. To replace it, restore the in-repository check from git history (`git show 3a712ea:.github/cla/cla.ts` and `git show 3a712ea:.github/workflows/cla.yml`, documented in `docs/cla.md` at that commit), seed its records from the export, and require its `cla` status.
 
