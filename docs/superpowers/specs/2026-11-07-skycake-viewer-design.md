@@ -48,7 +48,7 @@ skycake stays the library sites embed, and is also its own app: a free web app o
 
 - Same Capacitor wrapper. Needs Chris's Apple developer account.
 - Build on GitHub's macOS runners (free for this public repo). Signing keys and an App Store Connect API key as repo secrets, used only by a manual or tag-triggered workflow, never on `pull_request`. TestFlight first.
-- Offline data and the 3D view help with Apple's "just a website" rule (4.2). Chris holds sole copyright, so AGPL and App Store terms don't clash for him; keep the assignment rule in CONTRIBUTING.md.
+- Offline data and the 3D view help with Apple's "just a website" rule (4.2). Chris holds sole copyright, so the license and App Store terms don't clash for him; keep the assignment rule in CONTRIBUTING.md.
 
 ## Constraints
 

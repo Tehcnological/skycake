@@ -10,7 +10,7 @@ Also its own app, SkyCake Viewer (`app/`, `npm run app`, hosted at skycake.app o
 
 ## Hard constraints
 
-- TypeScript. AGPL-3.0-only. Chris keeps sole copyright: no outside code without a copyright assignment.
+- TypeScript. MPL-2.0 (AGPL-3.0-only before 2026-12-14). Chris keeps sole copyright: no outside code without a copyright assignment.
 - Public domain FAA and USGS data only. Never copy code, shaders, assets, data or text from other airspace products (AviatorPro ProTools was studied as inspiration only), never scrape, never spoof a User-Agent.
 - Sites run on Cloudflare's free tier: keep each data file well under 25 MiB and the whole area small.
 - No secrets in the repo.
