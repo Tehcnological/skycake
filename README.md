@@ -339,17 +339,19 @@ Fork PRs run on `pull_request` with no secrets, and first-time contributors requ
 
 All GitHub Actions in `.github/workflows/` are pinned to full commit SHAs. [`.github/dependabot.yml`](.github/dependabot.yml) opens monthly PRs to update those action pins. npm security updates are enabled in repository settings.
 
-To enforce `build-and-test` as a required check while allowing admins to push directly to `main`:
+To enforce `build-and-test` and the contributor agreement check `cla` ([docs/cla.md](docs/cla.md)) as required checks while allowing admins to push directly to `main` (this call replaces the whole setting, so keep both):
 
 ```sh
 gh api -X PUT repos/Tehcnological/skycake/branches/main/protection --input - <<'EOF'
-{"required_status_checks":{"strict":false,"contexts":["build-and-test"]},"enforce_admins":false,"required_pull_request_reviews":null,"restrictions":null}
+{"required_status_checks":{"strict":false,"contexts":["build-and-test","cla"]},"enforce_admins":false,"required_pull_request_reviews":null,"restrictions":null}
 EOF
 ```
 
 ## License
 
 MPL-2.0 ([LICENSE](LICENSE)). Copyright Christopher DeFoe and contributors. MPL-2.0 is file-level copyleft: whoever distributes skycake's files, changed or not, makes their source available under MPL-2.0; code in separate files of your own can use any license.
+
+Contributors keep the copyright in their contributions and license them to Christopher DeFoe under the [Contributor License Agreement](CLA.md); the agreement grants rights, it does not transfer ownership. The FAA and USGS data in `data/` are public domain, and no copyright is claimed in them.
 
 Everything published before 2026-12-14, including releases 1.0.0 to 1.0.2, was released under AGPL-3.0-only, and copies received under that license keep it. Third-party parts keep their own licenses: three.js (MIT) and the airplane model (CC BY 3.0), see [NOTICE.md](NOTICE.md).
 
