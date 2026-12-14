@@ -6,7 +6,7 @@ Issues are welcome. Pull requests are welcome too, with one condition on licensi
 
 skycake is published under the MPL-2.0 (versions before 2026-12-14 under the AGPL-3.0-only). Outside pull requests need the [Contributor License Agreement](CLA.md), adapted from the Harmony Individual CLA. You keep the copyright in your contribution and grant Christopher DeFoe, and any later holder of the agreement, a license to it, including the right to relicense it under open source or proprietary terms; it also stays available under the MPL-2.0.
 
-On your first pull request, CLA assistant comments with a link. Read the agreement, sign in with GitHub there and agree, and the `license/cla` check passes. Your acceptance covers your later pull requests, in this and Christopher DeFoe's other projects that use the agreement, until its version changes. Without that, please open an issue describing the change instead of a pull request.
+On your first pull request, CLA assistant comments with a link. Read the agreement, sign in with GitHub there and agree, and the `license/cla` check passes. Your acceptance covers your earlier and later contributions, in this and Christopher DeFoe's other projects that use the agreement; a new version asks you to sign again. You must be 18 or older to sign; anyone can open issues. Without that, please open an issue describing the change instead of a pull request.
 
 ## Before you start
 
