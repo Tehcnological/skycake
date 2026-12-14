@@ -2,10 +2,13 @@
 
 Notable changes. Sites install skycake from GitHub, so a version here is the `version` in `package.json`, not an npm release.
 
-## Unreleased
+## 1.1.0 (2026-12-14)
 
 - License: MPL-2.0 in place of AGPL-3.0-only. Versions published before 2026-12-14, including 1.0.0 to 1.0.2, stay available under AGPL-3.0-only.
 - Contributions: a contributor license agreement (`CLA.md`) in place of copyright assignment. Contributors keep their copyright and grant Christopher DeFoe a broad license, including the right to relicense.
+- Procedure fixes show their FAA chart symbol (fly-by and fly-over waypoints, VOR, NDB, intersection), and fix tags add the CIFP speed limit after the altitude (`5000+ 210K-`). A fix's tag opens only when zoomed in (within 25 NM), on hover or tap, when a lesson highlights the fix, or while a question is open; fixes without a symbol, and data built before this change, keep an always-open tag. A tap on a fix opens its tag and no longer raises the airspace under it. Symbols are 22 px in accessibility mode. `Fix` gains `kind` and `speed`; procedure data was regenerated from the 2026-11-26 cycle.
+- SkyCake Viewer: a "by Christopher DeFoe" link at the end of the start screen footer and of the help, privacy, terms and accessibility pages.
+- skycake.app is built and deployed only from skycake-site; this repo's disabled Deploy workflow and its `wrangler` lockfile are gone.
 
 ## 1.0.2 (2026-11-25)
 
