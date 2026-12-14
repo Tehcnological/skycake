@@ -1,6 +1,6 @@
 # Contributor License Agreement
 
-Version 2.0, 2026-12-14. Adapted from the Harmony Individual Contributor License Agreement (HA-CLA-I) 1.0 with Outbound License Option Five; see "About this document" at the end.
+Version 2.1, 2026-12-14. Adapted from the Harmony Individual Contributor License Agreement (HA-CLA-I) 1.0 with Outbound License Option Five; see "About this document" at the end.
 
 Thank you for your interest in contributing to a project of Christopher DeFoe ("We" or "Us", as defined in Section 1).
 
@@ -92,9 +92,9 @@ TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT WILL YOU BE LIABL
 
 ## 7. Assignment and Successors
 
-7.1 You agree that We may assign or transfer this Agreement, and any or all of the rights and licenses You grant under it, to any person or entity, without further consent from or notice to You, including an entity that Christopher DeFoe controls or forms, or a successor to or acquirer of a Material or of the business related to it. Section 6.3 applies to every such assignment.
+7.1 You agree that We may assign or transfer this Agreement, and any or all of the rights and licenses You grant under it, to any person or entity, without further consent from You, and without notice to You except as stated in Section 7.2. This includes an assignment or transfer to an entity that Christopher DeFoe controls or forms, or to a successor to or acquirer of a Material or of the business related to it. Section 6.3 applies to every such assignment.
 
-7.2 After an assignment of this Agreement, references to "We" and "Us" mean the assignee, to the extent of the assignment. The Agreement continues to cover the Contributions You Submitted before the assignment, and covers the Contributions You Submit afterwards without You accepting it again.
+7.2 After an assignment of this Agreement, references to "We" and "Us" mean the assignee, to the extent of the assignment. The assignment covers the Contributions You Submitted before the assignment, whether or not notice is given. It also covers the Contributions You Submit afterwards, without You accepting this Agreement again, once notice of the assignment is posted in the project's repository (such as in this Agreement or the project's CONTRIBUTING.md) or otherwise given to You.
 
 7.3 This Agreement binds and benefits the parties and their respective successors and permitted assigns.
 

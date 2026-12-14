@@ -4,7 +4,7 @@ Notable changes. Sites install skycake from GitHub, so a version here is the `ve
 
 ## Unreleased
 
-- Contributions: `CLA.md` version 2.0, adapted from the Harmony Individual Contributor License Agreement (HA-CLA-I 1.0, Option Five), replaces version 1.0, which had no signers. Contributors keep their copyright, accept by posting a sentence on their pull request, recorded by a new `cla` check on the `cla-signatures` branch, and do not accept again if the agreement passes to a company Christopher DeFoe forms or any other holder. Every version is kept unchanged in `cla/`, with hashes `npm test` checks. `docs/cla.md` covers the check, records, a fallback if it stops working, the move to a company and adoption in other projects.
+- Contributions: `CLA.md` version 2.1 (2.0 with Sections 7.1 and 7.2 revised: an assignment covers later contributions once notice of it is posted or given), adapted from the Harmony Individual Contributor License Agreement (HA-CLA-I 1.0, Option Five), replaces version 1.0, which had no signers. Contributors keep their copyright, accept by posting a sentence on their pull request, recorded by a new `cla` check on the `cla-signatures` branch, and do not accept again if the agreement passes to a company Christopher DeFoe forms or any other holder. Every version is kept unchanged in `cla/`, with hashes `npm test` checks. `docs/cla.md` covers the check, records, a fallback if it stops working, the move to a company and adoption in other projects.
 
 ## 1.1.0 (2026-12-14)
 
