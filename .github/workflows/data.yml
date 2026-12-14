@@ -2,7 +2,7 @@ name: Data cycle
 
 # The FAA publishes new procedures every 28 days and new charts every 56, effective at 0901Z. Once a day this checks
 # whether a new 28-day cycle is in effect and, if so, rebuilds data/ and opens a PR. Merging it ships the data to the
-# sites (from git) and to SkyCake Viewer (deploy.yml, after CI passes on main). See "Data" in README.md.
+# sites (from git) and, once skycake-site rebuilds from main, to SkyCake Viewer. See "Data" in README.md.
 # Two jobs: build runs npm ci and the data build (and so every dependency and every FAA and USGS download) with a
 # read-only token; open-pr holds the write token and runs only git and gh on the built files. No secrets.
 on:
