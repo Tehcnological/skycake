@@ -22,11 +22,12 @@ export const phrase = (version: string) =>
   `I have read the Contributor License Agreement version ${version} and I accept it, and I confirm Section 3.`;
 export const accepts = (body: string, version: string) => body.trim().replace(/\s+/g, " ") === phrase(version);
 
-/** Accounts that never sign: the repository owner and Christopher DeFoe's own account (no license from himself, even
- *  once a repository belongs to an organization), and the two bots this project runs, which cannot sign. Any GitHub user
- *  can make an app whose login ends in [bot], so other bots are not exempt: add one here only after deciding to trust it. */
-const EXEMPT = ["tehcnological", "dependabot[bot]", "github-actions[bot]"];
-export const exempt = (login: string, owner: string) => [owner.toLowerCase(), ...EXEMPT].includes(login.toLowerCase());
+/** Accounts that never sign, by numeric GitHub ID (a login can be renamed and taken by someone else): the repository
+ *  owner and Christopher DeFoe's own account, Tehcnological (no license from himself, even once a repository belongs to
+ *  an organization), and the two bots this project runs, which cannot sign. Any GitHub user can make an app whose login
+ *  ends in [bot], so other bots are not exempt: add one here only after deciding to trust it. */
+const EXEMPT = [243516562 /* Tehcnological */, 49699333 /* dependabot[bot] */, 41898282 /* github-actions[bot] */];
+export const exempt = (id: number, ownerId: number) => id === ownerId || EXEMPT.includes(id);
 
 /** The version on CLA.md's "Version 2.0, 2026-12-14." line. */
 export function versionOf(cla: string): string {
@@ -48,8 +49,8 @@ export function authors(commits: Commit[]): { users: Author[]; unlinked: string[
 }
 
 /** Authors who still have to accept this version. */
-export const missing = (users: Author[], sigs: Signature[], version: string, owner: string) =>
-  users.filter((u) => !exempt(u.login, owner) && !sigs.some((s) => s.id === u.id && s.version === version));
+export const missing = (users: Author[], sigs: Signature[], version: string, ownerId: number) =>
+  users.filter((u) => !exempt(u.id, ownerId) && !sigs.some((s) => s.id === u.id && s.version === version));
 
 /** Untrusted text shown in a comment: no markdown, mentions or HTML. */
 const plain = (s: string) => s.replace(/[^\w .,'+-]/g, "").slice(0, 80);
@@ -130,20 +131,26 @@ export async function run({ github, context, core, root = process.env.GITHUB_WOR
   const { users, unlinked } = authors(commits);
   if (pr.user && !users.some((u) => u.id === pr.user.id)) users.push({ login: pr.user.login, id: pr.user.id });
   const truncated = pr.commits > commits.length; // GitHub lists at most 250
+  const ownerId: number = context.payload.repository.owner.id;
   let { sigs } = await load(github, repo);
 
-  const comment = context.eventName === "issue_comment" ? context.payload.comment : undefined;
-  if (comment && accepts(comment.body ?? "", version)) {
-    const who = users.find((u) => u.id === comment.user.id);
-    if (who && !exempt(who.login, repo.owner) && !sigs.some((s) => s.id === who.id && s.version === version)) {
-      const sig: Signature = { login: who.login, id: who.id, version, sha256: sha256(readFileSync(join(root, file), "utf8")), pr: number, comment: comment.html_url, at: comment.created_at };
+  // The triggering comment and every unedited comment already on the pull request: GitHub may cancel a queued run, so an
+  // acceptance is picked up by whichever later run sees it.
+  type Comment = { id: number; body?: string; html_url: string; created_at: string; updated_at: string; user?: { id: number; login: string } };
+  const comments: Comment[] = await github.paginate(github.rest.issues.listComments, { ...repo, issue_number: number, per_page: 100 });
+  const trigger: Comment | undefined = context.eventName === "issue_comment" ? context.payload.comment : undefined;
+  for (const c of [...(trigger ? [trigger] : []), ...comments.filter((c) => c.created_at === c.updated_at)]) {
+    if (!c.user || !accepts(c.body ?? "", version)) continue;
+    const who = users.find((u) => u.id === c.user!.id);
+    if (who && !exempt(who.id, ownerId) && !sigs.some((s) => s.id === who.id && s.version === version)) {
+      const sig: Signature = { login: who.login, id: who.id, version, sha256: sha256(readFileSync(join(root, file), "utf8")), pr: number, comment: c.html_url, at: c.created_at };
       sigs = await record(github, repo, sig);
       core.info(`Recorded ${who.login}'s acceptance of version ${version}.`);
     }
   }
 
   const upstream = (pr.labels ?? []).some((l: { name: string }) => l.name === UPSTREAM);
-  const todo = upstream ? [] : missing(users, sigs, version, repo.owner);
+  const todo = upstream ? [] : missing(users, sigs, version, ownerId);
   const bad = upstream ? [] : unlinked;
   const long = !upstream && truncated;
   const ok = !todo.length && !bad.length && !long;
@@ -153,7 +160,6 @@ export async function run({ github, context, core, root = process.env.GITHUB_WOR
   await github.rest.repos.createCommitStatus({ ...repo, sha: pr.head.sha, state: ok ? "success" : "failure", context: CONTEXT, description, target_url: url });
 
   // One comment per pull request, updated in place; none at all when no one ever had to sign.
-  const comments: { id: number; body?: string; user?: { login: string } }[] = await github.paginate(github.rest.issues.listComments, { ...repo, issue_number: number, per_page: 100 });
   const mine = comments.find((c) => c.user?.login === "github-actions[bot]" && c.body?.startsWith(MARK));
   const body = upstream ? `${MARK}\nLabelled ${UPSTREAM}: an upstream project's commits under their own license, so no CLA is needed ([Contributor License Agreement](${url}), Section 3(d)).` : report(version, url, todo, bad, long);
   if (mine && mine.body !== body) await github.rest.issues.updateComment({ ...repo, comment_id: mine.id, body });

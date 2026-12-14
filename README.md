@@ -291,7 +291,7 @@ Procedure charts come from the same d-TPP cycle as the airport diagrams: every a
 [`.github/workflows/data.yml`](.github/workflows/data.yml) runs daily at 10:30 UTC (cycles take effect at 0901Z) and can also be started manually from the Actions tab.
 
 - When a new 28-day cycle is in effect and no `data/<cycle>` branch exists yet, a `build` job with a read-only token runs `npm run data`, verifies that no file exceeds 24 MiB, and uploads `data/` and `data.log`.
-- A second `open-pr` job with write permissions copies only `data/` and `data.log`, pushes `data/<cycle>`, opens a PR summarizing omitted airports/diagrams and unmatched charts/procedures, and triggers `ci.yml` on the branch via `workflow_dispatch` (because PRs opened by a workflow token do not automatically start other workflows).
+- A second `open-pr` job with write permissions copies only `data/` and `data.log`, pushes `data/<cycle>`, opens a PR summarizing omitted airports/diagrams and unmatched charts/procedures, triggers `ci.yml` on the branch via `workflow_dispatch` (because PRs opened by a workflow token do not automatically start other workflows), and sets the `cla` status itself, since its bot needs no contributor agreement ([docs/cla.md](docs/cla.md)).
 - Merging the PR updates `main` and triggers SkyCake Viewer deployment once CI passes. Saved offline areas in the app then offer `Update`. The app switches to new data when the PR is merged, on or after the effective date.
 - Required repository setting: Settings > Actions > General > Workflow permissions > tick "Allow GitHub Actions to create and approve pull requests". Without this, the branch is pushed without opening a PR.
 

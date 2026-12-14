@@ -6,19 +6,23 @@ name: CLA
 # from forks: it checks out only the default branch and never reads, builds or runs the pull request's code.
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
   issue_comment:
     types: [created]
 
 permissions: {}
 
-concurrency:
-  group: cla-${{ github.event.pull_request.number || github.event.issue.number }}
-  cancel-in-progress: false
-
 jobs:
   cla:
-    if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
+    # A base branch change (edited) changes which commits the pull request brings; title and body edits do not matter.
+    if: >-
+      (github.event_name == 'pull_request_target' && (github.event.action != 'edited' || github.event.changes.base))
+      || (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.issue.state == 'open')
+    # Per job, so skipped runs never displace a queued one. GitHub can still drop a queued run when a third arrives; the
+    # check rereads every comment on each run, so an acceptance is not lost.
+    concurrency:
+      group: cla-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -2,9 +2,9 @@
 
 Version 2.0, 2026-12-14. Adapted from the Harmony Individual Contributor License Agreement (HA-CLA-I) 1.0 with Outbound License Option Five; see "About this document" at the end.
 
-Thank you for your interest in contributing to a project of Christopher DeFoe ("We" or "Us").
+Thank you for your interest in contributing to a project of Christopher DeFoe ("We" or "Us", as defined in Section 1).
 
-This contributor agreement ("Agreement") documents the rights granted by contributors to Us. To make this document effective, accept it by posting the acceptance comment on Your pull request, following the instructions in the project's CONTRIBUTING.md. This is a legally binding document, so please read it carefully before agreeing to it. The Agreement may cover more than one software project managed by Us: it covers every project whose CONTRIBUTING.md or pull request check refers to it.
+This contributor agreement ("Agreement") documents the rights granted by contributors to Us. To make this document effective, accept it electronically, such as by posting the acceptance comment on Your pull request as the project's CONTRIBUTING.md describes, or in writing. This is a legally binding document, so please read it carefully before agreeing to it. The Agreement may cover more than one software project managed by Us: it covers every project whose CONTRIBUTING.md or pull request check refers to it.
 
 ## 1. Definitions
 
@@ -12,9 +12,9 @@ This contributor agreement ("Agreement") documents the rights granted by contrib
 
 "You" means the individual who Submits a Contribution to Us.
 
-"Contribution" means any work of authorship that is Submitted by You to Us in which You own or assert ownership of the Copyright. If You do not own the Copyright in the entire work of authorship, please follow Section 3(d).
+"Contribution" means any work of authorship that is Submitted by You to Us in which You own or assert ownership of the Copyright, or for which You are authorized to grant the rights under Section 2. If You neither own nor are authorized to grant those rights for the entire work of authorship, please follow Section 3(d).
 
-"Copyright" means all rights protecting works of authorship owned or controlled by You, including copyright, moral and neighboring rights, as appropriate, for the full term of their existence including any extensions by You.
+"Copyright" means all rights protecting works of authorship owned or controlled by You, or that You are authorized to license under this Agreement, including copyright, moral and neighboring rights, as appropriate, for the full term of their existence including any extensions by You.
 
 "Material" means the work of authorship which is made available by Us to third parties. When this Agreement covers more than one software project, the Material means the work of authorship to which the Contribution was Submitted. After You Submit the Contribution, it may be included in the Material.
 
@@ -28,7 +28,7 @@ This contributor agreement ("Agreement") documents the rights granted by contrib
 
 ### 2.1 Copyright License
 
-(a) You retain ownership of the Copyright in Your Contribution and have the same rights to use or license the Contribution which You would have had without entering into the Agreement.
+(a) This Agreement assigns no ownership. You retain any ownership You have of the Copyright in Your Contribution and have the same rights to use or license the Contribution which You would have had without entering into the Agreement.
 
 (b) To the maximum extent permitted by the relevant law, You grant to Us a perpetual, worldwide, non-exclusive, transferable, royalty-free, irrevocable license under the Copyright covering the Contribution, with the right to sublicense such rights through multiple tiers of sublicensees, to use, reproduce, modify, prepare derivative works of, display, perform and distribute the Contribution as part of the Material or of any work based on the Material; provided that this license is conditioned upon compliance with Section 2.3.
 
@@ -62,9 +62,9 @@ You confirm that:
 
 (b) You own the Copyright and patent claims covering the Contribution which are required to grant the rights under Section 2, or You are otherwise authorized to grant those rights.
 
-(c) The grant of rights under Section 2 does not violate any grant of rights which You have made to third parties, including Your employer. If You are an employee or contractor and Your employer or client may have rights in the Contribution, You have, before You Submit it, their written permission to grant the rights in Section 2 for it, or their written waiver of their rights in it. If You are less than eighteen years old, do not Submit a Contribution until Your parent or guardian has agreed to this Agreement with Us in writing.
+(c) The grant of rights under Section 2 does not violate any grant of rights which You have made to third parties, including Your employer. If You are an employee or contractor and Your employer or client may have rights in the Contribution, You have, before You Submit it, their written permission to grant the rights in Section 2 for it, or their written waiver of their rights in it. If You are under eighteen years old, or under the age of majority where You live, Your parent or guardian has agreed to this Agreement with Us in writing before You Submit a Contribution.
 
-(d) If You do not own the Copyright in the entire work of authorship Submitted, You identify, in the pull request or other submission, each part You do not own, its owner and its license. Those parts are not licensed by You under this Agreement and stay under their own licenses, and We decide whether to accept them.
+(d) If You neither own the Copyright in, nor are authorized to grant the rights under Section 2 for, the entire work of authorship Submitted, You identify, in the pull request or other submission, each such part, its owner and its license. Those parts are not licensed by You under this Agreement and stay under their own licenses, and We decide whether to accept them.
 
 ## 4. Disclaimer
 
@@ -88,7 +88,7 @@ TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT WILL YOU BE LIABL
 
 6.6 You may accept this Agreement electronically, including by posting the acceptance comment on a pull request. Your electronic acceptance has the same effect as Your signature. We keep a public record of Your acceptance in the project's repository: Your GitHub username and account ID, the pull request and a link to Your acceptance comment, the date and time, and the version of this Agreement with a hash of its text.
 
-6.7 We may publish new versions of this Agreement. A version You accept applies to the Contributions on the pull request or other submission where You accept it, and to the Contributions You Submit afterwards. Your other Contributions stay under the version that applied when You Submitted them.
+6.7 We may publish new versions of this Agreement. A version You accept applies to Your Contributions on the pull request or other submission where You accept it, to those on any other pull request or submission of Yours still open when You accept it, and to the Contributions You Submit afterwards. Your other Contributions stay under the version that applied when You Submitted them.
 
 ## 7. Assignment and Successors
 
@@ -102,4 +102,4 @@ TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT WILL YOU BE LIABL
 
 This Agreement is adapted from the Harmony Individual Contributor License Agreement (HA-CLA-I), Version 1.0, July 4, 2011, with Outbound License Option Five, by Project Harmony (https://www.harmonyagreements.org/), licensed under the Creative Commons Attribution 3.0 Unported License (https://creativecommons.org/licenses/by/3.0/).
 
-Changes from the template: "Harmony" is removed from the title and a version line is added; the blanks are filled in; the opening replaces signing and sending by mail, email, fax or electronic submission with an acceptance comment on a pull request, and says which projects the Agreement covers; Section 1 defines "We" and "Us" to include an assignee, points "Contribution" to Section 3(d), and drops "Effective Date", which only the removed outbound options used; Section 2.1(b) adds the rights to use and to prepare derivative works, and covers works based on the Material; affiliates are removed from Section 2.2; only Option Five is kept in Section 2.3, and Media may be licensed under any license on the same condition, in place of a list of media licenses; Section 3(b) adds being otherwise authorized; Section 3(c) adds contractors and clients, requires their written permission or waiver in place of employer approval or the Entity version, and has minors wait for a parent's or guardian's written agreement in place of their signature; Section 3(d) replaces the instructions for material You do not own with identifying it in the submission, and says it stays under its own license; Section 6.2 is made subject to Section 6.7; Section 6.3 applies to what is assigned; Sections 6.6, 6.7 and 7 are new; the signature block is replaced by electronic acceptance. This is not a Harmony agreement, and Project Harmony has not reviewed or endorsed it.
+Changes from the template: "Harmony Individual" is removed from the title and a version line is added; the blanks are filled in; the opening replaces signing and sending by mail, email, fax or electronic submission with electronic acceptance, such as a comment on a pull request, or acceptance in writing, and says which projects the Agreement covers; Section 1 defines "We" and "Us" to include an assignee, extends "Contribution" and "Copyright" to work You are authorized to license, points "Contribution" to Section 3(d), and drops "Effective Date", which only the removed outbound options used; Section 2.1(a) states that nothing is assigned and keeps whatever ownership You have; Section 2.1(b) adds the rights to use and to prepare derivative works, and covers works based on the Material; affiliates are removed from Section 2.2; only Option Five is kept in Section 2.3, and Media may be licensed under any license on the same condition, in place of a list of media licenses; Section 3(b) adds being otherwise authorized; Section 3(c) adds contractors and clients, requires their written permission or waiver in place of employer approval or the Entity version, and requires a parent's or guardian's written agreement before a minor, by age eighteen or local age of majority, Submits, in place of a parent's or guardian's signature; Section 3(d) replaces the instructions for material You do not own with identifying, in the submission, material You neither own nor are authorized to license, and says it stays under its own license; Section 6.2 is made subject to Section 6.7; Section 6.3 applies to what is assigned; Sections 6.6, 6.7 and 7 are new; the signature block is replaced by electronic acceptance. This is not a Harmony agreement, and Project Harmony has not reviewed or endorsed it.

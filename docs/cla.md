@@ -39,11 +39,11 @@ Every published version is kept, unchanged, in [`cla/`](../cla/). `CLA.md` is al
 
 An in-repository check: [`.github/workflows/cla.yml`](../.github/workflows/cla.yml) runs [`.github/cla/cla.ts`](../.github/cla/cla.ts) through GitHub's own `actions/github-script` (v9, Node 24, pinned to a commit). No third-party service or action, and nothing to pay for on a public repository.
 
-- **When:** on each pull request event (`pull_request_target`: opened, new commits, reopened, labelled or unlabelled) and on each new pull request comment (`issue_comment`).
+- **When:** on each pull request event (`pull_request_target`: opened, new commits, reopened, labelled or unlabelled, and a change of base branch) and on each new comment on an open pull request (`issue_comment`). Each run rereads every comment, so an acceptance is not lost if GitHub drops a queued run.
 - **Who must accept:** the pull request's author and every commit author, matched by GitHub account ID, except the accounts in "Who does not sign". A commit's author is only what its email claims, so the pull request's author, whom GitHub has signed in, must accept too; a commit whose author email is not linked to a GitHub account fails until it is. A pull request with more than 250 commits (more than GitHub lists) fails until it is squashed or split.
 - **How to accept:** read `cla/v<version>.md`, then post, word for word (spacing aside), `I have read the Contributor License Agreement version 2.0 and I accept it, and I confirm Section 3.` Only a new comment by the author themselves counts; edits to a comment are not read. The sentence includes the Section 3 authority confirmation.
 - **The result:** a commit status named `cla` on the pull request's head commit, `success` or `failure`, required on `main`. The bot keeps one comment on the pull request, saying who still has to accept and how, and updates it when they have. Closed pull requests are left as they were.
-- **Safety:** these events give the job a write token even for pull requests from forks, so it checks out only the default branch (`CLA.md`, `cla/`, `.github/cla/`, `package.json`), never the pull request's code, and treats comment text and commit author names as data. Its token can write the `cla-signatures` branch, the one comment and the `cla` status.
+- **Safety:** these events give the job a write token even for pull requests from forks, so it checks out only the default branch (`CLA.md`, `cla/`, `.github/cla/`, `package.json`), never the pull request's code, and treats comment text and commit author names as data. Its token has `contents: write`, `pull-requests: write` and `statuses: write` on the whole repository (GitHub cannot narrow them to one branch); the script itself writes only the `cla-signatures` branch, the one comment and the `cla` status.
 - **Tests:** `src/cla.test.ts` runs the whole flow against a fake GitHub: asking, accepting, recording with the version's hash, no duplicate records, the owner and bots passing, unlinked commits failing with their names shown as plain text, and the `upstream-sync` label.
 
 Considered and not used:
@@ -54,7 +54,7 @@ Considered and not used:
 
 ### Who does not sign
 
-- **Bots:** only `dependabot[bot]` and `github-actions[bot]`, listed in `EXEMPT` in `.github/cla/cla.ts`. They cannot sign, and their changes are dependency bumps or public domain data. Any GitHub user can make an app whose login ends in `[bot]`, so other bots must accept like people; add one to the list only after deciding to trust it. The Data cycle workflow's pull requests start no other workflows, so `data.yml` sets the `cla` status itself.
+- **Bots:** only `dependabot[bot]` and `github-actions[bot]`, listed by numeric account ID in `EXEMPT` in `.github/cla/cla.ts` (a login can be renamed and then taken by someone else). They cannot sign, and their changes are dependency bumps or public domain data. Any GitHub user can make an app whose login ends in `[bot]`, so other bots must accept like people; add one to the list only after deciding to trust it. The Data cycle workflow's pull requests start no other workflows, so `data.yml` sets the `cla` status itself.
 - **The owner:** the repository owner's account and `Tehcnological` (also in `EXEMPT`, so the exemption survives a move to an organization). Christopher DeFoe owns his own work and needs no license from himself. `Co-authored-by` trailers (the AI assistants on his commits) are not checked.
 - **Upstream synchronization:** commits from an upstream project come with authors who are not our contributors and cannot be asked to sign; their code is under the upstream's license, not this agreement (Section 3(d)). A maintainer labels the pull request `upstream-sync`, names the upstream, commit range and license in its description, and keeps the original authors on the commits. The label (only people with triage access or more can set it) passes the check. Never squash upstream commits under your own name, and never let a sync carry anyone else's changes.
 - **Merging `main` into a pull request branch** adds no other authors: the pull request's commit list leaves out commits already on `main`.
@@ -63,7 +63,7 @@ Considered and not used:
 
 ## Setting up a repository
 
-1. **Files.** Copy from skycake, unchanged: `.github/workflows/cla.yml`, `.github/cla/cla.ts`, `cla/` (every version and `SHA256SUMS`) and `CLA.md`. If the repository runs `node:test` tests through `tsx`, copy `src/cla.test.ts` too (adjust its import paths; it imports the check without a file extension, which plain `node --test` does not resolve); otherwise run skycake's copy of the check against the files. The repository's `package.json` should say `"type": "module"`; with no `package.json`, Node still detects the module.
+1. **Files.** Copy from skycake, unchanged: `.github/workflows/cla.yml`, `.github/cla/cla.ts`, `cla/` (every version and `SHA256SUMS`) and `CLA.md`. If the repository runs `node:test` tests through `tsx`, copy `src/cla.test.ts` too (adjust its import paths; it imports the check without a file extension, which plain `node --test` does not resolve); otherwise run skycake's copy of the check against the files. The repository's `package.json` should say `"type": "module"`; with no `package.json`, Node still detects the module. If it says `"type": "commonjs"`, drop `/package.json` from the sparse checkout in `cla.yml`.
 2. **Label.** Create the `upstream-sync` label if the repository ever pulls from an upstream: `gh label create upstream-sync -R Tehcnological/<repo> -d "Upstream commits under their own license; no CLA needed"`.
 3. **Docs.** The CONTRIBUTING.md section and pull request template line from "Adopting it in another project".
 4. **Merge to the default branch.** `pull_request_target` and `issue_comment` workflows only run from the default branch.
@@ -97,7 +97,7 @@ Each repository keeps its own records. The agreement itself covers all the proje
 - **Which text was accepted:** `version` names the `cla/v<version>.md` file, and `sha256` must equal its line in `cla/SHA256SUMS`.
 - **Identity:** `id` is the GitHub account's numeric ID, which survives a change of login. `comment` links the acceptance comment (a link, not a copy: the comment's text is the fixed sentence for that version), and the pull request keeps the bot comment and the `cla` status.
 - **Privacy:** nothing beyond what is already public on the pull request: no names or emails.
-- **Keeping your own copy:** the branch moves with the repository. For a copy independent of GitHub, after each new acceptance or at least monthly, run `git fetch origin cla-signatures && git bundle create cla-<repo>-$(date +%F).bundle origin/cla-signatures` and keep the bundle off GitHub (it holds the full history, commit dates included). `git show origin/cla-signatures:signatures.json` prints the current list.
+- **Keeping your own copy:** the branch moves with the repository. For a copy independent of GitHub, after each new acceptance or at least monthly, run `git fetch origin cla-signatures:refs/remotes/origin/cla-signatures && git bundle create cla-<repo>-$(date +%F).bundle origin/cla-signatures` and keep the bundle off GitHub (it holds the full history, commit dates included). `git show origin/cla-signatures:signatures.json` prints the current list.
 - **Before merging** an outside pull request, `cla` must be green. If it was ever bypassed, get the acceptance comment first.
 
 ## If the check stops working
@@ -105,13 +105,13 @@ Each repository keeps its own records. The agreement itself covers all the proje
 Acceptances already recorded stay valid: Section 6.6 accepts any electronic acceptance, and the records and texts are in the repository.
 
 1. If the workflow fails for a reason other than a missing acceptance (GitHub API change, Actions outage), remove `cla` from the required checks so pull requests are not blocked (setup step 7 without it).
-2. In the meantime, check by hand: each outside commit author posts the acceptance sentence on the pull request. Before merging, add their entry to `signatures.json` on `cla-signatures` yourself, in the same format (`gh api users/<login> --jq .id` gives the ID), one commit per person.
+2. In the meantime, check by hand: the pull request's author and each outside commit author post the acceptance sentence on the pull request. Before merging, add their entry to `signatures.json` on `cla-signatures` yourself, in the same format (`gh api users/<login> --jq .id` gives the ID), one commit per person.
 3. Fix `.github/cla/cla.ts` (its tests run with `npm test`), or update the pinned `actions/github-script`, then require `cla` again.
 
 ## Changing the agreement
 
 1. Add `cla/v<new>.md` with the new version number and date on its "Version" line; update "About this document" if it departs further from Harmony. Never edit an existing version file.
-2. Add its line to `cla/SHA256SUMS` (`tr -d '\r' < cla/v<new>.md | sha256sum`, with the `-` it prints replaced by `v<new>.md`), copy it over `CLA.md`, and add a row to the "Versions" table. `npm test` checks all three.
+2. Add its line to `cla/SHA256SUMS` (`tr -d '\r' < cla/v<new>.md | sha256sum`, with the `-` it prints replaced by `v<new>.md`), copy it over `CLA.md`, and add a row to the "Versions" table. `npm test` checks the hashes, the copy and the Version line; check the table yourself.
 3. Once it is on `main`, the check asks for the new version's sentence on every later pull request. Section 6.7 keeps earlier contributions under the version they came under.
 4. Note it in CHANGELOG.md, and copy the new files to the other projects.
 
@@ -159,9 +159,9 @@ What it cannot guarantee: that a court in a contributor's country enforces advan
 1. Form the company.
 2. Sign a written IP assignment from Christopher DeFoe to the company covering his copyrights in each project, his rights under every accepted CLA (Section 7.1), and the acceptance records, in which the company agrees to abide by the CLA (Section 6.3). Keep it with the records.
 3. Take a bundle of each `cla-signatures` branch (see "Records") and keep it with the assignment.
-4. Leave `CLA.md` at its version: existing contributors are covered by it through Section 7.2. Publishing a new version naming the company is optional, and the `cla` check then asks every contributor, existing ones included, for the new version's sentence on their next pull request. Note the assignment in each project's CHANGELOG.md.
+4. Publish a new version naming the company as "We" in the opening line (see "Changing the agreement") on the day of the assignment, and update the grantee named in the bot comment (`report()` in `.github/cla/cla.ts`), CONTRIBUTING.md and README.md to match. Contributors who accepted earlier versions are covered for those contributions through the assignment and Section 7.2; the `cla` check asks them for the new version's sentence on their next pull request. Until the new version is published, anyone who accepts the old one contracts with Christopher DeFoe personally, so include those acceptances in the assignment too. Note the assignment in each project's CHANGELOG.md.
 5. Change notices for assigned works to `Copyright <company> and contributors`.
-6. Move the repositories to the company's GitHub organization. The `cla-signatures` branch, its history and the check move with them; nothing needs relinking. `Tehcnological` stays exempt through `EXEMPT`. Update the grantee named in the bot comment (`report()` in `.github/cla/cla.ts`) and in CONTRIBUTING.md.
+6. Move the repositories to the company's GitHub organization. The `cla-signatures` branch, its history and the check move with them; nothing needs relinking. `Tehcnological` stays exempt through `EXEMPT`.
 
 ## Open legal questions
 
