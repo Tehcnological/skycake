@@ -1,12 +1,12 @@
 # Contributing
 
-Issues are welcome. Pull requests are welcome too, with one condition on copyright below.
+Issues are welcome. Pull requests are welcome too, with one condition on licensing below.
 
 ## Copyright
 
-skycake is published under the MPL-2.0 (versions before 2026-12-14 under the AGPL-3.0), and Christopher DeFoe keeps sole copyright so he can use it on his own sites and in other products under separate terms.
+skycake is published under the MPL-2.0 (versions before 2026-12-14 under the AGPL-3.0). Christopher DeFoe keeps the right to relicense skycake and to offer it under other terms.
 
-That means outside pull requests can only be accepted from authors who first assign the copyright in their change to Christopher DeFoe. Without that, please open an issue describing the change instead of a pull request.
+That means outside pull requests can only be accepted from authors who agree to the [Contributor License Agreement](CLA.md). You keep the copyright in your change and grant Christopher DeFoe a broad license to it, including the right to relicense. Agree by checking its box in the pull request template, or by writing "I agree to CLA.md" in the pull request. Without that, please open an issue describing the change instead of a pull request.
 
 ## Before you start
 

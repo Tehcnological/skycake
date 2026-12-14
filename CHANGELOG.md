@@ -5,6 +5,7 @@ Notable changes. Sites install skycake from GitHub, so a version here is the `ve
 ## Unreleased
 
 - License: MPL-2.0 in place of AGPL-3.0-only. Versions published before 2026-12-14, including 1.0.0 to 1.0.2, stay available under AGPL-3.0-only.
+- Contributions: a contributor license agreement (`CLA.md`) in place of copyright assignment. Contributors keep their copyright and grant Christopher DeFoe a broad license, including the right to relicense.
 
 ## 1.0.2 (2026-11-25)
 
