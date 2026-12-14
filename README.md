@@ -291,7 +291,7 @@ Procedure charts come from the same d-TPP cycle as the airport diagrams: every a
 [`.github/workflows/data.yml`](.github/workflows/data.yml) runs daily at 10:30 UTC (cycles take effect at 0901Z) and can also be started manually from the Actions tab.
 
 - When a new 28-day cycle is in effect and no `data/<cycle>` branch exists yet, a `build` job with a read-only token runs `npm run data`, verifies that no file exceeds 24 MiB, and uploads `data/` and `data.log`.
-- A second `open-pr` job with write permissions copies only `data/` and `data.log`, pushes `data/<cycle>`, opens a PR summarizing omitted airports/diagrams and unmatched charts/procedures, and triggers `ci.yml` on the branch via `workflow_dispatch` (because PRs opened by a workflow token do not automatically start other workflows).
+- A second `open-pr` job with write permissions copies only `data/` and `data.log`, pushes `data/<cycle>`, opens a PR summarizing omitted airports/diagrams and unmatched charts/procedures, triggers `ci.yml` on the branch via `workflow_dispatch` (because PRs opened by a workflow token do not automatically start other workflows), and sets the `cla` status itself, since its bot needs no contributor agreement ([docs/cla.md](docs/cla.md)).
 - Merging the PR updates `main` and triggers SkyCake Viewer deployment once CI passes. Saved offline areas in the app then offer `Update`. The app switches to new data when the PR is merged, on or after the effective date.
 - Required repository setting: Settings > Actions > General > Workflow permissions > tick "Allow GitHub Actions to create and approve pull requests". Without this, the branch is pushed without opening a PR.
 
@@ -339,17 +339,19 @@ Fork PRs run on `pull_request` with no secrets, and first-time contributors requ
 
 All GitHub Actions in `.github/workflows/` are pinned to full commit SHAs. [`.github/dependabot.yml`](.github/dependabot.yml) opens monthly PRs to update those action pins. npm security updates are enabled in repository settings.
 
-To enforce `build-and-test` as a required check while allowing admins to push directly to `main`:
+To enforce `build-and-test` and the contributor agreement check `cla` ([docs/cla.md](docs/cla.md)) as required checks while allowing admins to push directly to `main` (this call replaces the whole setting, so keep both):
 
 ```sh
 gh api -X PUT repos/Tehcnological/skycake/branches/main/protection --input - <<'EOF'
-{"required_status_checks":{"strict":false,"contexts":["build-and-test"]},"enforce_admins":false,"required_pull_request_reviews":null,"restrictions":null}
+{"required_status_checks":{"strict":false,"contexts":["build-and-test","cla"]},"enforce_admins":false,"required_pull_request_reviews":null,"restrictions":null}
 EOF
 ```
 
 ## License
 
 MPL-2.0 ([LICENSE](LICENSE)). Copyright Christopher DeFoe and contributors. MPL-2.0 is file-level copyleft: whoever distributes skycake's files, changed or not, makes their source available under MPL-2.0; code in separate files of your own can use any license.
+
+Contributors keep the copyright in their contributions and license them to Christopher DeFoe under the [Contributor License Agreement](CLA.md); the agreement grants rights, it does not transfer ownership. The FAA and USGS data in `data/` are public domain, and no copyright is claimed in them.
 
 Everything published before 2026-12-14, including releases 1.0.0 to 1.0.2, was released under AGPL-3.0-only, and copies received under that license keep it. Third-party parts keep their own licenses: three.js (MIT) and the airplane model (CC BY 3.0), see [NOTICE.md](NOTICE.md).
 
