@@ -291,7 +291,7 @@ Procedure charts come from the same d-TPP cycle as the airport diagrams: every a
 [`.github/workflows/data.yml`](.github/workflows/data.yml) runs daily at 10:30 UTC (cycles take effect at 0901Z) and can also be started manually from the Actions tab.
 
 - When a new 28-day cycle is in effect and no `data/<cycle>` branch exists yet, a `build` job with a read-only token runs `npm run data`, verifies that no file exceeds 24 MiB, and uploads `data/` and `data.log`.
-- A second `open-pr` job with write permissions copies only `data/` and `data.log`, pushes `data/<cycle>`, opens a PR summarizing omitted airports/diagrams and unmatched charts/procedures, triggers `ci.yml` on the branch via `workflow_dispatch` (because PRs opened by a workflow token do not automatically start other workflows), and sets the `cla` status itself, since its bot needs no contributor agreement ([docs/cla.md](docs/cla.md)).
+- A second `open-pr` job with write permissions copies only `data/` and `data.log`, pushes `data/<cycle>`, opens a PR summarizing omitted airports/diagrams and unmatched charts/procedures, triggers `ci.yml` on the branch via `workflow_dispatch` (because PRs opened by a workflow token do not automatically start other workflows). CLA assistant passes these PRs through its allowlist ([docs/cla.md](docs/cla.md)).
 - Merging the PR updates `main` and triggers SkyCake Viewer deployment once CI passes. Saved offline areas in the app then offer `Update`. The app switches to new data when the PR is merged, on or after the effective date.
 - Required repository setting: Settings > Actions > General > Workflow permissions > tick "Allow GitHub Actions to create and approve pull requests". Without this, the branch is pushed without opening a PR.
 
@@ -339,11 +339,11 @@ Fork PRs run on `pull_request` with no secrets, and first-time contributors requ
 
 All GitHub Actions in `.github/workflows/` are pinned to full commit SHAs. [`.github/dependabot.yml`](.github/dependabot.yml) opens monthly PRs to update those action pins. npm security updates are enabled in repository settings.
 
-To enforce `build-and-test` and the contributor agreement check `cla` ([docs/cla.md](docs/cla.md)) as required checks while allowing admins to push directly to `main` (this call replaces the whole setting, so keep both):
+To enforce `build-and-test` and CLA assistant's `license/cla` check ([docs/cla.md](docs/cla.md)) as required checks while allowing admins to push directly to `main` (this call replaces the whole setting, so keep both):
 
 ```sh
 gh api -X PUT repos/Tehcnological/skycake/branches/main/protection --input - <<'EOF'
-{"required_status_checks":{"strict":false,"contexts":["build-and-test","cla"]},"enforce_admins":false,"required_pull_request_reviews":null,"restrictions":null}
+{"required_status_checks":{"strict":false,"contexts":["build-and-test","license/cla"]},"enforce_admins":false,"required_pull_request_reviews":null,"restrictions":null}
 EOF
 ```
 
