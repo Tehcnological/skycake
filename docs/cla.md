@@ -8,7 +8,7 @@ skycake is the reference for how Christopher DeFoe's projects take outside contr
 
 - **Ownership stays with the contributor.** Section 2.1(a): the contributor keeps the copyright in a contribution. Nothing is assigned.
 - **Rights granted** (Sections 2.1 and 2.2): a perpetual, worldwide, non-exclusive, transferable, royalty-free, irrevocable license, sublicensable through any number of tiers, to use, reproduce, modify, prepare derivative works of, display, perform and distribute the contribution, plus a matching patent license limited to claims infringed by the contribution alone or combined with the project.
-- **Relicensing** (Section 2.3, Harmony Option Five): any license, open source or proprietary, on one condition: the contribution also stays available under the license the project used on the day it was submitted (MPL-2.0 for skycake today).
+- **Relicensing** (Section 2.3, Harmony Option Five): any license, open source or proprietary, on one condition: the contribution also stays available under the license the project used on the day it was submitted (MPL-2.0 for skycake today). In 2.1, a lapse in that availability breaches the condition only after sixty consecutive days.
 - **Authority** (Section 3): the contributor confirms they can grant these rights and that their employer or client approved if it may have rights, and marks third-party material, which stays under its own license.
 - **Transfer** (Sections 1, 6.3 and 7): the agreement and the rights can pass to anyone, a company Christopher DeFoe forms included, without contributors accepting again; whoever receives them must agree in writing to the agreement (6.3). See "Moving to a company".
 - **One agreement for many projects:** it covers every project whose CONTRIBUTING.md or pull request check refers to it.
@@ -30,7 +30,7 @@ Every published version is kept, unchanged, in [`cla/`](../cla/). `CLA.md` is al
 |---|---|---|---|
 | 1.0 | 2026-12-14 | `cla/v1.0.md` | Short custom text. No one accepted it. |
 | 2.0 | 2026-12-14 | `cla/v2.0.md` | Adapted from Harmony HA-CLA-I 1.0, Option Five. Withdrawn 2026-12-14 for revision before anyone accepted it. |
-| 2.1 | 2026-12-14 | `cla/v2.1.md` | Sections 7.1 and 7.2: notice of an assignment. Contributions before notice go to the assignor and pass in the assignment; after notice, directly to the assignee. |
+| 2.1 | 2026-12-14 | `cla/v2.1.md` | Section 2.3: sixty-day grace period for temporary unavailability under the Submission Date license. Sections 7.1 and 7.2: notice of an assignment. Contributions before notice go to the assignor and pass in the assignment; after notice, directly to the assignee. |
 
 - `cla/SHA256SUMS` holds each file's SHA-256, taken over the text with LF line ends. `src/cla.test.ts` (run by `npm test` and CI) fails if a version file changes, if a file is missing from the list, or if `CLA.md` differs from the newest version.
 - A published version is never edited, even for a typo: publish a new version instead (see "Changing the agreement"). A version counts as published once it is on `main`.
