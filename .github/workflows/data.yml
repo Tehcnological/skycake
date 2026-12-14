@@ -87,7 +87,6 @@ jobs:
       contents: write
       pull-requests: write
       actions: write
-      statuses: write  # the cla status: this bot's data commit needs no CLA (docs/cla.md)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,7 +127,5 @@ jobs:
             git diff --stat HEAD~1 | tail -1
           } > "$RUNNER_TEMP/body.md"
           gh pr create --base main --head "$branch" --title "Data: $CYCLE cycle" --body-file "$RUNNER_TEMP/body.md"
-          # A PR opened with this workflow's token starts no other workflows, so start CI on the branch here, and pass the
-          # CLA check, which would exempt this bot anyway.
+          # A PR opened with this workflow's token starts no other workflows, so start CI on the branch here.
           gh workflow run ci.yml --ref "$branch"
-          gh api "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" -f state=success -f context=cla -f description="github-actions[bot]: no CLA needed" > /dev/null

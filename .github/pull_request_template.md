@@ -9,4 +9,4 @@
 - [ ] Data only from public domain FAA and USGS sources, built by `npm run data`
 - [ ] README updated if the public API (`mount`, `Options`, `Labels`, `Scene`) changed
 - [ ] CHANGELOG.md updated under Unreleased
-- [ ] Outside contributors: [Contributor License Agreement](https://github.com/Tehcnological/skycake/blob/main/CLA.md) accepted with the acceptance comment on this pull request
+- [ ] Outside contributors: [Contributor License Agreement](https://github.com/Tehcnological/skycake/blob/main/CLA.md) signed through the CLA assistant link on this pull request
