@@ -42,7 +42,7 @@ Based on the grant of rights in Sections 2.1 and 2.2, if We include Your Contrib
 
 In addition, We may license Media in the Contribution under any license, on the same condition.
 
-A temporary failure to make the Contribution available under the Submission Date license does not breach this condition unless it continues for more than sixty (60) consecutive days.
+A temporary failure to make the Contribution available under the Submission Date license or licenses does not breach this condition unless it continues for more than sixty (60) consecutive days.
 
 ### 2.4 Moral Rights
 
@@ -88,7 +88,7 @@ TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT WILL YOU BE LIABL
 
 6.5 If any provision of this Agreement is found void and unenforceable, such provision will be replaced to the extent possible with a provision that comes closest to the meaning of the original provision and which is enforceable. The terms and conditions set forth in this Agreement shall apply notwithstanding any failure of essential purpose of this Agreement or any limited remedy to the maximum extent possible under law.
 
-6.6 You may accept this Agreement electronically, including by signing in with Your GitHub account to a contributor agreement service We use and agreeing there. Your electronic acceptance has the same effect as Your signature. We, or that service on Our behalf, keep a record of Your acceptance, including Your GitHub username and account ID, the pull request or repository, the date and time, and the version of this Agreement You accepted.
+6.6 You may accept this Agreement electronically, including by signing in with Your GitHub account to a contributor agreement service We use and agreeing there. Your electronic acceptance has the same effect as Your signature. For acceptance through that service, We, or that service on Our behalf, keep a record of Your acceptance, including Your GitHub username and account ID, the pull request or repository, the date and time, and the version of this Agreement You accepted.
 
 6.7 We may publish new versions of this Agreement. A version You accept applies to Your Contributions on the pull request or other submission where You accept it, to those on any other pull request or submission of Yours still open when You accept it, and to the Contributions You Submit afterwards. Your other Contributions stay under the version that applied when You Submitted them.
 
@@ -96,7 +96,7 @@ TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT WILL YOU BE LIABL
 
 7.1 You agree that We may assign or transfer this Agreement, and any or all of the rights and licenses You grant under it, to any person or entity, without further consent from You, and without notice to You except as stated in Section 7.2. This includes an assignment or transfer to an entity that Christopher DeFoe controls or forms, or to a successor to or acquirer of a Material or of the business related to it. Section 6.3 applies to every such assignment.
 
-7.2 After an assignment of this Agreement, references to "We" and "Us" mean the assignee, to the extent of the assignment, for Contributions You Submitted before the assignment, whether or not notice is given. Any Contribution You Submit after the assignment but before notice is given is granted to the assignor and included in the assignment. Once notice of the assignment is posted in the project's repository (such as in this Agreement or the project's CONTRIBUTING.md) or otherwise given to You, this Agreement covers the Contributions You Submit afterwards directly for the assignee, without You accepting it again.
+7.2 After an assignment of this Agreement, references to "We" and "Us" mean the assignee, to the extent of the assignment, for Contributions You Submitted before the assignment, whether or not notice is given. Any Contribution You Submit after the assignment but before notice is given is granted to the assignor and included in the assignment. Once notice of the assignment is posted in the relevant project's repository (such as in this Agreement or that project's CONTRIBUTING.md) or otherwise given to You, this Agreement covers the Contributions You Submit afterwards directly for the assignee, without You accepting it again.
 
 7.3 This Agreement binds and benefits the parties and their respective successors and permitted assigns.
 
