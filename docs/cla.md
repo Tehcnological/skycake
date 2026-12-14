@@ -66,7 +66,15 @@ Considered and not used:
 1. **Files.** Copy from skycake, unchanged: `.github/workflows/cla.yml`, `.github/cla/cla.ts`, `cla/` (every version and `SHA256SUMS`) and `CLA.md`. If the repository runs `node:test` tests through `tsx`, copy `src/cla.test.ts` too (adjust its import paths; it imports the check without a file extension, which plain `node --test` does not resolve); otherwise run skycake's copy of the check against the files. The repository's `package.json` should say `"type": "module"`; with no `package.json`, Node still detects the module. If it says `"type": "commonjs"`, drop `/package.json` from the sparse checkout in `cla.yml`.
 2. **Label.** Create the `upstream-sync` label if the repository ever pulls from an upstream: `gh label create upstream-sync -R Tehcnological/<repo> -d "Upstream commits under their own license; no CLA needed"`.
 3. **Docs.** The CONTRIBUTING.md section and pull request template line from "Adopting it in another project".
-4. **Merge to the default branch.** `pull_request_target` and `issue_comment` workflows only run from the default branch.
+4. **Merge to the default branch, and allow the events.** `pull_request_target` and `issue_comment` workflows only run from the default branch. GitHub blocks `pull_request_target` on public repositories unless an Actions policy allows it (the run ends in "startup_failure"), so allow both events for this workflow only:
+
+   ```sh
+   gh api -X POST repos/Tehcnological/<repo>/actions/policies --input - <<'EOF'
+   {"name": "Allow the CLA check", "enforcement": "active",
+    "conditions": {"workflow_path": {"include": [".github/workflows/cla.yml"], "exclude": []}},
+    "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_target", "issue_comment"]}}]}
+   EOF
+   ```
 5. **Test.** From another GitHub account, open a pull request: the bot comments and `cla` fails. Post the sentence: `cla` passes and the `cla-signatures` branch appears with one commit. Close the pull request. (Or let a contributor's first pull request be the test.)
 6. **Protect the records branch** from deletion and rewriting (normal commits, which the check makes, still go through):
 
