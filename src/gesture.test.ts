@@ -232,3 +232,16 @@ test("without lifting, a pinch becomes a turn and a turn becomes a pinch, never 
   const did = (i: number) => steps[i]!.kind === "shape" && (steps[i] as { zoom: number }).zoom !== 1 ? "zoom" : "turn";
   assert.deepEqual([did(9), did(21), did(32)], ["zoom", "turn", "zoom"]);
 });
+
+test("a pinch becomes a turn, and a turn a pinch, about a still thumb", () => {
+  const thumb: Pt = [100, 300];
+  const at = (deg: number, gap: number): [Pt, Pt] => [thumb, [100 + gap * Math.cos((deg * Math.PI) / 180), 300 + gap * Math.sin((deg * Math.PI) / 180)]];
+  const out = Array.from({ length: 13 }, (_, i) => at(0, 100 + 5 * i));
+  const turn = Array.from({ length: 18 }, (_, i) => at(5 * (i + 1), 160));
+  const back = Array.from({ length: 14 }, (_, i) => at(90, 160 - 5 * (i + 1)));
+  const steps = run(...out, ...turn, ...back);
+  const [a, b, c] = [steps[11], steps[29], steps[43]];
+  assert.ok(a?.kind === "shape" && a.zoom > 1 && a.twist === 0);
+  assert.ok(b?.kind === "shape" && b.twist > 0 && b.zoom === 1);
+  assert.ok(c?.kind === "shape" && c.zoom < 1 && c.twist === 0);
+});

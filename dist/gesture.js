@@ -17,6 +17,7 @@ const TWIST_SURE_RAD = (20 * Math.PI) / 180;
 const ZOOM_PX = 14;
 const SWITCH_SHAPE_PX = 18;
 const SHAPE_WINDOW_PX = 14;
+const SWITCH_ONE_PX = 30;
 const SWITCH_RATIO = 2;
 // A misread tilt must not drag the map, so a pinch only carries it once the fingers' distance has clearly changed.
 const SURE_ZOOM = Math.log(1.15);
@@ -80,12 +81,15 @@ export function twoFingers(a0, b0) {
                 doing = "zoom";
         }
         else {
+            // With one finger still, the other has only its own movement to show it, so that takes the longer stretch.
             const [sa, sb] = [...recent].reverse().find((f) => travel(f, a, b) >= SHAPE_WINDOW_PX) ?? recent[0];
-            const around = Math.abs(turnOf(sa, sb, a, b)) * gap(a, b), out = Math.abs(gap(a, b) - gap(sa, sb));
-            if (doing === "zoom" && opposite && around >= SWITCH_SHAPE_PX && around >= SWITCH_RATIO * out)
-                doing = "turn";
-            else if (doing === "turn" && out >= SWITCH_SHAPE_PX && out >= SWITCH_RATIO * around)
-                doing = "zoom";
+            const clearly = (most, [fa, fb], px) => {
+                const round = Math.abs(turnOf(fa, fb, a, b)) * gap(a, b), out = Math.abs(gap(a, b) - gap(fa, fb));
+                return most === "turn" ? round >= px && round >= SWITCH_RATIO * out : out >= px && out >= SWITCH_RATIO * round;
+            };
+            const other = doing === "zoom" ? "turn" : "zoom";
+            if (((opposite || other === "zoom") && clearly(other, [sa, sb], SWITCH_SHAPE_PX)) || clearly(other, recent[0], SWITCH_ONE_PX))
+                doing = other;
         }
         const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
         const from = sure ? [(qa[0] + qb[0]) / 2, (qa[1] + qb[1]) / 2] : mid;
