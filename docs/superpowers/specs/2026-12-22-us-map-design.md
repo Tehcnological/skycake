@@ -39,7 +39,10 @@ shows how the airspace fits together.
 - The FAA's ArcGIS tile services answer browser requests from other sites and are marked "For public use": `VFR_Sectional`
   (zoom 8 to 12), `VFR_Terminal` (10 to 12), `IFR_AreaLow` (7 to 12), at `tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ`.
 - Alaska: sectional and terminal tiles exist; `IFR_AreaLow` is blank there.
-- Sectionals have no tiles below zoom 8, so the far view needs its own picture.
+- Sectionals have no tiles below zoom 8. Bare terrain past the chart left a hard seam across the view, so zooms 5 to 7 are shrunk
+  from zoom 8 and hosted: 589 tiles, 9 MB, for the USA and Alaska.
+- New tiles that snapped in looked like blurry patches while moving. They have to fade in over the tile they replace, and loading
+  has to run ahead of the drag.
 - Tiles can change a few days before a cycle takes effect: the terminal and IFR tiles were dated 2026-12-21, ahead of the
   2026-12-24 cycle. The service's own "updated" note was out of date, so the edition on screen cannot be known.
 - The USGS live elevation service timed out repeatedly. Terrain must be ours.
@@ -71,8 +74,11 @@ Alaska crosses the date line (Shemya is at 174 E). Longitudes there run past -18
 ### Ground
 
 - **Tiles:** a quadtree of web mercator tiles, each a small mesh bent to the map and the terrain. A tile splits when it would be
-  drawn at more than about 1.6 times its own pixels, screen density included. A parent stays until its children are ready.
-- **Far view:** shaded terrain from one small national elevation file, no chart.
+  drawn at more than about 1.6 times its own pixels, screen density included. A tile
+  fades in over its parent, which draws without depth so its rougher ground can't poke through. Tiles where a drag or glide
+  is heading load next, after what is on screen.
+- **Far view:** our own shrunken sectional at zooms 5 to 7, rebuilt with each chart edition. With the whole country in view it
+  gives way to shaded terrain, by one amount for the whole view so no seam shows.
 - **Charts:** VFR is the terminal tiles where they exist over the sectional, or the sectional alone. IFR is `IFR_AreaLow`. The
   chart button lists what the map has; Alaska has no IFR chart, so IFR rules there show shaded terrain.
 - **Terrain:** our own files in 2 degree blocks from USGS 3DEP, spaced like the regions, about 75 MB for the lower 48. Loaded
@@ -89,7 +95,7 @@ Alaska crosses the date line (Shemya is at 174 E). Longitudes there run past -18
 - `procedures/<id>.json`: as now, one per airport, loaded when picked. Nothing runs off this map, so no airport is left out.
 - `terrain/` and one far-view elevation file.
 
-About 3,600 files on top of today's 5,000, under Cloudflare's 20,000. Terrain is written once, not every cycle.
+About 4,200 files on top of today's 5,000, under Cloudflare's 20,000. Terrain is written once, not every cycle.
 
 "Surface" in area data is one ground height per area (`ground`). Across the US that has to be each airspace's own ground, so
 cell data stores it per area.
@@ -135,6 +141,7 @@ Each step is its own PR and leaves the regions unchanged.
 - Projection: known airports against hand-worked coordinates; there and back within 1 ft; scale error within 3%.
 - A region's airport, airspace and procedures, compared with the same ones on the USA map.
 - Frame time on the test tour with the processor slowed: 95th percentile under 17 ms at phone size.
+- On a 12 Mbps connection, quick drags at phone size show no seam and no blurry patch 120 ms after a finger lifts.
 - Tiles blocked: the map still opens and says so.
 - File count under 15,000 and no file over 24 MiB, checked in CI.
 - Chris on a real phone after steps 2 and 4.
