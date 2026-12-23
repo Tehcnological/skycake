@@ -16,7 +16,7 @@ import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeome
 import { groundFt } from "./airclass.js";
 import { clipRing, deepest, feetText, hundreds, inRing, modeOf, shownIn, tappable as canTap, type AirspaceFile, type Area, type Bounds, type ChartName, type Kind, type Mode } from "./airspace.js";
 import type { Fix, Point, Procedure, Segment } from "./procedure.js";
-import { isTap, twoFingers, type Pt } from "./gesture.js";
+import { flick, isTap, twoFingers, type Pt } from "./gesture.js";
 import { fixHit, fixTags, liftOver, placeOrder, tagOpen } from "./roam.js";
 import { FIX_SVG } from "./symbols.js";
 import type { Camera, ProcedureRef, Resolved, Target } from "./scene.js";
@@ -63,6 +63,10 @@ export const STYLE: Record<Kind, Style> = {
 const PATH: Record<Segment, number> = { transition: 0xffffff, final: 0x22d36b, common: 0x22d36b, missed: 0xffc21a, vectors: 0xffffff };
 const AIRWAY = 0x00a7c4;
 const RAISE_SECONDS = 0.35;
+// In one pass: three's default for see-through surfaces draws each side apart and sets its shader up again every frame.
+const BOTH_SIDES = { side: THREE.DoubleSide, forceSinglePass: true } as const;
+// A touch drag glides on after the finger lifts, slowing by this time constant.
+const GLIDE_SECONDS = 0.24;
 export const START_SCALE = 1;
 
 // Vertical stripes for hatched walls.
@@ -480,7 +484,7 @@ export async function build(
         const sheet = new THREE.ShapeGeometry(shape);
         sheet.rotateX(-Math.PI / 2);
         sheet.translate(0, nm(area.floor), 0);
-        const mesh = new THREE.Mesh(sheet, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, side: THREE.DoubleSide, ...oneLayer }));
+        const mesh = new THREE.Mesh(sheet, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer }));
         mesh.renderOrder = 2;
         group.add(mesh);
         const rim = r.flatMap((p, i) => {
@@ -493,7 +497,7 @@ export async function build(
       if (!s.walls) {
         const sheet = drape(r, nm(area.floor - data.ground));
         // One layer, as the fills: overlapping 700 ft areas at one height tint once and don't fight.
-        const mesh = new THREE.Mesh(sheet, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, side: THREE.DoubleSide, ...oneLayer }));
+        const mesh = new THREE.Mesh(sheet, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer }));
         mesh.renderOrder = 2;
         live.picks.push(mesh);
         group.add(mesh);
@@ -506,12 +510,12 @@ export async function build(
       geo.translate(0, nm(floor), 0);
       const layer = s.over ? {} : oneLayer;
       if (!s.over) {
-        const pre = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
+        const pre = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true, ...BOTH_SIDES, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
         pre.renderOrder = 1;
         group.add(pre);
       }
-      const roof = new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, side: THREE.DoubleSide, ...layer });
-      const wall = new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.wall, depthWrite: false, side: THREE.DoubleSide, ...layer, ...(s.line === "hatch" ? { map: hatch } : {}) });
+      const roof = new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...layer });
+      const wall = new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.wall, depthWrite: false, ...BOTH_SIDES, ...layer, ...(s.line === "hatch" ? { map: hatch } : {}) });
       const fill = new THREE.Mesh(geo, [roof, wall]);
       fill.renderOrder = s.over ? 3 : 2;
       live.picks.push(fill);
@@ -656,8 +660,10 @@ export async function build(
   // Once someone moves the view it is theirs: no fly-in finishes, no resize refits it (a phone's toolbar hiding is a
   // resize), and they can't take it off the chart.
   let free = false;
+  // The map's glide after a touch drag, NM a second.
+  let glide: THREE.Vector3 | null = null;
   const takeOver = () => {
-    fly = null;
+    fly = glide = null;
     framed = null;
     free = true;
     host.dispatchEvent(new CustomEvent("skycake-moved", { bubbles: true }));
@@ -665,7 +671,9 @@ export async function build(
   controls.addEventListener("start", takeOver);
   const keepOnChart = () => {
     const { target } = controls;
-    const dx = THREE.MathUtils.clamp(target.x, -width / 2, width / 2) - target.x, dz = THREE.MathUtils.clamp(target.z, -depth / 2, depth / 2) - target.z;
+    // A little past the edge, more from far out, so a drag at the opening view isn't stopped short.
+    const past = 0.15 * camera.position.distanceTo(target), [hw, hd] = [width / 2 + past, depth / 2 + past];
+    const dx = THREE.MathUtils.clamp(target.x, -hw, hw) - target.x, dz = THREE.MathUtils.clamp(target.z, -hd, hd) - target.z;
     if (!dx && !dz) return;
     target.x += dx;
     target.z += dz;
@@ -710,7 +718,7 @@ export async function build(
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
     geo.setIndex(index);
-    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide }));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, ...BOTH_SIDES }));
     route.add(mesh);
     return { mesh, quads };
   };
@@ -989,6 +997,7 @@ export async function build(
   el3d.addEventListener("pointerover", usePointer);
   el3d.addEventListener("pointerdown", usePointer, { capture: true });
   el3d.addEventListener("wheel", (e) => {
+    glide = null;
     if (host.hasAttribute("data-pen")) e.preventDefault();
   }, { passive: false });
   el3d.addEventListener("pointermove", (e) => {
@@ -1020,6 +1029,8 @@ export async function build(
   };
   el3d.addEventListener("pointerdown", (e) => {
     downType = e.pointerType;
+    glide = null;
+    drag.clear();
     if (!fingers.size) {
       down = [e.clientX, e.clientY];
       downAt = performance.now();
@@ -1035,6 +1046,8 @@ export async function build(
     // Every finger's lift must reach the view, even over the tab bar, or it stays counted as down.
     el3d.setPointerCapture(e.pointerId);
   });
+  const UP = new THREE.Vector3(0, 1, 0);
+  const drag = flick();
   // The spot on the ground under a point on screen. Near the horizon a finger has none to hold.
   const groundUnder = ([x, y]: Pt): THREE.Vector3 | null => {
     ray.setFromCamera(new THREE.Vector2((x / el3d.clientWidth) * 2 - 1, -(y / el3d.clientHeight) * 2 + 1), camera);
@@ -1043,15 +1056,25 @@ export async function build(
     const t = (controls.target.y - origin.y) / d.y;
     return t > 0 && t <= controls.maxDistance ? origin.clone().addScaledVector(d, t) : null;
   };
-  // Keeps the ground under a finger as it moves.
-  const slide = (from: Pt, to: Pt) => {
+  // Keeps the ground under a finger as it moves. Toward the horizon a pixel spans miles, so there the map moves at most
+  // half again as fast as at the middle of the view; over the sky, where a finger has no ground, it moves at that speed too.
+  const slide = (from: Pt, to: Pt): THREE.Vector3 => {
     const [a, c] = [groundUnder(from), groundUnder(to)];
-    if (!a || !c) return;
-    const shift = a.clone().sub(c);
+    const [dx, dy] = [to[0] - from[0], to[1] - from[1]];
+    const off = camera.position.clone().sub(controls.target), dist = off.length();
+    const perPx = (2 * dist * Math.tan((camera.fov * Math.PI) / 360)) / el3d.clientHeight / Math.max(off.y / dist, 0.1);
+    const most = 1.5 * perPx * Math.hypot(dx, dy);
+    let shift: THREE.Vector3;
+    if (a && c) shift = a.sub(c);
+    else {
+      const side = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0).setY(0).normalize();
+      shift = side.clone().multiplyScalar(-dx).addScaledVector(UP.clone().cross(side), dy).setLength(most);
+    }
+    shift.clampLength(0, most);
     camera.position.add(shift);
     controls.target.add(shift);
+    return shift;
   };
-  const UP = new THREE.Vector3(0, 1, 0);
   const touchMoved = () => {
     label(null, 0, 0);
     keepOnChart();
@@ -1071,7 +1094,11 @@ export async function build(
     if (step.kind === "tilt") {
       view.orbit(0, (-step.dy / el3d.clientHeight) * Math.PI * 0.75);
     } else {
-      // About the spot under the fingers. Only one finger moves the map, so a misread tilt can't drag it.
+      // About the spot under the fingers, which a sure pinch takes with it.
+      if (step.from[0] !== step.mid[0] || step.from[1] !== step.mid[1]) {
+        slide(step.from, step.mid);
+        camera.updateMatrixWorld();
+      }
       const p = groundUnder(step.mid) ?? controls.target.clone();
       const off = camera.position.distanceTo(controls.target);
       const scale = THREE.MathUtils.clamp(off / step.zoom, controls.minDistance, controls.maxDistance) / off;
@@ -1090,10 +1117,12 @@ export async function build(
     }
     if (Math.hypot(e.clientX - down[0], e.clientY - down[1]) <= 3) return;
     takeOver();
-    slide(was, now);
+    const shift = slide(was, now);
+    drag.move(shift.x, shift.z, e.timeStamp);
     touchMoved();
   });
   el3d.addEventListener("pointercancel", (e) => {
+    drag.clear();
     fingers.delete(e.pointerId);
     regrip();
   });
@@ -1130,6 +1159,9 @@ export async function build(
   el3d.addEventListener("pointerup", (e) => {
     const touch = fingers.delete(e.pointerId);
     regrip();
+    const speed = touch && !fingers.size && !still ? drag.lift(e.timeStamp) : null;
+    if (speed) glide = new THREE.Vector3(speed[0], 0, speed[1]);
+    drag.clear();
     if (!fingers.size && e.pointerType !== "mouse" && (touch || e.button === 0)) pickAt(e, touch);
   });
   el3d.addEventListener("click", (e) => {
@@ -1217,6 +1249,7 @@ export async function build(
     },
     raisedAreas: () => lives.filter((l) => l.goal === 1).map((l) => l.area.id),
     apply: async (sc, procs, now = false, framing = [], time = 1) => {
+      glide = null;
       mode = modeOf(sc.chart);
       keepRaised = sc.keepRaised;
       airways.visible = mode === "ifr";
@@ -1460,6 +1493,14 @@ export async function build(
       controls.target.lerpVectors(fly.t0, fly.t1, e);
       dirty = true;
       if (fly.t === 1) fly = null;
+    }
+    if (glide) {
+      const left = Math.exp(-dt / GLIDE_SECONDS), shift = glide.clone().multiplyScalar(GLIDE_SECONDS * (1 - left));
+      camera.position.add(shift);
+      controls.target.add(shift);
+      glide.multiplyScalar(left);
+      if (glide.length() < 0.01 * camera.position.distanceTo(controls.target)) glide = null;
+      dirty = true;
     }
     // The propeller turns while the timeline moves (a walkthrough playing), not when paused or with reduced motion.
     if (prop && craft?.visible && !still && now - spunAt < 250) {

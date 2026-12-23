@@ -4,6 +4,8 @@ Notable changes. Sites install skycake from GitHub, so a version here is the `ve
 
 ## Unreleased
 
+- Touch: the map glides on after a drag (not with reduced motion or accessibility mode), a pinch carries the map with the fingers, a drag near the horizon no longer throws the map or does nothing, a two-finger turn starts in about half the twist, two fingers zoom or turn but not both at once, and the view can go a little past the chart's edge.
+- Drawing: see-through airspace draws in one pass, so three.js no longer sets its shaders up again every frame. In testing the opening view's slow frames went from 32 ms to 7; the picture is the same.
 - Contributions: `CLA.md` version 2.2, adapted from the Harmony Individual Contributor License Agreement (HA-CLA-I 1.0, Option Five), replaces version 1.0, which had no signers (2.0 and 2.1 were replaced before anyone accepted them). Each used part of a contribution stays public under the license of its submission date, or the licenses for that part pause after sixty days until it is back. Contributors must be 18 or older, keep their copyright, cover their earlier contributions with the same acceptance, accept through CLA assistant (cla-assistant.io) from a link on their pull request, once for every project that uses the agreement, and do not accept again if the agreement passes to a company Christopher DeFoe forms or any other holder. Every version is kept unchanged in `cla/`, with hashes `npm test` checks. `docs/cla.md` covers CLA assistant, records, a fallback if it stops working, the move to a company and adoption in other projects.
 
 ## 1.1.0 (2026-12-14)

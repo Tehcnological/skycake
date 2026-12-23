@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isTap, twoFingers, type Pt } from "./gesture.js";
+import { flick, isTap, twoFingers, type Pt } from "./gesture.js";
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
 /** Runs a gesture from its first two finger positions and returns what the last step did. */
@@ -148,4 +148,87 @@ test("loose taps: further and without a time limit", () => {
   assert.equal(isTap({ fingers: 1, moved: 4, ms: 2000 }, true), true);
   assert.equal(isTap({ fingers: 1, moved: 17, ms: 100 }, true), false);
   assert.equal(isTap({ fingers: 2, moved: 0, ms: 100 }, true), false);
+});
+
+test("a sure pinch carries the map with the fingers' midpoint", () => {
+  const [first, m] = run([[100, 100], [200, 100]], [[90, 100], [230, 100]], [[130, 120], [290, 120]]);
+  assert.ok(first?.kind === "shape" && m?.kind === "shape");
+  assert.deepEqual(first.from, first.mid);
+  assert.deepEqual([m.from, m.mid], [[160, 100], [210, 120]]);
+});
+
+test("a swipe misread as a pinch does not carry the map", () => {
+  // One finger starts 17 px late: a pinch at first, though the fingers' distance hardly changes.
+  const steps = run([[100, 300], [250, 300]], [[100, 283], [250, 300]], [[100, 270], [250, 285]], [[100, 250], [250, 262]]);
+  assert.equal(steps[0]?.kind, "shape");
+  for (const s of steps) if (s?.kind === "shape") assert.deepEqual(s.from, s.mid);
+});
+
+test("a flick glides at the drag's last speed", () => {
+  const f = flick();
+  f.move(5, 0, 0); // long before the lift: not counted
+  for (let t = 200; t <= 260; t += 10) f.move(0.1, -0.2, t);
+  const v = f.lift(265)!;
+  near(Math.round(v[0] * 1e6) / 1e6, 10);
+  near(Math.round(v[1] * 1e6) / 1e6, -20);
+  assert.equal(f.lift(266), null);
+});
+
+test("a finger that rests before lifting leaves no glide, nor does a single move", () => {
+  const f = flick();
+  for (let t = 0; t <= 50; t += 10) f.move(1, 1, t);
+  assert.equal(f.lift(150), null);
+  f.move(1, 1, 200);
+  assert.equal(f.lift(201), null);
+});
+
+test("a turn with the fingers apart starts within about 10 degrees", () => {
+  const at = (deg: number): [Pt, Pt] => {
+    const [x, y] = [100 * Math.cos((deg * Math.PI) / 180), 100 * Math.sin((deg * Math.PI) / 180)];
+    return [[200 - x, 300 - y], [200 + x, 300 + y]];
+  };
+  const steps = run(at(0), at(6), at(11), at(16));
+  const twists = steps.map((s) => (s?.kind === "shape" ? s.twist : NaN));
+  near(twists[0] || 0, 0);
+  near(twists[2], (5 * Math.PI) / 180);
+});
+
+test("a pinch that drifts around 12 degrees does not turn the map", () => {
+  const at = (deg: number, r: number): [Pt, Pt] => {
+    const [x, y] = [r * Math.cos((deg * Math.PI) / 180), r * Math.sin((deg * Math.PI) / 180)];
+    return [[200 - x, 300 - y], [200 + x, 300 + y]];
+  };
+  for (const s of run(at(0, 60), at(4, 80), at(8, 100), at(12, 120))) assert.ok(s?.kind === "shape" && s.twist === 0);
+});
+
+test("a turn after a tilt has to be clear again", () => {
+  const turned: [Pt, Pt][] = [[[100, 300], [300, 300]], [[104, 330], [296, 270]], [[110, 350], [290, 250]]];
+  const steps = run(...turned, [[110, 320], [290, 220]], [[110, 280], [290, 180]], [[110, 240], [290, 140]], [[104, 240], [330, 125]]);
+  assert.ok(steps[1]?.kind === "shape" && steps[1].twist !== 0);
+  assert.equal(steps[4]?.kind, "tilt");
+  const last = steps[5];
+  assert.ok(last?.kind !== "shape" || last.twist === 0);
+});
+
+/** Fingers around (200, 300), each r from it, turned by deg. */
+const around = (deg: number, r: number): [Pt, Pt] => {
+  const [x, y] = [r * Math.cos((deg * Math.PI) / 180), r * Math.sin((deg * Math.PI) / 180)];
+  return [[200 - x, 300 - y], [200 + x, 300 + y]];
+};
+
+test("a turn does not zoom, though the fingers drift apart", () => {
+  const steps = run(...Array.from({ length: 13 }, (_, i) => around(i * 5, 80 + i)));
+  for (const s of steps) if (s) assert.ok(s.kind === "shape" && s.zoom === 1);
+  const last = steps[steps.length - 1];
+  assert.ok(last?.kind === "shape" && last.twist > 0);
+});
+
+test("without lifting, a pinch becomes a turn and a turn becomes a pinch, never both in one step", () => {
+  const pinch = Array.from({ length: 11 }, (_, i) => around(0, 60 + 5 * i));
+  const turn = Array.from({ length: 12 }, (_, i) => around(5 * (i + 1), 110));
+  const back = Array.from({ length: 11 }, (_, i) => around(60, 110 - 5 * (i + 1)));
+  const steps = run(...pinch, ...turn, ...back);
+  for (const s of steps) if (s) assert.ok(s.kind === "shape" && (s.zoom === 1 || s.twist === 0));
+  const did = (i: number) => steps[i]!.kind === "shape" && (steps[i] as { zoom: number }).zoom !== 1 ? "zoom" : "turn";
+  assert.deepEqual([did(9), did(21), did(32)], ["zoom", "turn", "zoom"]);
 });
