@@ -85,7 +85,10 @@ export function twoFingers(a0: Pt, b0: Pt): (a: Pt, b: Pt) => TwoFingerStep | nu
         return most === "turn" ? round >= px && round >= SWITCH_RATIO * out : out >= px && out >= SWITCH_RATIO * round;
       };
       const other = doing === "zoom" ? "turn" : "zoom";
-      if (((opposite || other === "zoom") && clearly(other, [sa, sb], SWITCH_SHAPE_PX)) || clearly(other, recent[0], SWITCH_ONE_PX)) doing = other;
+      if (((opposite || other === "zoom") && clearly(other, [sa, sb], SWITCH_SHAPE_PX)) || clearly(other, recent[0], SWITCH_ONE_PX)) {
+        doing = other;
+        recent.splice(0, recent.length - 1); // what came before the switch must not switch it back
+      }
     }
     const mid: Pt = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
     const from: Pt = sure ? [(qa[0] + qb[0]) / 2, (qa[1] + qb[1]) / 2] : mid;
