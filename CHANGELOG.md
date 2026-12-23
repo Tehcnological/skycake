@@ -4,6 +4,8 @@ Notable changes. Sites install skycake from GitHub, so a version here is the `ve
 
 ## Unreleased
 
+- New area: Hawaii, Niihau to Hilo, 17 in all. The sectional's Honolulu inset stands in for a TAC.
+- Data build: surface Class E with a published ceiling (Honolulu, 3,300 ft; Aurora, up to 7,500) is drawn to it, not to 700 ft over the highest ground. Hawaii has it now, the other areas from the next cycle.
 - Contributions: `CLA.md` version 2.2, adapted from the Harmony Individual Contributor License Agreement (HA-CLA-I 1.0, Option Five), replaces version 1.0, which had no signers (2.0 and 2.1 were replaced before anyone accepted them). Each used part of a contribution stays public under the license of its submission date, or the licenses for that part pause after sixty days until it is back. Contributors must be 18 or older, keep their copyright, cover their earlier contributions with the same acceptance, accept through CLA assistant (cla-assistant.io) from a link on their pull request, once for every project that uses the agreement, and do not accept again if the agreement passes to a company Christopher DeFoe forms or any other holder. Every version is kept unchanged in `cla/`, with hashes `npm test` checks. `docs/cla.md` covers CLA assistant, records, a fallback if it stops working, the move to a company and adoption in other projects.
 
 ## 1.1.0 (2026-12-14)

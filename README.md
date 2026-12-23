@@ -8,7 +8,7 @@ It also ships as [SkyCake Viewer](#skycake-viewer), a free web app at [skycake.a
 
 ## Areas covered
 
-Sixteen US areas are included under `data/`. Every area also has USGS terrain, airspace, airways and the FAA's instrument procedures.
+Seventeen US areas are included under `data/`. Every area also has USGS terrain, airspace, airways and the FAA's instrument procedures.
 
 | Area | Folder | Sectional | TAC | IFR low | IFR area chart | Procedure charts | Airport diagrams |
 |---|---|:-:|:-:|:-:|:-:|:-:|:-:|
@@ -18,6 +18,7 @@ Sixteen US areas are included under `data/`. Every area also has USGS terrain, a
 | Dallas-Fort Worth | `dallas-fort-worth` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Denver | `denver` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Grand Forks | `grand-forks` | ✓ |  | ✓ |  | ✓ | ✓ |
+| Hawaii, Niihau to Hilo | `hawaii` | ✓ | ✓* | ✓ |  | ✓ | ✓ |
 | Houston | `houston` | ✓ | ✓ | ✓ |  | ✓ | ✓ |
 | Las Vegas | `las-vegas` | ✓ | ✓ | ✓ |  | ✓ | ✓ |
 | Los Angeles | `los-angeles` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -28,6 +29,8 @@ Sixteen US areas are included under `data/`. Every area also has USGS terrain, a
 | San Francisco | `san-francisco` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Seattle | `seattle` | ✓ | ✓ | ✓ |  | ✓ | ✓ |
 | Washington | `washington` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+
+\* Hawaii has no TAC: the sectional's Honolulu inset, at the same scale, takes its place. Hawaii is over twice as wide as the other areas, so its sectional and IFR low are softer up close.
 
 ## What it shows
 
@@ -234,7 +237,7 @@ const problems = await validateQuiz(quiz, data, files, "phoenix", charts);
 
 ### Pages and URL parameters
 
-- **Start screen (`index.html`):** Lists all 16 areas as cards with chart previews, current-through dates, an Open link, and Save / Update / Remove offline buttons. Also includes a link to an interactive tutorial (`?tutorial=1`, which runs on Phoenix), an accessibility mode switch (sharing `skycake-a11y`), and links to `help.html`, `accessibility.html`, `privacy.html`, and `terms.html`.
+- **Start screen (`index.html`):** Lists all 17 areas as cards with chart previews, current-through dates, an Open link, and Save / Update / Remove offline buttons. Also includes a link to an interactive tutorial (`?tutorial=1`, which runs on Phoenix), an accessibility mode switch (sharing `skycake-a11y`), and links to `help.html`, `accessibility.html`, `privacy.html`, and `terms.html`.
 - **Direct area links:** `?area=phoenix` opens an area full screen. Adding `&scene={...}` sets the initial scene.
 - **User guide (`help.html`):** Instructions for desktop and phone controls, walkthroughs, quizzes, and accessibility mode (`skycake.app/help`). Cached in the offline shell.
 - On-screen copy in `app/main.ts` and `help.html` is currently draft copy.

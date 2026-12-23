@@ -48,9 +48,12 @@ const KNOWN_EDITION = Date.UTC(2026, 9, 29); // VFR charts repeat every 56 days.
 // a point on no low sheet's map is white. TAC and area chart bounds are cut to the area's. lake: a lake's surface, feet;
 // 3DEP carries the Great Lakes' beds, drawn at the surface instead.
 // The panels and boxes were read off the charts of the 2026-10-29 edition; the FAA keeps sheet layouts between editions.
-type Source = [name: string, box?: Partial<Bounds>];
+// frame: a chart printed at a slant, its map's four corners in pixels, clockwise; what lies outside is legend.
+type Source = [name: string, box?: Partial<Bounds>, frame?: Corner[]];
+type Corner = [c: number, r: number];
 type Sheet = [name: string, ...panels: Panel[]];
-type AreaSetup = { bounds: Bounds; ground: number; dem: { nx: number; ny: number }; sea?: boolean; lake?: number; sectional: Source[]; tac?: [name: string, bounds: Bounds]; ifrArea?: { zip: string; tif: string; bounds: Bounds }; low: Sheet[] };
+type AreaSetup = { bounds: Bounds; ground: number; dem: { nx: number; ny: number }; sea?: boolean; lake?: number; sectional: Source[]; sectionalBlank?: Rgb; tac?: [name: string, bounds: Bounds, inset?: { zip: string; tif: string }]; ifrArea?: { zip: string; tif: string; bounds: Bounds }; low: Sheet[] };
+type Rgb = [number, number, number];
 type Panel = [c0: number, r0: number, c1: number, r1: number];
 // Low sheet map panels, between the sheet's neatlines. L-34's top right corner is its Boston inset, not drawn where Boston is.
 const L: Record<string, Sheet> = {
@@ -61,6 +64,7 @@ const L: Record<string, Sheet> = {
   L23: ["L23", [5185, 265, 21795, 7735]], L25: ["L25", [2205, 265, 19795, 7735]], L26: ["L26", [204, 262, 19794, 7735]], L27: ["L27", [2205, 264, 21795, 7734]],
   L28: ["L28", [2205, 265, 19795, 7735]], L29: ["L29", [2205, 264, 21795, 7734]], L32: ["L32", [4205, 265, 23795, 7735]], L33: ["L33", [2206, 265, 17794, 7731]],
   L34: ["L34", [205, 260, 21950, 7731], [21950, 4750, 23797, 7731]], L36: ["L36", [205, 265, 21794, 7731]],
+  P02: ["P02", [205, 265, 17795, 7735]],
 };
 const AREAS: Record<string, AreaSetup> = {
   // Phoenix to Tucson. The TAC's neatline is 34°05' N, 32°47' N; its east and west edges lean slightly.
@@ -93,6 +97,10 @@ const AREAS: Record<string, AreaSetup> = {
   "san-francisco": { bounds: { s: 36.7, w: -123.4, n: 38.9, e: -120.9 }, ground: 13, dem: { nx: 474, ny: 528 }, sea: true, sectional: [["San_Francisco"]], tac: ["San_Francisco", { s: 37.021, w: -123.138, n: 38.178, e: -121.396 }], ifrArea: { zip: "enr_a02", tif: "ENR_A02_SFO.tif", bounds: { s: 37.349, w: -122.886, n: 38.27, e: -121.705 } }, low: [L.L03, L.L02] },
   // Las Vegas sits on its sectional's south edge, about 35.66 N here: below it the Los Angeles sectional west of 115 W and Phoenix's east.
   "las-vegas": { bounds: { s: 35.2, w: -116.4, n: 37.2, e: -114 }, ground: 2183, dem: { nx: 465, ny: 480 }, sectional: [["Las_Vegas", { s: 35.66 }], ["Los_Angeles", { e: -115 }], ["Phoenix"]], tac: ["Las_Vegas", { s: 35.713, w: -115.603, n: 36.718, e: -113.891 }], low: [L.L07, L.L09, L.L08] },
+  // Hawaii, Niihau to Hilo, twice as wide as any other area, so its terrain cells are 0.4 NM. The sectional is printed at a
+  // slant; past its frame is open sea, drawn in its sea color. No TAC: the sectional's Honolulu inset, at a TAC's scale,
+  // stands in, cut short of the inset's slanted corner.
+  hawaii: { bounds: { s: 18.75, w: -160.45, n: 22.45, e: -154.3 }, ground: 14, dem: { nx: 862, ny: 555 }, sea: true, sectional: [["Hawaiian_Islands", {}, [[4866, 1014], [18599, 10227], [15585, 14721], [1852, 5505]]]], sectionalBlank: [216, 232, 246], tac: ["Honolulu", { s: 20.92, w: -158.48, n: 21.6, e: -157.52 }, { zip: "sectional-files/Hawaiian_Islands", tif: "Honolulu Inset SEC.tif" }], low: [L.P02] },
 };
 // The longer side of each chart image; 4096 is the largest texture every phone takes.
 const SIDE = 4096;
@@ -124,9 +132,9 @@ async function download(url: string, dir = cache): Promise<Uint8Array> {
 }
 
 // ---- Charts: Lambert conformal conic images (palette or RGB, north up or tilted) to one equirectangular RGB texture over an
-// area. Each point comes from the first source whose box (lat/lon) and panels (pixels), where given, hold it; white if none.
-type ChartSource = { url: string; tif: string; box?: Partial<Bounds>; panels?: Panel[] };
-async function chart(sources: ChartSource[], area: Bounds, name: string) {
+// area. Each point comes from the first source whose box (lat/lon) and panels (pixels), where given, hold it; blank (white) if none.
+type ChartSource = { url: string; tif: string; box?: Partial<Bounds>; panels?: Panel[]; frame?: Corner[] };
+async function chart(sources: ChartSource[], area: Bounds, name: string, blank: Rgb = [255, 255, 255]) {
   // Pixels square on the ground, the longer side SIDE.
   const aspect = (area.n - area.s) / ((area.e - area.w) * Math.cos((((area.s + area.n) / 2) * Math.PI) / 180));
   const WIDTH = aspect > 1 ? Math.round(SIDE / aspect) : SIDE;
@@ -134,11 +142,11 @@ async function chart(sources: ChartSource[], area: Bounds, name: string) {
   const out = new Uint8Array(WIDTH * height * 3);
   // Per source: its color at a point, or nothing where it doesn't hold the point.
   const charts: ((lon: number, lat: number) => number[] | undefined)[] = [];
-  for (const { url, tif: tifName, box = {}, panels } of sources) {
+  for (const { url, tif: tifName, box = {}, panels, frame } of sources) {
     // The part of the area this source can give.
     const part = { s: Math.max(area.s, box.s ?? -90), w: Math.max(area.w, box.w ?? -180), n: Math.min(area.n, box.n ?? 90), e: Math.min(area.e, box.e ?? 180) };
     if (part.s >= part.n || part.w >= part.e) continue;
-    const zip = unzipSync(await download(url), { filter: (f) => f.name.endsWith(tifName) });
+    const zip = unzipSync(await download(url), { filter: (f) => f.name.endsWith(tifName) && (tifName !== "SEC.tif" || !f.name.includes("Inset")) });
     const tif = Object.values(zip)[0];
     if (!tif) throw new Error(`no ${tifName} in ${url}`);
     const img = await (await fromArrayBuffer(tif.buffer.slice(tif.byteOffset, tif.byteOffset + tif.byteLength) as ArrayBuffer)).getImage();
@@ -167,6 +175,7 @@ async function chart(sources: ChartSource[], area: Bounds, name: string) {
       if (lat < part.s || lat > part.n || lon < part.w || lon > part.e) return;
       const [c, row] = toPixel(toChart.forward([lon, lat]));
       if (!inside.some((p) => c >= p[0] && row >= p[1] && c <= p[2] && row <= p[3])) return;
+      if (frame?.some(([c0, r0], k) => ((c1, r1) => (c1 - c0) * (row - r0) - (r1 - r0) * (c - c0) < 0)(...frame[(k + 1) % frame.length]))) return;
       const i = Math.min(sh - 1, Math.max(0, Math.floor(row - r0))) * sw + Math.min(sw - 1, Math.max(0, Math.floor(c - c0)));
       if (!cmap) return [src[i * 3], src[i * 3 + 1], src[i * 3 + 2]];
       return [cmap[src[i]] >> 8, cmap[src[i] + n] >> 8, cmap[src[i] + 2 * n] >> 8];
@@ -180,7 +189,7 @@ async function chart(sources: ChartSource[], area: Bounds, name: string) {
       const rgb = at(lon, lat);
       if (rgb) return rgb;
     }
-    return [255, 255, 255];
+    return blank;
   };
   for (let v = 0; v < height; v++) {
     for (let u = 0; u < WIDTH; u++) {
@@ -272,13 +281,13 @@ async function airspace(ground: Int16Array): Promise<Area[]> {
     const kind = classKind(p.CLASS as string, p.LOCAL_TYPE as string, Number(p.LOWER_VAL), p.LOWER_CODE as string);
     if (!kind) continue;
     const floor = feet(Number(p.LOWER_VAL), p.LOWER_UOM as string, p.LOWER_CODE as string, GROUND);
-    // Class E has no ceiling of its own (-9998): surface areas are drawn up to where the 700 ft floor starts,
-    // and the 700 ft area is a sheet.
+    // Class E mostly has no ceiling of its own (-9998): surface areas are drawn up to where the 700 ft floor starts, and
+    // the 700 ft area is a sheet. One standing in for a part-time Class D keeps the ceiling it publishes.
     const upper = Number(p.UPPER_VAL);
     const rs = rings(f.geometry);
     // TNI: up to but not including, charted with a minus (-30, under a Class B floor at 3,000): the ceiling is 2,999.
-    const tni = p.UPPER_DESC === "TNI" && ["B", "C", "D"].includes(kind) ? 1 : 0;
-    const ceiling = kind === "E" ? groundRange(ground, rs)[1] + 700 : kind === "E700" ? floor : kind === "EFLOOR" ? TOP : Math.min(TOP, feet(upper, p.UPPER_UOM as string, p.UPPER_CODE as string, GROUND)) - tni;
+    const tni = p.UPPER_DESC === "TNI" && ["B", "C", "D", "E"].includes(kind) ? 1 : 0;
+    const ceiling = kind === "E" && upper === -9998 ? groundRange(ground, rs)[1] + 700 : kind === "E700" ? floor : kind === "EFLOOR" ? TOP : Math.min(TOP, feet(upper, p.UPPER_UOM as string, p.UPPER_CODE as string, GROUND)) - tni;
     areas.push({ kind, name: String(p.NAME), floor, ceiling, rings: rs });
   }
   // A height above the ground (500 AGL) over terrain that varies, as one height: a floor over the lowest ground under the
@@ -559,12 +568,12 @@ for (const name of named.length ? named : Object.keys(AREAS)) {
   console.log(name);
   [BOUNDS, GROUND, DEM, SEA, LAKE, OUT] = [area.bounds, area.ground, area.dem, !!area.sea, area.lake ?? -Infinity, join(ROOT, "data", name)];
   const cut = (b: Bounds): Bounds => ({ s: Math.max(b.s, BOUNDS.s), w: Math.max(b.w, BOUNDS.w), n: Math.min(b.n, BOUNDS.n), e: Math.min(b.e, BOUNDS.e) });
-  const tac = area.tac && { name: area.tac[0], bounds: cut(area.tac[1]) };
+  const tac = area.tac && { bounds: cut(area.tac[1]), ...(area.tac[2] ?? { zip: `tac-files/${area.tac[0]}_TAC`, tif: "TAC.tif" }) };
   const ifrArea = area.ifrArea && { ...area.ifrArea, bounds: cut(area.ifrArea.bounds) };
   if (!process.argv.includes("--no-chart") && !process.argv.includes("--terrain-only")) {
     const VFR = `https://aeronav.faa.gov/visual/${m}-${d}-${y}`, ENR = `https://aeronav.faa.gov/enroute/${m}-${d}-${y}`;
-    await chart(area.sectional.map(([n, box]) => ({ url: `${VFR}/sectional-files/${n}.zip`, tif: "SEC.tif", box })), BOUNDS, "sectional.webp");
-    if (tac) await chart([{ url: `${VFR}/tac-files/${tac.name}_TAC.zip`, tif: "TAC.tif" }], tac.bounds, "tac.webp");
+    await chart(area.sectional.map(([n, box, frame]) => ({ url: `${VFR}/sectional-files/${n}.zip`, tif: "SEC.tif", box, frame })), BOUNDS, "sectional.webp", area.sectionalBlank);
+    if (tac) await chart([{ url: `${VFR}/${tac.zip}.zip`, tif: tac.tif }], tac.bounds, "tac.webp");
     await chart(area.low.map(([n, ...panels]) => ({ url: `${ENR}/enr_${n.toLowerCase()}.zip`, tif: `ENR_${n}.tif`, panels })), BOUNDS, "low.webp");
     if (ifrArea) await chart([{ url: `${ENR}/${ifrArea.zip}.zip`, tif: ifrArea.tif }], ifrArea.bounds, "area.webp");
   }
