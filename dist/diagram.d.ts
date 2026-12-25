@@ -15,7 +15,7 @@ export type Fit = {
     lon: Axis; /** Worst label miss, feet. */
     error: number;
 };
-/** 33°26.5'N, 112°02.0'W, 33°26'N: degrees north or east, negative south or west. */
+/** 33°26.5'N, 112°02.0'W, 33°26'N, 38°42'30"N: degrees north or east, negative south or west. */
 export declare function labelValue(text: string): {
     kind: "lat" | "lon";
     value: number;
@@ -42,8 +42,13 @@ export type Stroke = {
 /**
  * Labels moved onto their ticks. A label is centered on its tick except near a corner, where it is pushed up to 17
  * points clear of the frame, so take the nearest line that ends on the frame. A label with no tick near stays put.
+ * A page printed at an angle and turned square has no square frame: there the ticks are the grid's own lines.
  */
 export declare function snapLabels(labels: Label[], strokes: Stroke[], width: number, height: number): Label[];
+/** A page point turned clockwise about the page's top left. */
+export declare function turn(x: number, y: number, degrees: number): [number, number];
+/** Clockwise turn, in degrees, that squares a page printed at an angle: the least that brings its grid, the slant with the most line, upright or level. 0: none. */
+export declare function squareUp(strokes: Stroke[]): number;
 /**
  * Page position to latitude and longitude from the tick labels, or null when the labels don't make a trustworthy
  * north-aligned, true-scale map: too few, on the same axis, a label more than 100 ft off the fit, or the two scales

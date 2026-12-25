@@ -32,7 +32,7 @@ import simplify from "simplify-js";
 import { TOP, areaIds, boundaryKind, circle, classKind, clipRing, feet, suaKind, type AirspaceFile, type Area, type Bounds, type Kind, type Ring } from "../src/airspace.js";
 import { parseAirways } from "../src/airway.js";
 import { cifpPositions } from "../src/cifp.js";
-import { boundsOf, fitLabels, frame, labelValue, northUp, readOutlines, snapLabels, type Glyph, type Label, type Stroke } from "../src/diagram.js";
+import { boundsOf, fitLabels, frame, labelValue, northUp, readOutlines, snapLabels, squareUp, turn, type Glyph, type Label, type Stroke } from "../src/diagram.js";
 import { airportsOffMap, parseProcedures, type Airport } from "../src/procedure.js";
 import { airportBlock, chartGroups, chartRecords, noChart, pageFile, pageTurn, proceduresOn, type ChartEntry } from "../src/tpp.js";
 
@@ -455,41 +455,52 @@ async function diagrams(airports: Airport[], { base, dir, meta }: Dtpp) {
       const [x, y] = one.convertToViewportPoint(te + (ta / run) * (it.width / 2) + (tc / up) * it.height * 0.36, tf + (tb / run) * (it.width / 2) + (td / up) * it.height * 0.36);
       return [{ x, y, text: it.str }];
     });
-    // Filled paths in drawing order, in page points, for labels drawn as outlines instead of text; and straight strokes, for the ticks.
-    const glyphs: Glyph[] = [], strokes: Stroke[] = [];
     const ops = await page.getOperatorList();
-    let m = [1, 0, 0, 1, 0, 0];
-    const saved: number[][] = [];
-    const concat = (t: number[]) => { m = [m[0] * t[0] + m[2] * t[1], m[1] * t[0] + m[3] * t[1], m[0] * t[2] + m[2] * t[3], m[1] * t[2] + m[3] * t[3], m[0] * t[4] + m[2] * t[5] + m[4], m[1] * t[4] + m[3] * t[5] + m[5]]; };
-    ops.fnArray.forEach((fn, i) => {
-      const args = ops.argsArray[i];
-      if (fn === OPS.save) saved.push(m);
-      else if (fn === OPS.restore) m = saved.pop() ?? m;
-      else if (fn === OPS.transform) concat(args);
-      else if (fn === OPS.constructPath && (args[0] === OPS.fill || args[0] === OPS.eoFill || args[0] === OPS.stroke) && args[1][0]) {
-        // pdf.js path: 0 move, 1 line, 2 curve, 3 quadratic, 4 close, each followed by its numbers. End points only.
-        const d: ArrayLike<number> = args[1][0], contours: number[][][] = [];
-        let segs = 0;
-        for (let k = 0; k < d.length; ) {
-          const c = d[k++], n = [2, 2, 6, 4, 0][c];
-          if (c === 0) contours.push([]); else if (c !== 4) segs++;
-          if (n) contours[contours.length - 1].push(one.convertToViewportPoint(m[0] * d[k + n - 2] + m[2] * d[k + n - 1] + m[4], m[1] * d[k + n - 2] + m[3] * d[k + n - 1] + m[5]));
-          if (c === 1 && args[0] === OPS.stroke) {
-            const [[x0, y0], [x1, y1]] = contours[contours.length - 1].slice(-2);
-            strokes.push({ x0, y0, x1, y1 });
+    // The page as drawn, or turned clockwise by tilt degrees.
+    const trace = (tilt: number) => {
+      const at = (x: number, y: number) => turn(...(one.convertToViewportPoint(x, y) as [number, number]), tilt);
+      // Filled paths in drawing order, in page points, for labels drawn as outlines instead of text; and straight strokes, for the ticks.
+      const glyphs: Glyph[] = [], strokes: Stroke[] = [];
+      let m = [1, 0, 0, 1, 0, 0];
+      const saved: number[][] = [];
+      const concat = (t: number[]) => { m = [m[0] * t[0] + m[2] * t[1], m[1] * t[0] + m[3] * t[1], m[0] * t[2] + m[2] * t[3], m[1] * t[2] + m[3] * t[3], m[0] * t[4] + m[2] * t[5] + m[4], m[1] * t[4] + m[3] * t[5] + m[5]]; };
+      ops.fnArray.forEach((fn, i) => {
+        const args = ops.argsArray[i];
+        if (fn === OPS.save) saved.push(m);
+        else if (fn === OPS.restore) m = saved.pop() ?? m;
+        else if (fn === OPS.transform) concat(args);
+        else if (fn === OPS.constructPath && (args[0] === OPS.fill || args[0] === OPS.eoFill || args[0] === OPS.stroke) && args[1][0]) {
+          // pdf.js path: 0 move, 1 line, 2 curve, 3 quadratic, 4 close, each followed by its numbers. End points only.
+          const d: ArrayLike<number> = args[1][0], contours: number[][][] = [];
+          let segs = 0;
+          for (let k = 0; k < d.length; ) {
+            const c = d[k++], n = [2, 2, 6, 4, 0][c];
+            if (c === 0) contours.push([]); else if (c !== 4) segs++;
+            if (n) contours[contours.length - 1].push(at(m[0] * d[k + n - 2] + m[2] * d[k + n - 1] + m[4], m[1] * d[k + n - 2] + m[3] * d[k + n - 1] + m[5]));
+            if (c === 1 && args[0] === OPS.stroke) {
+              const [[x0, y0], [x1, y1]] = contours[contours.length - 1].slice(-2);
+              strokes.push({ x0, y0, x1, y1 });
+            }
+            k += n;
           }
-          k += n;
+          if (!contours.length || args[0] === OPS.stroke) return;
+          const box = (pts: number[][]) => { const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]); return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) }; };
+          const area = (b: ReturnType<typeof box>) => (b.x1 - b.x0) * (b.y1 - b.y0);
+          const inner = contours.map(box).sort((p, q) => area(p) - area(q))[0];
+          glyphs.push({ segs, subs: contours.length, ...box(contours.flat()), hole: [(inner.x0 + inner.x1) / 2, (inner.y0 + inner.y1) / 2] });
         }
-        if (!contours.length || args[0] === OPS.stroke) return;
-        const box = (pts: number[][]) => { const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]); return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) }; };
-        const area = (b: ReturnType<typeof box>) => (b.x1 - b.x0) * (b.y1 - b.y0);
-        const inner = contours.map(box).sort((p, q) => area(p) - area(q))[0];
-        glyphs.push({ segs, subs: contours.length, ...box(contours.flat()), hole: [(inner.x0 + inner.x1) / 2, (inner.y0 + inner.y1) / 2] });
-      }
-    });
-    const outlined = readOutlines(glyphs);
+      });
+      return { glyphs, strokes };
+    };
+    let { glyphs, strokes } = trace(0), outlined = readOutlines(glyphs), tilt = 0;
     const ticked = (l: Label[]) => fitLabels(snapLabels(l, strokes, one.width, one.height));
-    const fit = ticked(labels) ?? ticked(outlined);
+    let fit = ticked(labels) ?? ticked(outlined);
+    if (!fit && !labels.length && (tilt = squareUp(strokes))) {
+      // Printed at an angle (KLUF, KNFG): read again with the page turned square.
+      ({ glyphs, strokes } = trace(tilt));
+      outlined = readOutlines(glyphs);
+      fit = ticked(outlined);
+    }
     if (!fit) {
       console.log(`diagram ${a.id}: its ticks don't fit (${[...labels, ...outlined].map((l) => l.text).join(" ") || "no labels read"}), left out`);
       continue;
@@ -516,8 +527,9 @@ async function diagrams(airports: Airport[], { base, dir, meta }: Dtpp) {
       }
     }
     const file = `${a.id}.webp`;
-    await sharp(px, { raw: { width: cw, height: ch, channels: 4 } }).rotate(northUp(fit)).webp({ quality: 80, alphaQuality: 80 }).toFile(join(out, file));
-    a.diagram = { url: `diagrams/${file}`, bounds: boundsOf(fit, x0 / scale, y0 / scale, x1 / scale, y1 / scale) };
+    await sharp(px, { raw: { width: cw, height: ch, channels: 4 } }).rotate(tilt + northUp(fit), { background: { r: 255, g: 255, b: 255, alpha: 0 } }).webp({ quality: 80, alphaQuality: 80 }).toFile(join(out, file));
+    const corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(([x, y]) => turn(x / scale, y / scale, tilt)), cx = corners.map((p) => p[0]), cy = corners.map((p) => p[1]);
+    a.diagram = { url: `diagrams/${file}`, bounds: boundsOf(fit, Math.min(...cx), Math.min(...cy), Math.max(...cx), Math.max(...cy)) };
     console.log(`diagram ${a.id}: ticks fit within ${fit.error} ft`);
   }
 }
