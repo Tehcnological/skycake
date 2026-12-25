@@ -2,10 +2,16 @@ import * as THREE from "three";
 import { type Streamed } from "./fade.js";
 import type { Projection } from "./projection.js";
 import type { Terrain } from "./terrain.js";
-/** The charts a map can wear, and the FAA service each comes from close up. */
+/** The charts a map can wear, and the FAA service and its finest zoom that each comes from close up. */
 declare const SERVICE: {
-    sectional: string;
-    low: string;
+    sectional: {
+        name: string;
+        zoom: number;
+    };
+    low: {
+        name: string;
+        zoom: number;
+    };
 };
 export type Worn = keyof typeof SERVICE;
 export type Ground = {

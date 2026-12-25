@@ -22,6 +22,8 @@ const STATES = `https://carto.nationalmap.gov/arcgis/rest/services/govunits/MapS
 const DAY = 86_400_000;
 const edition = new Date(Date.UTC(2026, 9, 29) + Math.floor((Date.now() - Date.UTC(2026, 9, 29)) / (56 * DAY)) * 56 * DAY).toISOString().slice(0, 10);
 const SIZE = 512;
+/** The zoom the tiles are averaged from. The IFR low charts end at 11; at 12 there are only area charts, on white. */
+const source = (low: boolean) => (low ? 11 : 12);
 // The FAA changes its tiles a day or more off the edition's date, so what a run keeps goes by when they changed.
 const changed = async (low: boolean) => {
   const at = (await fetch(`${FAA(low)}/12/1650/772`, { signal: AbortSignal.timeout(30_000) })).headers.get("last-modified");
@@ -132,7 +134,7 @@ for (const arg of process.argv.slice(2)) {
     if (t.z === finest) {
       const got = await leaf(async () => {
         if (existsSync(file)) return kept++, sharp(file).ensureAlpha().raw().toBuffer();
-        const n = 2 ** (12 - t.z), parts = await Promise.all(Array.from({ length: n * n }, async (_, k) => ({ input: await faa({ z: 12, x: t.x * n + (k % n), y: t.y * n + Math.floor(k / n) }, low), i: k % n, j: Math.floor(k / n) })));
+        const n = 2 ** (source(low) - t.z), parts = await Promise.all(Array.from({ length: n * n }, async (_, k) => ({ input: await faa({ z: source(low), x: t.x * n + (k % n), y: t.y * n + Math.floor(k / n) }, low), i: k % n, j: Math.floor(k / n) })));
         const there = parts.filter((p): p is typeof p & { input: Buffer } => !!p.input);
         return there.length ? cpu(() => shrink(there, n, 256)) : null;
       });

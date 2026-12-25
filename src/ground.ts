@@ -8,12 +8,12 @@ import type { Terrain } from "./terrain.js";
 import { box, choose, key, latAt, tileSize, type Slot, type Tile } from "./tiles.js";
 
 const FAA = "https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services";
-/** The charts a map can wear, and the FAA service each comes from close up. */
-const SERVICE = { sectional: "VFR_Sectional", low: "IFR_AreaLow" };
+/** The charts a map can wear, and the FAA service and its finest zoom that each comes from close up. */
+const SERVICE = { sectional: { name: "VFR_Sectional", zoom: 12 }, low: { name: "IFR_AreaLow", zoom: 11 } };
 export type Worn = keyof typeof SERVICE;
 const FT_PER_NM = 6076.12;
-/** The finest zoom drawn. Past our own tiles it comes from the FAA's zoom 12, the only one it doesn't shrink by dropping pixels. */
-const MAX = 11, FAA_ZOOM = 12;
+/** The finest zoom drawn. Past our own tiles it comes from the FAA's finest, the only one it doesn't shrink by dropping pixels. */
+const MAX = 11;
 const SIZE = 512;
 const FADE_IN = 0.22; // seconds
 const DOWNLOADS = 10; // at once
@@ -160,12 +160,12 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
   const chart = async ({ z, x, y }: Tile, signal: AbortSignal): Promise<ImageBitmap | null> => {
     if (z <= finest) return (await names()).has(key({ z, x, y })) ? picture(`${base}${z}/${x}/${y}.webp`, signal, true) : null;
     if (!onMap(fade, map, { z, x, y }, true)) return null;
-    const n = 2 ** (FAA_ZOOM - z), side = SIZE / n, world2 = 2 ** FAA_ZOOM, from = worn;
+    const { name, zoom } = SERVICE[worn], n = 2 ** (zoom - z), side = SIZE / n, world2 = 2 ** zoom;
     const canvas = new OffscreenCanvas(SIZE, SIZE), g = canvas.getContext("2d")!;
     g.imageSmoothingQuality = "high";
     g.setTransform(1, 0, 0, -1, 0, SIZE); // upside down, as WebGL reads it
     const got = await Promise.all(Array.from({ length: n * n }, async (_, k) => {
-      const i = k % n, j = Math.floor(k / n), part = await picture(`${FAA}/${SERVICE[from]}/MapServer/tile/${FAA_ZOOM}/${y * n + j}/${(((x * n + i) % world2) + world2) % world2}`, signal, false);
+      const i = k % n, j = Math.floor(k / n), part = await picture(`${FAA}/${name}/MapServer/tile/${zoom}/${y * n + j}/${(((x * n + i) % world2) + world2) % world2}`, signal, false);
       if (!part) return false;
       g.drawImage(part, i * side, j * side, side, side);
       part.close();
