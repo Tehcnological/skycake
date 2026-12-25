@@ -289,6 +289,18 @@ Procedure charts come from the same d-TPP cycle as the airport diagrams: every a
 - Approaches match by type and runway (`ILS RWY 07R` and `LOC RWY 07R` both open `ILS OR LOC RWY 07R`). Departures and arrivals match by the computer code printed on the first page (`(BXK4.BXK)` opens `BXK4`). Unmatched charts (such as departures without a printed computer code) remain listed and can be opened directly.
 - The build log prints `charts with no procedure`, `procedures with no chart`, and total page count and size (for cycle 2611: Phoenix has 196 pages / 16.4 MB; Miami has 333 pages / 27.2 MB).
 
+### USA and Alaska maps (in progress)
+
+`demo/usa.html?map=usa` (or `alaska`) draws the ground of the two streamed maps. No area uses it yet.
+
+```sh
+npm run charts -- usa alaska   # chart tiles into charts/ (git-ignored, about 1.3 GB) and maps/<map>/fade.bin
+npm run terrain                # maps/<map>/far.bin and terrain/, once; after charts
+node scripts/check-ground.mjs  # flashes, holes, a dropped connection and speed, in Chrome
+```
+
+Chart tiles are averaged down from zoom 12 of the FAA's `VFR_Sectional` tile service, the only zoom it does not shrink by dropping pixels. Terrain is USGS GMTED2010.
+
 ### Automated data cycle workflow
 
 [`.github/workflows/data.yml`](.github/workflows/data.yml) runs daily at 10:30 UTC (cycles take effect at 0901Z) and can also be started manually from the Actions tab.

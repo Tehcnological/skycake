@@ -1,0 +1,21 @@
+import type { Bounds } from "./airspace.js";
+import type { Streamed } from "./fade.js";
+/** The ground covered. Longitudes run past -180 in Alaska. */
+export declare const FAR: Record<Streamed, Bounds>;
+/** Points to a degree in the coarse grid. */
+export declare const FAR_PER_DEGREE = 20;
+/** A block's degrees a side. */
+export declare const BLOCK = 2;
+/** A block's points: every 30 seconds, every minute of longitude in Alaska, where they lie half as far apart. Sides are shared. */
+export declare const blockShape: (map: Streamed) => {
+    cols: number;
+    rows: number;
+};
+export declare const blockName: (s: number, w: number) => string;
+export type Terrain = {
+    /** Feet, evenly between the points of the finest grid held; 0 off the map. */
+    at(lat: number, lon: number): number;
+    /** Loads the blocks under a box. Never fails: ground that didn't come keeps the coarse grid and is asked for again next time. */
+    near(b: Bounds): Promise<void>;
+};
+export declare function openTerrain(base: string, map: Streamed, get?: typeof fetch): Promise<Terrain>;

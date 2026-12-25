@@ -19,3 +19,4 @@ www/
 *.tgz
 .DS_Store
 Thumbs.db
+/charts/

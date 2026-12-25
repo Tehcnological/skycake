@@ -34,6 +34,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
     "test": "tsx --test src/*.test.ts",
+    "charts": "tsx scripts/build-charts.ts",
+    "terrain": "tsx scripts/build-terrain.ts",
     "data": "tsx scripts/build-area.ts",
     "demo": "node scripts/demo.mjs",
     "app": "node scripts/app.mjs"

@@ -1,0 +1,66 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { fadeOf } from "../scripts/charts.js";
+import { CELLS, cellAt, fadeSize, onMap, roots, strengthAt } from "./fade.js";
+import { box, kids } from "./tiles.js";
+
+// Cells 2 NM square; land on the left, sea to the right.
+const W = 120, H = 60, NM = new Float32Array(H).fill(2);
+const grid = (f: (x: number, y: number) => boolean) => Uint8Array.from({ length: W * H }, (_, k) => +f(k % W, Math.floor(k / W)));
+const none = grid(() => false), row = 30;
+const strength = (o: Uint8Array, x: number) => o[(row * W + x) * 2], markings = (o: Uint8Array, x: number) => o[(row * W + x) * 2 + 1];
+
+test("land is never darkened", () => {
+  const land = grid((x, y) => x < 40 || (x === 80 && y === 30)), o = fadeOf(land, grid(() => true), none, W, H, NM);
+  for (let k = 0; k < W * H; k++) if (land[k]) assert.equal(o[k * 2], 255);
+});
+
+test("strength is full near land, gone far off, and falls all the way between", () => {
+  const o = fadeOf(grid((x) => x < 40), grid(() => true), none, W, H, NM);
+  assert.ok(strength(o, 39 + 6) >= 250); // 12 NM off, less what smoothing takes
+  for (let x = 39 + 43; x < W; x++) assert.equal(strength(o, x), 0); // 86 NM and on
+  for (let x = 47; x < 81; x++) assert.ok(strength(o, x) <= strength(o, x - 1));
+  assert.ok(strength(o, 60) > 60 && strength(o, 60) < 200);
+});
+
+test("the Gulf measures from the chart's end", () => {
+  const land = grid((x) => x < 40), chart = grid((x) => x < 95), o = fadeOf(land, chart, grid(() => true), W, H, NM);
+  assert.equal(strength(o, 39 + 50), 255); // 100 NM off land, still on the chart
+  assert.equal(strength(fadeOf(land, chart, none, W, H, NM), 39 + 50), 0);
+});
+
+test("markings: whole on land beside the chart's end, easing out over sea", () => {
+  const land = grid((x) => x < 40);
+  assert.equal(markings(fadeOf(land, grid((x) => x < 41), none, W, H, NM), 38), 255);
+  const sea = fadeOf(land, grid((x) => x < 70), none, W, H, NM);
+  assert.equal(markings(sea, 70), 0);
+  assert.ok(markings(sea, 62) > 0 && markings(sea, 62) < 255); // 14 NM in
+  assert.equal(markings(sea, 52), 255); // 34 NM in
+  assert.equal(markings(fadeOf(land, grid((x) => x < 70), grid(() => true), W, H, NM), 63), 255); // 12 NM in, in the Gulf
+});
+
+test("white inland is paper of the chart, white from the map's edge is not", () => {
+  // Salt flats: a hole in the chart that no edge reaches.
+  const o = fadeOf(grid((x) => x < 100), grid((x, y) => x < 100 && !(x > 20 && x < 30 && y > 20 && y < 40)), none, W, H, NM);
+  assert.equal(markings(o, 25), 255);
+  assert.equal(markings(o, 110), 0);
+});
+
+test("cells and tiles agree, past the date line too", () => {
+  assert.deepEqual(fadeSize("usa"), { w: 25 * CELLS, h: 15 * CELLS });
+  const [x, y] = cellAt("alaska", 52.71, 174.11 - 360), { w, h } = fadeSize("alaska");
+  assert.ok(x > 0 && x < w && y > 0 && y < h);
+  const fade = new Uint8Array(w * h * 2);
+  fade[(Math.floor(y) * w + Math.floor(x)) * 2] = 255;
+  const holds = roots("alaska").filter((t) => onMap(fade, "alaska", t));
+  assert.equal(holds.length, 1);
+  const b = box(holds[0]);
+  assert.ok(b.s < 52.71 && b.n > 52.71 && b.w < 174.11 - 360 && b.e > 174.11 - 360);
+  assert.equal(kids(holds[0]).filter((t) => onMap(fade, "alaska", t)).length, 1);
+  // Paper there until the chart's markings show.
+  assert.equal(onMap(fade, "alaska", holds[0], true), false);
+  fade[(Math.floor(y) * w + Math.floor(x)) * 2 + 1] = 1;
+  assert.equal(onMap(fade, "alaska", holds[0], true), true);
+  assert.ok(strengthAt(fade, "alaska", 52.71, 174.11 - 360) > 0.2);
+  assert.equal(strengthAt(fade, "alaska", 10, -150), 0);
+});
