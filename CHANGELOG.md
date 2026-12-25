@@ -4,6 +4,8 @@ Notable changes. Sites install skycake from GitHub, so a version here is the `ve
 
 ## Unreleased
 
+- The ADIZ is no longer drawn; data that still holds it is fine.
+- Mouse: the map stops when the button is let go, and the wheel zooms about three times as fast.
 - New area: Hawaii, Niihau to Hilo, 17 in all. The sectional's Honolulu inset stands in for a TAC.
 - Data build: surface Class E with a published ceiling (Honolulu, 3,300 ft; Aurora, up to 7,500) is drawn to it, not to 700 ft over the highest ground. Hawaii has it now, the other areas from the next cycle.
 - Airport diagrams: placed by the tick lines on the page's frame, not by the middle of their labels, which the FAA pushes aside near a corner. 18 more airports have one (5B6, KAPF, KDEN, KENW, KFDK, KGXY, KHND, KLAX, KLGB, KNTD, KPAO, KSBD, KSDL, KSNA, KSQL, KSUU, KTIW, PHOG) and the rest sit closer: against the runway ends in the CIFP, the typical miss went from 17 ft to 6. 15 military airports have one too (KADW, KBKF, KCEF, KDAA, KHST, KLUF, KMGE, KNEL, KNFG, KNFW, KNQX, KNZY, KRIV, KTCM, KWRI): their font is read, and pages printed at an angle are turned square. Left out: KLVJ prints one longitude, and the printed grids of KNYG and KSLI don't match their own runways.

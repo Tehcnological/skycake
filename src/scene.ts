@@ -36,12 +36,12 @@ export type Resolved = { camera: Camera | null; raised: Set<string>; procedures:
 export class SceneError extends Error {}
 
 export function resolve(scene: Scene, data: AirspaceFile): Resolved {
-  const raised = new Set<string>();
+  const raised = new Set<string>(), known = new Set(data.areas.map((a) => a.id));
   for (const r of scene.raise ?? []) {
     if (typeof r === "string") {
       for (const a of data.areas) if (a.kind === r) raised.add(a.id);
     } else {
-      if (!data.areas.some((a) => a.id === r.area)) throw new SceneError(`no area ${r.area}`);
+      if (!known.has(r.area)) throw new SceneError(`no area ${r.area}`);
       raised.add(r.area);
     }
   }

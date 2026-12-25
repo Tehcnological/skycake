@@ -241,7 +241,14 @@ export function freeRoam(c: Context): Promise<void> {
   viewEl.after(summary);
   viewEl.setAttribute("aria-describedby", summary.id);
   const writeSummary = () => {
-    const raised = v.raisedAreas().flatMap((id) => data.areas.find((a) => a.id === id) ?? []);
+    const up = new Set(v.raisedAreas());
+    let raised = data.areas.filter((a) => up.has(a.id));
+    const now = v.camera();
+    if (data.projection && typeof now === "object" && "target" in now) {
+      // A whole country's would never be heard out: the 40 nearest the middle of the view.
+      const [lat, lon] = now.target, k = Math.cos((lat * Math.PI) / 180), away = new Map(raised.map((a) => [a, Math.hypot(a.rings[0][0][0] - lat, (a.rings[0][0][1] - lon) * k)]));
+      raised = raised.sort((a, b) => away.get(a)! - away.get(b)!).slice(0, 40);
+    }
     summary.textContent = describe({
       chart: `${L.charts[chart]} ${data.edition}`,
       areas: raised.map((a) => ({ name: a.name, floor: feetText(a.floor, groundOf(a, data)), ceiling: feetText(a.ceiling, groundOf(a, data)) })),

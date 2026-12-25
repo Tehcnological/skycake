@@ -23,7 +23,7 @@ test("FAA records map to chart kinds; default 1,200 ft Class E and Class A are l
   assert.equal(boundaryKind("CLASS", "CLASS_A_OFFSHORE"), null);
   assert.equal(boundaryKind("DEF", "NDA_TFR"), "TFR");
   assert.equal(boundaryKind("NSA", "NAT_SEC_AREA"), "NSA");
-  assert.equal(boundaryKind("ADIZ", "ADIZ"), "ADIZ");
+  assert.equal(boundaryKind("ADIZ", "ADIZ"), null);
   // Class E from a floor other than 700 or 1,200 AGL is charted; the 14,500 MSL floor everywhere is not.
   assert.equal(classKind("E", "CLASS_E5", 9500, "MSL"), "EFLOOR");
   assert.equal(classKind("E", "CLASS_E5", 1200, "SFC"), null);

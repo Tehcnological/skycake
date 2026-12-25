@@ -4,7 +4,7 @@ import { KINDS, chartsIn, modeOf, pickChart } from "./airspace.js";
 export class SceneError extends Error {
 }
 export function resolve(scene, data) {
-    const raised = new Set();
+    const raised = new Set(), known = new Set(data.areas.map((a) => a.id));
     for (const r of scene.raise ?? []) {
         if (typeof r === "string") {
             for (const a of data.areas)
@@ -12,7 +12,7 @@ export function resolve(scene, data) {
                     raised.add(a.id);
         }
         else {
-            if (!data.areas.some((a) => a.id === r.area))
+            if (!known.has(r.area))
                 throw new SceneError(`no area ${r.area}`);
             raised.add(r.area);
         }

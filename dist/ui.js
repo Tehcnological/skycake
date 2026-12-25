@@ -1,10 +1,10 @@
 // What a site embeds: mount() builds the view inside any element. The area's data loads at once; three.js and the
 // chart only when the element comes into sight. Styles are in style.css, which the site loads.
-import { chartsOf, groundOf } from "./airspace.js";
+import { KINDS, chartsOf, groundOf } from "./airspace.js";
 import { firstScene } from "./scene.js";
 import { STEPS, browserStorage, initial, store } from "./a11y.js";
 export const LABELS = {
-    kinds: { B: "Class B", C: "Class C", D: "Class D", E: "Class E", E700: "E 700 ft", EFLOOR: "E other floors", MODEC: "Mode C", TRSA: "TRSA", SFRA: "SFRA", SATR: "SATR", R: "Restricted", P: "Prohibited", W: "Warning", MOA: "MOA", A: "Alert", TFR: "TFR", NSA: "NSA", ADIZ: "ADIZ", DC60: "91.161 area" },
+    kinds: { B: "Class B", C: "Class C", D: "Class D", E: "Class E", E700: "E 700 ft", EFLOOR: "E other floors", MODEC: "Mode C", TRSA: "TRSA", SFRA: "SFRA", SATR: "SATR", R: "Restricted", P: "Prohibited", W: "Warning", MOA: "MOA", A: "Alert", TFR: "TFR", NSA: "NSA", DC60: "91.161 area" },
     groups: { IAP: "approaches", STAR: "arrivals", SID: "departures" },
     airspace: "airspace",
     search: "airport or procedure",
@@ -166,6 +166,8 @@ export async function mount(host, o) {
                 throw new Error(`skycake: ${r.status} for ${url("area.json")}`);
             return r.json();
         });
+        // Data built for an older engine can hold types this one doesn't draw (the ADIZ).
+        data.areas = data.areas.filter((x) => KINDS.includes(x.kind));
         // The viewer takes absolute URLs.
         data.charts = { sectional: url(data.charts.sectional), ...(data.charts.tac && { tac: { ...data.charts.tac, url: url(data.charts.tac.url) } }), ...(data.charts.low && { low: url(data.charts.low) }), ...(data.charts.area && { area: { ...data.charts.area, url: url(data.charts.area.url) } }) };
         data.dem = { ...data.dem, url: url(data.dem.url) };

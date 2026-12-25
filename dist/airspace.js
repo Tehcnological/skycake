@@ -1,15 +1,15 @@
 /** One toggle each. Order is the legend order. */
-export const KINDS = ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "ADIZ", "DC60"];
-/** Drawn as a sheet (E700: 700 ft above the ground; EFLOOR: Class E from any other floor) or a line (Mode C veils, the ADIZ,
+export const KINDS = ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "DC60"];
+/** Drawn as a sheet (E700: 700 ft above the ground; EFLOOR: Class E from any other floor) or a line (Mode C veils,
  * the 60 NM ring around the DCA VOR/DME), not a volume: nothing to tap. */
-export const tappable = (k) => !["E700", "EFLOOR", "MODEC", "ADIZ", "DC60"].includes(k);
+export const tappable = (k) => !["E700", "EFLOOR", "MODEC", "DC60"].includes(k);
 /** An area's charts in the chart button's order. The area chart only covers its own map, so it needs the low around it. */
 export const chartsOf = (c) => [...(c.tac ? ["tac"] : []), "sectional", ...(c.low && c.area ? ["area"] : []), ...(c.low ? ["low"] : [])];
 /** The chart asked for if the area has it, else its first. */
 export const pickChart = (c, wanted) => (wanted && chartsOf(c).includes(wanted) ? wanted : chartsOf(c)[0]);
 export const modeOf = (c) => (c === "area" || c === "low" ? "ifr" : "vfr");
 export const chartsIn = (c, m) => chartsOf(c).filter((x) => modeOf(x) === m);
-const IFR_TOO = ["SFRA", "R", "P", "W", "MOA", "A", "TFR", "ADIZ"];
+const IFR_TOO = ["SFRA", "R", "P", "W", "MOA", "A", "TFR"];
 export const shownIn = (m, k) => m === "vfr" || IFR_TOO.includes(k);
 /** Class E reaches 17,999 MSL; the view stops walls here so the chart stays readable. */
 export const TOP = 18000;
@@ -33,7 +33,7 @@ export function suaKind(typeCode) {
     return { R: "R", P: "P", W: "W", MOA: "MOA", A: "A" }[typeCode ?? ""] ?? null;
 }
 /** Boundary airspace record (TYPE_CODE, LOCAL_TYPE) to a kind: TRSAs, SFRAs, special air traffic rule areas, offshore
- * Class E, permanent national defense TFRs, national security areas and the ADIZ. */
+ * Class E, permanent national defense TFRs and national security areas. The ADIZ is left out. */
 export function boundaryKind(typeCode, localType) {
     if (typeCode === "TRSA")
         return "TRSA";
@@ -43,8 +43,6 @@ export function boundaryKind(typeCode, localType) {
         return "TFR";
     if (typeCode === "NSA")
         return "NSA";
-    if (typeCode === "ADIZ")
-        return "ADIZ";
     if (typeCode !== "SATA")
         return null;
     return localType === "SFRA" ? "SFRA" : localType === "SPEC_AT_RULES" ? "SATR" : null;

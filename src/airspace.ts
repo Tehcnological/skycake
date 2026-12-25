@@ -4,11 +4,11 @@ import type { Airway, Waypoint } from "./airway.js";
 import type { Airport } from "./procedure.js";
 
 /** One toggle each. Order is the legend order. */
-export const KINDS = ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "ADIZ", "DC60"] as const;
+export const KINDS = ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "DC60"] as const;
 export type Kind = (typeof KINDS)[number];
-/** Drawn as a sheet (E700: 700 ft above the ground; EFLOOR: Class E from any other floor) or a line (Mode C veils, the ADIZ,
+/** Drawn as a sheet (E700: 700 ft above the ground; EFLOOR: Class E from any other floor) or a line (Mode C veils,
  * the 60 NM ring around the DCA VOR/DME), not a volume: nothing to tap. */
-export const tappable = (k: Kind) => !["E700", "EFLOOR", "MODEC", "ADIZ", "DC60"].includes(k);
+export const tappable = (k: Kind) => !["E700", "EFLOOR", "MODEC", "DC60"].includes(k);
 export type Ring = [lat: number, lon: number][];
 /** id: stable across data rebuilds while the FAA record stays the same (areaIds), so content can name one area. */
 export type Area = { id: string; kind: Kind; name: string; floor: number; ceiling: number; /** The surface under it, on a map too wide for one height; left out, the file's. */ ground?: number; rings: Ring[] };
@@ -27,7 +27,7 @@ export const pickChart = (c: Charts, wanted?: ChartName): ChartName => (wanted &
 export type Mode = "vfr" | "ifr";
 export const modeOf = (c: ChartName): Mode => (c === "area" || c === "low" ? "ifr" : "vfr");
 export const chartsIn = (c: Charts, m: Mode): ChartName[] => chartsOf(c).filter((x) => modeOf(x) === m);
-const IFR_TOO: readonly Kind[] = ["SFRA", "R", "P", "W", "MOA", "A", "TFR", "ADIZ"];
+const IFR_TOO: readonly Kind[] = ["SFRA", "R", "P", "W", "MOA", "A", "TFR"];
 export const shownIn = (m: Mode, k: Kind) => m === "vfr" || IFR_TOO.includes(k);
 /** edition: the charts' 56-day edition. cycle: the 28-day procedure cycle (CIFP, d-TPP) the area was built from; areas
  * built before it was recorded lack it. Both are effective dates, YYYY-MM-DD. */
@@ -53,13 +53,12 @@ export function suaKind(typeCode: string | null): Kind | null {
 }
 
 /** Boundary airspace record (TYPE_CODE, LOCAL_TYPE) to a kind: TRSAs, SFRAs, special air traffic rule areas, offshore
- * Class E, permanent national defense TFRs, national security areas and the ADIZ. */
+ * Class E, permanent national defense TFRs and national security areas. The ADIZ is left out. */
 export function boundaryKind(typeCode: string | null, localType: string | null): Kind | null {
   if (typeCode === "TRSA") return "TRSA";
   if (localType === "CLASS_E7") return "EFLOOR";
   if (localType === "NDA_TFR") return "TFR";
   if (typeCode === "NSA") return "NSA";
-  if (typeCode === "ADIZ") return "ADIZ";
   if (typeCode !== "SATA") return null;
   return localType === "SFRA" ? "SFRA" : localType === "SPEC_AT_RULES" ? "SATR" : null;
 }

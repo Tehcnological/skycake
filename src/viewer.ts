@@ -39,7 +39,7 @@ const RING_BLUE = 0x2b8fd6;
 type Style = { color: number; wall: number; roof: number; line: "solid" | "dashed" | "hatch" | "none"; walls: boolean; over?: true };
 // After the chart legend: B solid blue, C solid magenta, D dashed blue, E dashed magenta, E 700 ft a magenta tint,
 // Mode C a thin magenta outline, TRSA gray, restricted/prohibited/warning and special air traffic rules hatched blue,
-// MOA/alert hatched magenta, permanent TFRs hatched red, national security areas dashed magenta, the ADIZ a red line,
+// MOA/alert hatched magenta, permanent TFRs hatched red, national security areas dashed magenta,
 // the DCA 60 NM ring a light blue dashed line on the ground, Class E from other floors a faint blue sheet at that floor.
 // The SFRA is orange, not the chart's blue, so it stands apart from Class B in both modes.
 export const STYLE: Record<Kind, Style> = {
@@ -60,7 +60,6 @@ export const STYLE: Record<Kind, Style> = {
   A: { color: MAGENTA, wall: 0.45, roof: 0.08, line: "hatch", walls: true, over: true },
   TFR: { color: RED, wall: 0.45, roof: 0.08, line: "hatch", walls: true, over: true },
   NSA: { color: MAGENTA, wall: 0.3, roof: 0.06, line: "dashed", walls: true, over: true },
-  ADIZ: { color: RED, wall: 0, roof: 0, line: "dashed", walls: false },
   DC60: { color: RING_BLUE, wall: 0, roof: 0, line: "dashed", walls: false },
 };
 // Approaches: white transitions, green final, yellow missed. Departures and arrivals: white transitions, green common route.
@@ -246,6 +245,7 @@ export async function build(
   controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
   controls.screenSpacePanning = false;
   controls.zoomToCursor = true;
+  controls.zoomSpeed = 3; // a wheel notch zooms by a seventh
   controls.touches = { ONE: null, TWO: null }; // touch is handled below, as on a maps app
   let dirty = true;
   controls.addEventListener("change", () => (dirty = true));
@@ -571,7 +571,7 @@ export async function build(
       }
       return;
     }
-    if (area.kind === "ADIZ" || area.kind === "DC60") {
+    if (area.kind === "DC60") {
       // On the ground, as the chart prints it, in steps of about a mile so it follows the hills.
       const pts: number[] = [];
       for (const r of rings) {
@@ -745,9 +745,9 @@ export async function build(
   airways.traverse((o) => { for (const m of [(o as THREE.Mesh).material ?? []].flat()) dress(m); });
 
   // ---- A whole-country map. The raised areas nearest the view stand in full; the rest draw from one simplified mesh a type.
-  const FULL = 140, KEEP = 200; // areas in full: built up to; kept while still among the nearest
-  const FULL_WITHIN = 420; // the camera's distance past which none are, NM
-  const TAGS = 140; // airports, and airways and fixes, with tags at once
+  const FULL = 80, KEEP = 110; // areas in full: built up to; kept while still among the nearest
+  const FULL_WITHIN = 180; // the camera's distance past which none are, NM
+  const TAGS = 90; // airports, and airways and fixes, with tags at once
   const far = new Map<Kind, FarLayer>();
   const frustum = new THREE.Frustum(), viewMatrix = new THREE.Matrix4(), ball = new THREE.Sphere();
   const inView = (x: number, z: number, r: number) => {
@@ -811,7 +811,7 @@ export async function build(
   const drawFar = () => {
     const from = (l: Live) => !l.clear && (l.goal === 1 || l.t > 0) && inMode(l);
     for (const kind of new Set(lives.filter((l) => !far.has(l.area.kind) && from(l)).map((l) => l.area.kind))) {
-      const s = STYLE[kind], flat = kind === "ADIZ" || kind === "DC60", lines = flat || kind === "MODEC";
+      const s = STYLE[kind], flat = kind === "DC60", lines = flat || kind === "MODEC";
       const layer = farLayer(lives.filter((l) => l.area.kind === kind).map((l) => ({ area: l.area, rings: l.rings })), { color: s.color, roof: lines ? 0 : s.roof, wall: lines ? 0 : s.wall, walls: s.walls && !lines },
         (a) => nm(Math.max(a.floor, a.ground ?? 0)),
         (a, x, z) => (flat ? groundAt(x, z) + nm(100) : kind === "EFLOOR" ? nm(a.floor) : s.walls ? nm(a.ceiling) : groundAt(x, z) + nm(a.floor - (a.ground ?? 0))), dress);

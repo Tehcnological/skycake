@@ -1,9 +1,9 @@
 import type { Airway, Waypoint } from "./airway.js";
 import type { Airport } from "./procedure.js";
 /** One toggle each. Order is the legend order. */
-export declare const KINDS: readonly ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "ADIZ", "DC60"];
+export declare const KINDS: readonly ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "DC60"];
 export type Kind = (typeof KINDS)[number];
-/** Drawn as a sheet (E700: 700 ft above the ground; EFLOOR: Class E from any other floor) or a line (Mode C veils, the ADIZ,
+/** Drawn as a sheet (E700: 700 ft above the ground; EFLOOR: Class E from any other floor) or a line (Mode C veils,
  * the 60 NM ring around the DCA VOR/DME), not a volume: nothing to tap. */
 export declare const tappable: (k: Kind) => boolean;
 export type Ring = [lat: number, lon: number][];
@@ -76,7 +76,7 @@ export declare function classKind(cls: string | null, localType: string | null, 
 /** Special use airspace type code to a kind. */
 export declare function suaKind(typeCode: string | null): Kind | null;
 /** Boundary airspace record (TYPE_CODE, LOCAL_TYPE) to a kind: TRSAs, SFRAs, special air traffic rule areas, offshore
- * Class E, permanent national defense TFRs, national security areas and the ADIZ. */
+ * Class E, permanent national defense TFRs and national security areas. The ADIZ is left out. */
 export declare function boundaryKind(typeCode: string | null, localType: string | null): Kind | null;
 /** An altitude in feet MSL. SFC values are heights above the ground; FL values are hundreds of feet; unlimited is Infinity. */
 export declare function feet(val: number, uom: string | null, code: string | null, ground: number): number;

@@ -26,34 +26,35 @@ export type FarLayer = { group: THREE.Group; /** Draws the areas for which on is
  * them. dress: finishes each material (the map's edge fade).
  */
 export function farLayer(areas: { area: Area; rings: number[][][] }[], s: FarStyle, floor: (a: Area, x: number, z: number) => number, ceiling: (a: Area, x: number, z: number) => number, dress: (m: THREE.Material) => void): FarLayer {
-  const at: number[] = [], fills: number[] = [], lines: number[] = [];
-  /** Where each area's corners lie in the two indexes, and whether it is drawn. */
-  const parts: { area: Area; fill: [from: number, to: number]; line: [from: number, to: number]; on: boolean }[] = [];
+  const at: number[] = [], roofs: number[] = [], sides: number[] = [], lines: number[] = [];
+  /** Where each area's corners lie in the three indexes, and whether it is drawn. */
+  const parts: { area: Area; at: [from: number, to: number][]; on: boolean }[] = [];
   for (const { area, rings } of areas) {
-    const f0 = fills.length, l0 = lines.length;
+    const from = [roofs.length, sides.length, lines.length];
     for (const full of rings) {
       const r = thin(full), first = at.length / 3, n = r.length;
       // The top ring, then the bottom one.
       for (const [x, z] of r) at.push(x, ceiling(area, x, z), z);
       if (s.walls) for (const [x, z] of r) at.push(x, floor(area, x, z), z);
-      for (const tri of THREE.ShapeUtils.triangulateShape(r.map(([x, z]) => new THREE.Vector2(x, z)), [])) fills.push(...tri.map((i) => first + i));
+      // A type that is only a line has no fill at all: an unseen one would still take its pixels from others (one layer).
+      if (s.roof) for (const tri of THREE.ShapeUtils.triangulateShape(r.map(([x, z]) => new THREE.Vector2(x, z)), [])) roofs.push(...tri.map((i) => first + i));
       for (let i = 0; i < n; i++) {
         const j = (i + 1) % n;
         lines.push(first + i, first + j);
-        if (s.walls) fills.push(first + i, first + n + i, first + j, first + j, first + n + i, first + n + j);
+        if (s.walls) sides.push(first + i, first + n + i, first + j, first + j, first + n + i, first + n + j);
       }
     }
-    parts.push({ area, fill: [f0, fills.length], line: [l0, lines.length], on: false });
+    parts.push({ area, at: [roofs, sides, lines].map((l, i) => [from[i], l.length]), on: false });
   }
   const position = new THREE.Float32BufferAttribute(at, 3), group = new THREE.Group();
   // An area not drawn has its corners all at the first point, which draws nothing. Only what changed is written.
   const indexed = (all: number[]) => ({ all: Uint32Array.from(all), index: new THREE.BufferAttribute(new Uint32Array(all.length), 1).setUsage(THREE.DynamicDrawUsage) });
-  const fill = indexed(fills), line = indexed(lines);
-  const shape = new THREE.Mesh(new THREE.BufferGeometry().setAttribute("position", position).setIndex(fill.index), new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.walls ? Math.max(s.roof, s.wall) : s.roof, depthWrite: false, side: THREE.DoubleSide, stencilWrite: true, stencilFunc: THREE.NotEqualStencilFunc, stencilRef: 1, stencilZPass: THREE.ReplaceStencilOp }));
-  const rims = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", position).setIndex(line.index), new THREE.LineBasicMaterial({ color: s.color, transparent: true, opacity: 0.8, depthWrite: false }));
-  shape.renderOrder = 1.8;
-  rims.renderOrder = 1.9;
-  for (const o of [shape, rims]) {
+  const indexes = [roofs, sides, lines].map(indexed);
+  const fill = (index: THREE.BufferAttribute, opacity: number) => new THREE.Mesh(new THREE.BufferGeometry().setAttribute("position", position).setIndex(index), new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, stencilWrite: true, stencilFunc: THREE.NotEqualStencilFunc, stencilRef: 1, stencilZPass: THREE.ReplaceStencilOp }));
+  const rims = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", position).setIndex(indexes[2].index), new THREE.LineBasicMaterial({ color: s.color, transparent: true, opacity: 0.8, depthWrite: false }));
+  // Roofs, then sides, as strong as an area standing in full, then rims.
+  for (const [i, o] of [...(roofs.length ? [fill(indexes[0].index, s.roof)] : []), ...(sides.length ? [fill(indexes[1].index, s.wall)] : []), rims].entries()) {
+    o.renderOrder = 1.7 + i / 10;
     dress(o.material);
     o.frustumCulled = false;
     group.add(o);
@@ -68,7 +69,9 @@ export function farLayer(areas: { area: Area; rings: number[][][] }[], s: FarSty
         if (want === p.on) continue;
         p.on = want;
         drawn += want ? 1 : -1;
-        for (const [{ all, index }, [from, to]] of [[fill, p.fill], [line, p.line]] as const) {
+        for (const [i, { all, index }] of indexes.entries()) {
+          const [from, to] = p.at[i];
+          if (from === to) continue;
           if (want) index.array.set(all.subarray(from, to), from);
           else index.array.fill(0, from, to);
           index.addUpdateRange(from, to - from);

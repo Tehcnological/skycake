@@ -19,22 +19,27 @@ test("thin keeps the shape and drops what is too close to see", () => {
 
 test("a layer draws the areas asked for and no others", () => {
   const layer = farLayer([{ area: area("a"), rings: [square(0, 0, 4)] }, { area: area("b"), rings: [square(100, 0, 4)] }], { color: 1, roof: 0.1, wall: 0.2, walls: true }, () => 0, () => 1, () => {});
-  const [fill, line] = layer.group.children as [THREE.Mesh, THREE.LineSegments];
+  const [roof, side, line] = layer.group.children as [THREE.Mesh, THREE.Mesh, THREE.LineSegments];
   const at = (o: THREE.Mesh | THREE.LineSegments, n: number) => {
     const all = [...o.geometry.index!.array], out = [];
     for (let i = 0; i < all.length; i += n) if (new Set(all.slice(i, i + n)).size === n) out.push(...all.slice(i, i + n));
     return out;
   };
-  const corners = (o: THREE.Mesh | THREE.LineSegments) => at(o, o === fill ? 3 : 2);
+  const corners = (o: THREE.Mesh | THREE.LineSegments) => at(o, o === line ? 2 : 3);
   const xs = (o: THREE.Mesh | THREE.LineSegments) => corners(o).map((i) => o.geometry.attributes.position.getX(i));
   assert.equal(layer.group.visible, false);
   layer.show((a) => a.id === "b");
-  assert.ok(layer.group.visible && xs(fill).every((x) => x >= 100) && xs(line).every((x) => x >= 100));
+  assert.ok(layer.group.visible && [...xs(roof), ...xs(side)].every((x) => x >= 100) && xs(line).every((x) => x >= 100));
   // Two triangles of roof and two a side; an edge a side.
-  assert.equal(corners(fill).length, 3 * (2 + 8));
+  assert.deepEqual([corners(roof).length, corners(side).length], [3 * 2, 3 * 8]);
   assert.equal(corners(line).length, 2 * 4);
   layer.show(() => true);
-  assert.equal(corners(fill).length, 2 * 3 * 10);
+  assert.equal(corners(roof).length + corners(side).length, 2 * 3 * 10);
   layer.show(() => false);
   assert.equal(layer.group.visible, false);
+});
+
+test("a type that is only a line has no fill to take pixels from others", () => {
+  const layer = farLayer([{ area: area("veil"), rings: [square(0, 0, 4)] }], { color: 1, roof: 0, wall: 0, walls: false }, () => 0, () => 1, () => {});
+  assert.deepEqual(layer.group.children.map((o) => o.type), ["LineSegments"]);
 });

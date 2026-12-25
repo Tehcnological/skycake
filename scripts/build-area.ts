@@ -352,7 +352,7 @@ async function airspace(ground: Int16Array): Promise<Area[]> {
   }
   // A height above the ground (500 AGL) over terrain that varies, as one height: a floor over the lowest ground under the
   // area and a ceiling over the highest, so the drawn volume holds the real one and neither sinks into hills.
-  // No value (-9998: the ADIZ, offshore Class E's ceiling) is the surface for a floor and the top for a ceiling.
+  // No value (-9998: offshore Class E's ceiling) is the surface for a floor and the top for a ceiling.
   const msl = (val: number, uom: string, code: string, rs: Ring[], end: 0 | 1) =>
     val === -9998 && code !== "UNLTD" ? [base(rs), TOP][end] : code === "SFC" && val > 0 ? groundRange(ground, rs)[end] + val : feet(val, uom, code, base(rs));
   const special = async (layer: string, where: string, kindOf: (p: Feature["properties"]) => Kind | null, named: (p: Feature["properties"]) => string) => {
@@ -371,7 +371,7 @@ async function airspace(ground: Int16Array): Promise<Area[]> {
   };
   await special("Special_Use_Airspace", "COUNTRY = 'UNITED STATES'", (p) => suaKind(p.TYPE_CODE as string), (p) => String(p.NAME));
   // TRSAs, SFRAs (DC's, with its flight restricted zone) and special air traffic rule areas (Luke's sectors, DCA's).
-  // Offshore Class E, permanent national defense TFRs, national security areas and the ADIZ are there too.
+  // Offshore Class E, permanent national defense TFRs, national security areas are there too (the ADIZ as well, which is not drawn).
   await special("Boundary_Airspace", "COUNTRY IS NULL OR COUNTRY IN ('', 'United States')", (p) => boundaryKind(p.TYPE_CODE as string, p.LOCAL_TYPE as string), (p) => (p.TYPE_CODE === "SATA" && p.SECTOR ? `${p.NAME} (${p.SECTOR})` : String(p.NAME)));
   // VFR pilots within 60 NM of the DCA VOR/DME need the FAA's special awareness training (14 CFR 91.161). The sectional
   // prints the ring; it is in no airspace layer, so it comes from the VOR's position in the CIFP.
