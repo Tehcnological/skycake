@@ -20,7 +20,7 @@ export function thin(ring: number[][], least = DETAIL): number[][] {
 
 /** over: seen through, so it lies over the other airspace instead of taking its pixels. */
 export type FarStyle = { color: number; roof: number; wall: number; walls: boolean; over: boolean };
-export type FarLayer = { group: THREE.Group; /** Draws the areas for which on is true. */ show(on: (a: Area) => boolean): void };
+export type FarLayer = { group: THREE.Group; /** Draws the areas for which on is true. */ show(on: (a: Area) => boolean): void; /** Draws one area, or stops. */ one(a: Area, on: boolean): void };
 
 /**
  * One type's areas. rings: on the map, NM. floor and ceiling: heights of an area at a point, NM; walls only where the type has
@@ -56,11 +56,13 @@ export function farLayer(areas: { area: Area; rings: number[][][] }[], s: FarSty
     m.renderOrder = order;
     return m;
   };
+  // A sheet near the ground (E 700 ft) is only right at its corners from here, so hills would cut into it, and differently with
+  // each chart tile that arrives: it draws over the ground, wherever nothing higher has.
   // As areas standing in full (src/viewer.ts): the nearest surface is found first, then it alone draws, one layer a pixel.
   const layer = s.over ? {} : { stencilWrite: true, stencilFunc: THREE.NotEqualStencilFunc, stencilRef: 1, stencilZPass: THREE.ReplaceStencilOp };
   const near = (index: THREE.BufferAttribute) => mesh(index, new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }), 1);
-  const fill = (index: THREE.BufferAttribute, opacity: number) => mesh(index, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, ...layer }), s.over ? 3 : 2);
-  const rims = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", position).setIndex(indexes[2].index), new THREE.LineBasicMaterial({ color: s.color, transparent: true, opacity: 0.8 }));
+  const fill = (index: THREE.BufferAttribute, opacity: number) => mesh(index, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity, depthWrite: false, depthTest: s.walls, side: THREE.DoubleSide, ...layer }), s.over ? 3 : s.walls ? 2 : 2.5);
+  const rims = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", position).setIndex(indexes[2].index), new THREE.LineBasicMaterial({ color: s.color, transparent: true, opacity: 0.8, depthTest: s.walls }));
   const fills = [...(roofs.length ? [fill(indexes[0].index, s.roof)] : []), ...(sides.length ? [fill(indexes[1].index, s.wall)] : [])];
   for (const o of [...(s.walls && !s.over ? [near(indexes[0].index), near(indexes[1].index)] : []), ...fills, rims]) {
     dress(o.material as THREE.Material);
@@ -69,24 +71,29 @@ export function farLayer(areas: { area: Area; rings: number[][][] }[], s: FarSty
   }
   let drawn = 0;
   group.visible = false;
+  const byArea = new Map(parts.map((p) => [p.area, p]));
+  const set = (p: (typeof parts)[number], want: boolean) => {
+    if (want === p.on) return;
+    p.on = want;
+    drawn += want ? 1 : -1;
+    for (const [i, { all, index }] of indexes.entries()) {
+      const [from, to] = p.at[i];
+      if (from === to) continue;
+      if (want) index.array.set(all.subarray(from, to), from);
+      else index.array.fill(0, from, to);
+      index.addUpdateRange(from, to - from);
+      index.needsUpdate = true;
+    }
+    group.visible = drawn > 0;
+  };
   return {
     group,
     show(on) {
-      for (const p of parts) {
-        const want = on(p.area);
-        if (want === p.on) continue;
-        p.on = want;
-        drawn += want ? 1 : -1;
-        for (const [i, { all, index }] of indexes.entries()) {
-          const [from, to] = p.at[i];
-          if (from === to) continue;
-          if (want) index.array.set(all.subarray(from, to), from);
-          else index.array.fill(0, from, to);
-          index.addUpdateRange(from, to - from);
-          index.needsUpdate = true;
-        }
-      }
-      group.visible = drawn > 0;
+      for (const p of parts) set(p, on(p.area));
+    },
+    one(a, on) {
+      const p = byArea.get(a);
+      if (p) set(p, on);
     },
   };
 }

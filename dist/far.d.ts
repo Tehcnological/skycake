@@ -12,7 +12,8 @@ export type FarStyle = {
 };
 export type FarLayer = {
     group: THREE.Group; /** Draws the areas for which on is true. */
-    show(on: (a: Area) => boolean): void;
+    show(on: (a: Area) => boolean): void; /** Draws one area, or stops. */
+    one(a: Area, on: boolean): void;
 };
 /**
  * One type's areas. rings: on the map, NM. floor and ceiling: heights of an area at a point, NM; walls only where the type has

@@ -350,6 +350,10 @@ a11y = false) {
         return list[list.length - 1];
     };
     const v = new THREE.Vector3();
+    // While the view moves tags follow to a fraction of a pixel, as each rounded on its own would jitter; at rest they sit on
+    // whole ones, where text is sharpest.
+    let sliding = false;
+    const px = (n) => (sliding ? n.toFixed(2) : Math.round(n));
     const place = () => {
         const { clientWidth: w, clientHeight: h } = host;
         const taken = [], tags = [...placeOrder(approachTags), ...airportTags, ...airwayTags, ...shelfTags];
@@ -366,11 +370,12 @@ a11y = false) {
                     [t.w, t.h] = [t.el.offsetWidth, t.el.offsetHeight];
                 v.set(t.at.x, t.at.y * world.scale.y, t.at.z).project(camera);
                 const x = (v.x * 0.5 + 0.5) * w - t.w / 2, y = (-v.y * 0.5 + 0.5) * h - (t.centered ? t.h / 2 : t.h + (t.over ? liftOver(t.over.h || 16) : 6));
-                const box = [x - 2, y - 2, x + t.w + 2, y + t.h + 2];
+                // One that shows gives a little before it hides, so two that just touch don't take turns.
+                const m = t.el.style.visibility === "visible" ? -1 : 2, box = [x - m, y - m, x + t.w + m, y + t.h + m];
                 show = v.z < 1 && x > 0 && x + t.w < w && y > 0 && y + t.h < h && !taken.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1]);
                 if (show) {
                     taken.push(box);
-                    t.el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+                    t.el.style.transform = `translate(${px(x)}px, ${px(y)}px)`;
                 }
             }
             t.el.style.visibility = show ? "visible" : "hidden";
@@ -547,7 +552,7 @@ a11y = false) {
                 sheet.rotateX(-Math.PI / 2);
                 sheet.translate(0, nm(area.floor), 0);
                 const mesh = new THREE.Mesh(sheet, paint(`${area.kind} sheet`, () => new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer })));
-                mesh.renderOrder = 2;
+                mesh.renderOrder = country ? 2.5 : 2;
                 group.add(mesh);
                 const rim = r.flatMap((p, i) => {
                     const n = r[(i + 1) % r.length];
@@ -561,7 +566,7 @@ a11y = false) {
                 const sheet = drape(r, nm(area.floor - surface));
                 // One layer, as the fills: overlapping 700 ft areas at one height tint once and don't fight.
                 const mesh = new THREE.Mesh(sheet, paint(`${area.kind} sheet`, () => new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer })));
-                mesh.renderOrder = 2;
+                mesh.renderOrder = country ? 2.5 : 2;
                 live.picks.push(mesh);
                 group.add(mesh);
                 continue;
@@ -700,7 +705,12 @@ a11y = false) {
         dress(m); });
     // ---- A whole-country map. The raised areas nearest the view stand in full; the rest draw from one simplified mesh a type.
     const FULL = 80, KEEP = 110; // areas in full: built up to; kept while still among the nearest
-    const FULL_WITHIN = 180; // the camera's distance past which none are, NM
+    const AIRWAYS_WITHIN = 500; // past this they fade, and are gone by half again as far and a little
+    let airwaysAt = 1;
+    const FULL_WITHIN = 290; // the camera's distance past which none are, NM
+    // A Class E sheet lies near the ground, whose shape changes with each chart tile that arrives: past this distance the ground
+    // no longer cuts into it, or patches of it would flash. Closer, hills hide what is behind them. NM
+    const SHEETS_CUT_WITHIN = 25;
     const TAGS = 90; // airports, and airways and fixes, with tags at once
     const far = new Map();
     const frustum = new THREE.Frustum(), viewMatrix = new THREE.Matrix4(), ball = new THREE.Sphere();
@@ -756,15 +766,18 @@ a11y = false) {
                     l.clear();
             toStand = close.slice(0, FULL).filter((l) => !l.clear);
             nearTags(airportSpots, airportTags, tagsOn);
-            nearTags(awySpots, airwayTags, tagsOn && mode === "ifr");
+            nearTags(awySpots, airwayTags, tagsOn && mode === "ifr" && dist < 1.2 * AIRWAYS_WITHIN);
             drawFar();
             return true;
         }
         if (!toStand.length)
             return false;
         // A few milliseconds a frame, nearest first.
-        for (const begun = performance.now(); toStand.length && performance.now() - begun < 4;)
-            stand(toStand.shift());
+        for (const begun = performance.now(); toStand.length && performance.now() - begun < 4;) {
+            const l = toStand.shift();
+            stand(l);
+            far.get(l.area.kind)?.one(l.area, false); // in one or the other, never both
+        }
         if (!toStand.length)
             drawFar();
         return true;
@@ -1047,7 +1060,7 @@ a11y = false) {
             const show = v.z < 1 && x >= 0 && x <= w && y >= 0 && y <= h;
             b.el.style.visibility = show ? "visible" : "hidden";
             if (show)
-                b.el.style.transform = `translate(${Math.round(x - 12)}px, ${Math.round(y - 12)}px)`;
+                b.el.style.transform = `translate(${px(x - 12)}px, ${px(y - 12)}px)`;
         }
     };
     // Where a candidate's badge goes: an area where its chart tag goes (raised: at its ceiling), a fix at its altitude, an airport on the ground.
@@ -1792,6 +1805,7 @@ a11y = false) {
     };
     draw();
     looping = true;
+    const seenFrom = new THREE.Matrix4();
     const heights = new Map(); // how far up each type's highest area is, 0 to 1
     let last = performance.now(), lastAt = [controls.target.x, controls.target.z];
     renderer.setAnimationLoop((now) => {
@@ -1864,6 +1878,7 @@ a11y = false) {
             }
         }
         controls.update();
+        camera.updateMatrixWorld();
         if (streamed) {
             const d = camera.position.distanceTo(controls.target);
             if (Math.abs(camera.near / (d * 0.02) - 1) > 0.05) {
@@ -1876,11 +1891,31 @@ a11y = false) {
             lastAt = [controls.target.x, controls.target.z];
             if (survey(now))
                 dirty = true;
+            for (const kind of ["E700", "EFLOOR"]) {
+                const m = shared.get(`${kind} sheet`), cut = d < SHEETS_CUT_WITHIN;
+                if (m && m.depthTest !== cut) {
+                    m.depthTest = cut;
+                    dirty = true;
+                }
+            }
+            // From far off the airways would hide the chart under them.
+            const thin = 1 - THREE.MathUtils.smoothstep(d, AIRWAYS_WITHIN, 1.6 * AIRWAYS_WITHIN);
+            if (thin !== airwaysAt) {
+                airwaysAt = thin;
+                fade(airways, thin);
+                dirty = true;
+            }
+            airways.visible = mode === "ifr" && thin > 0;
             for (const [kind, f] of far) {
                 const t = heights.get(kind) ?? 0;
                 f.group.scale.y = Math.max(t * (2 - t), 0.001);
             }
         }
+        const moving = !camera.matrixWorld.equals(seenFrom);
+        seenFrom.copy(camera.matrixWorld);
+        // Once more when it stops, for the whole pixels.
+        if (moving !== sliding)
+            [sliding, dirty] = [moving, true];
         if (dirty)
             draw();
     });

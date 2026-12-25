@@ -340,6 +340,8 @@ html.skycake-full, html.skycake-full body { overflow: hidden; overscroll-behavio
 .skycake .tip .name { display: block; font: 600 12px var(--sc-head); color: var(--sc-soft); }
 .skycake .tip .frac { width: fit-content; margin-top: 4px; font: 600 11px/1.25 var(--sc-mono); }
 .skycake .view .tags { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+/* On its own layer a tag moves by fractions of a pixel. */
+.skycake .view .tags > * { will-change: transform; }
 .skycake .view .tag { position: absolute; left: 0; top: 0; font: 600 11px/1.25 var(--sc-mono); white-space: nowrap; will-change: transform; }
 /* Procedure tags stack over airspace tags. */
 .skycake .view .tag.fix { z-index: 1; }

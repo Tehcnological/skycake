@@ -42,6 +42,7 @@ html, body { margin: 0; background: var(--canvas); color: var(--ink); font: 400 
 .areas .info span { font-size: 12.5px; line-height: 17px; color: var(--ink3); }
 .areas .old .info span { color: var(--warn); }
 .areas .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.areas .actions > .live { padding: 0; color: var(--muted, inherit); font-weight: 400; cursor: default; }
 .areas .actions > * { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 14px; border-radius: 0; font: 600 14px/1 var(--head); text-decoration: none; cursor: pointer; transform-origin: left center; }
 /* Open area: the primary solid tile action. */
 .areas .go { flex: 1 1 auto; border: 0; background: var(--fill); color: var(--tile-ink); transition: background-color 0.16s, transform 0.14s var(--ease); }

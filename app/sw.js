@@ -29,7 +29,9 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   // A save asks for fresh copies with cache: "reload"; those go to the network.
   if (e.request.method !== "GET" || e.request.cache === "reload") return;
-  const path = new URL(e.request.url).pathname;
+  // The USA and Alaska stream from here and from the chart sites and the FAA's: nothing of theirs is kept.
+  const { origin, pathname: path } = new URL(e.request.url);
+  if (origin !== location.origin || path.includes("/maps/")) return;
   // Area data (charts, terrain, procedures, plates): cache-first, so saved copies load offline.
   // manifest.json stays network-first so a new FAA cycle shows as soon as it is online.
   if (path.includes("/data/") && !path.endsWith("/data/manifest.json") && e.request.mode !== "navigate") {

@@ -7,15 +7,17 @@ import { startTour } from "./tour.js";
 /** www/data/manifest.json, written by scripts/app.mjs. */
 /** rev: a hash of every file, so any rebuild (charts every 56 days, procedures every 28) is a new revision. */
 type AreaInfo = { edition: string; through: string; rev: string; bytes: number; files: string[] };
-type Manifest = { areas: Record<string, AreaInfo> };
+/** maps: the USA and Alaska, streamed as they are looked at, so they need a connection and can't be saved. */
+type Manifest = { areas: Record<string, AreaInfo>; maps?: Record<string, Pick<AreaInfo, "edition" | "through">> };
 
 const TEXT = {
   title: "skycake viewer",
   choose: "choose an area",
   open: (name: string) => `open ${name}`,
-  names: { atlanta: "atlanta", boston: "boston", chicago: "chicago", "dallas-fort-worth": "dallas-fort worth", denver: "denver", "grand-forks": "grand forks", hawaii: "hawaii", houston: "houston", "las-vegas": "las vegas", "los-angeles": "los angeles", miami: "miami", "new-york": "new york", phoenix: "phoenix", "san-diego": "san diego", "san-francisco": "san francisco", seattle: "seattle", washington: "washington" } as Record<string, string>,
+  names: { usa: "usa", alaska: "alaska", atlanta: "atlanta", boston: "boston", chicago: "chicago", "dallas-fort-worth": "dallas-fort worth", denver: "denver", "grand-forks": "grand forks", hawaii: "hawaii", houston: "houston", "las-vegas": "las vegas", "los-angeles": "los angeles", miami: "miami", "new-york": "new york", phoenix: "phoenix", "san-diego": "san diego", "san-francisco": "san francisco", seattle: "seattle", washington: "washington" } as Record<string, string>,
   through: (d: string) => `current through ${d}`,
   expired: (d: string) => `out of date since ${d}`,
+  live: "needs connection",
   olderCopy: "saved copy is from an older cycle",
   download: (mb: number) => `save offline · ${mb} MB`,
   update: (mb: number) => `update ${mb} MB`,
@@ -131,7 +133,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string,
   return e;
 };
 // The date the data shown is current through: a saved older copy answers before the network, so it is that copy's.
-const note = (a: AreaInfo, today: string, saved?: string | null) =>
+const note = (a: Pick<AreaInfo, "through">, today: string, saved?: string | null) =>
   saved === null ? TEXT.olderCopy : (d => (d < today ? TEXT.expired(d) : TEXT.through(d)))(saved ?? a.through);
 
 async function startScreen(manifest: Manifest) {
@@ -173,8 +175,15 @@ async function startScreen(manifest: Manifest) {
   );
   const brand = el("div", { className: "brand" }, brandWord, el("span", { className: "brand-sub", textContent: "viewer" }));
   const list = el("ul");
+  // The whole-country maps first, then Hawaii, then the rest.
+  for (const [id, a] of Object.entries(manifest.maps ?? {})) {
+    const li = el("li", { className: a.through < today ? "old" : "" }, el("div", { className: "info" }, el("b", { id: `name-${id}`, textContent: TEXT.names[id] ?? id }), el("span", { textContent: note(a, today) })));
+    li.prepend(el("img", { className: "chart-preview", src: `preview-${encodeURIComponent(id)}.webp`, alt: "" }));
+    li.append(el("div", { className: "actions" }, el("a", { id: `go-${id}`, className: "go", href: `?area=${encodeURIComponent(id)}`, textContent: TEXT.open(TEXT.names[id] ?? id) }), el("span", { className: "live", textContent: TEXT.live })));
+    list.append(li);
+  }
   // One card per area: its name and date, Open area, and its offline copy's button.
-  for (const [id, a] of Object.entries(manifest.areas)) {
+  for (const [id, a] of Object.entries(manifest.areas).sort(([p], [q]) => Number(q === "hawaii") - Number(p === "hawaii"))) {
     const old = a.through < today;
     const noteEl = el("span", { textContent: note(a, today, await savedThrough(id, a)) });
     const li = el("li", { className: old ? "old" : "" }, el("div", { className: "info" }, el("b", { id: `name-${id}`, textContent: TEXT.names[id] ?? id }), noteEl));
@@ -257,7 +266,8 @@ try {
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     location.replace(new URL("./", location.href).href);
   };
-  const chosenArea = area && Object.hasOwn(manifest.areas, area) ? area : tutorial && Object.hasOwn(manifest.areas, "phoenix") ? "phoenix" : null;
+  const map = area && Object.hasOwn(manifest.maps ?? {}, area) ? manifest.maps![area] : null;
+  const chosenArea = area && (map || Object.hasOwn(manifest.areas, area)) ? area : tutorial && Object.hasOwn(manifest.areas, "phoenix") ? "phoenix" : null;
   if (chosenArea) {
     let scene;
     try {
@@ -267,7 +277,7 @@ try {
     }
     // replace, so Back after Close doesn't reopen the map.
     const a = manifest.areas[chosenArea];
-    const title = { name: TEXT.names[chosenArea] ?? chosenArea, note: note(a, new Date().toISOString().slice(0, 10), await savedThrough(chosenArea, a)) };
+    const title = { name: TEXT.names[chosenArea] ?? chosenArea, note: note(map ?? a, new Date().toISOString().slice(0, 10), map ? undefined : await savedThrough(chosenArea, a)) };
     statusText.textContent = tutorial ? "loading tutorial…" : `loading ${title.name}…`;
     progress.hidden = false;
     root.addEventListener("skycake-loading", (e) => {
@@ -276,7 +286,7 @@ try {
       progress.value = n;
       statusText.textContent = `${tutorial ? "tutorial" : title.name}: ${words}…`;
     });
-    await mount(root, { base: `data/${chosenArea}/`, title, close: closeToHome, ...(scene && { scene }) });
+    await mount(root, { base: `${map ? "maps" : "data"}/${chosenArea}/`, title, close: closeToHome, ...(scene && { scene }) });
     status.remove();
     if (tutorial) {
       const fig = root.querySelector<HTMLElement>(".skycake");
