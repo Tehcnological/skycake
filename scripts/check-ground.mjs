@@ -39,8 +39,11 @@ async function open(map, before) {
   const waiting = new Map(), errors = [];
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
-    if (m.id) waiting.get(m.id)?.(m.result ?? m), waiting.delete(m.id);
-    else if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
+    const answer = waiting.get(m.id);
+    if (typeof answer === "function") {
+      waiting.delete(m.id);
+      answer(m.result ?? m);
+    } else if (m.method === "Runtime.exceptionThrown") errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
   };
   const send = (method, params = {}) => new Promise((go) => { waiting.set(++id, go); ws.send(JSON.stringify({ id, method, params })); });
   const run = async (body) => {
