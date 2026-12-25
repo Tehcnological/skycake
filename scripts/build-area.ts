@@ -664,7 +664,8 @@ async function buildMap(map: Streamed) {
 }
 
 const named = args.filter((a) => a in AREAS), maps = MAPS.filter((a) => args.includes(a));
-for (const map of named.length || maps.length ? maps : MAPS) await buildMap(map);
+// A map's terrain has its own build (npm run terrain).
+if (!process.argv.includes("--terrain-only")) for (const map of named.length || maps.length ? maps : MAPS) await buildMap(map);
 for (const name of named.length || maps.length ? named : Object.keys(AREAS)) {
   const area = AREAS[name];
   console.log(name);

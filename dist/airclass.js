@@ -13,7 +13,7 @@ export function groundFt(data, grid, lat, lon) {
     return (h(0, 0) * (1 - a) + h(1, 0) * a) * (1 - c) + (h(0, 1) * (1 - a) + h(1, 1) * a) * c;
 }
 const within = (a, lat, lon) => a.rings.some((r) => inRing([lat, lon], r));
-const surface = (data, a) => a.floor <= data.ground; // floor "SFC"
+const surface = (data, a) => a.floor <= (a.ground ?? data.ground); // floor "SFC"
 export function classAt(data, grid, lat, lon, ft) {
     const agl = ft - groundFt(data, grid, lat, lon);
     const ins = data.areas.filter((a) => within(a, lat, lon));

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import { classAt } from "./airclass.js";
 import type { AirspaceFile } from "./airspace.js";
 import { projectionOf } from "./projection.js";
 
@@ -31,4 +32,10 @@ test("the USA has what a region has, and Alaska reaches past the date line", () 
   for (const id of ["KSDL", "KJFK", "KEYW", "KSEA"]) assert.ok(existsSync(new URL(`../maps/usa/procedures/${id}.json`, import.meta.url)), id);
   const x = (id: string) => { const a = alaska.airports.find((q) => q.id === id)!; return projectionOf(alaska).toMap(a.lat, a.lon)[0]; };
   assert.ok(x("PADK") < x("PAAK") && x("PAAK") < x("PANC"));
+});
+
+test("surface Class E over high ground is Class E: Aberdeen, SD, at 1,594 ft", () => {
+  const usa = maps[0][1], far = readFileSync(new URL("../maps/usa/far.bin", import.meta.url));
+  const grid = new Int16Array(far.buffer.slice(far.byteOffset, far.byteOffset + far.byteLength));
+  assert.equal(classAt(usa, grid, 45.4509, -98.43019, 1594).kind, "E");
 });
