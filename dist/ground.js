@@ -23,16 +23,21 @@ export async function streamGround(o) {
     const { renderer, world, projection, map, terrain, fade } = o;
     const { x0, y0, finest } = WINDOW[map];
     // The names of the map's own tiles, asked for again with the next tile if they don't come.
-    let worn = "sectional", base = o.charts.sectional;
-    let own;
-    const names = () => (own ??= fetch(`${base}index.json`, { signal: AbortSignal.timeout(STALLED) }).then(async (r) => {
+    let worn = "sectional";
+    const own = new Map();
+    const names = (of) => {
+        if (!own.has(of))
+            own.set(of, listed(of));
+        return own.get(of);
+    };
+    const listed = (of) => fetch(`${o.charts[of]}index.json`, { signal: AbortSignal.timeout(STALLED) }).then(async (r) => {
         if (!r.ok)
             throw new Error(`${r.status} for the chart index`);
         return new Set((await r.json()).tiles);
     }).catch((e) => {
-        own = undefined;
+        own.delete(of);
         throw e;
-    }));
+    });
     const { w, h } = fadeSize(map);
     const fadeMap = new THREE.DataTexture(fade, w, h, THREE.RGFormat);
     fadeMap.unpackAlignment = 1;
@@ -124,11 +129,15 @@ export async function streamGround(o) {
         return createImageBitmap(await r.blob(), turned ? { imageOrientation: "flipY" } : undefined);
     };
     const chart = async ({ z, x, y }, signal) => {
+        const at = (of) => picture(`${o.charts[of]}${z}/${x}/${y}.webp`, signal, true);
+        const from = worn === "tac" ? "sectional" : worn;
+        if (worn === "tac" && (await names("tac")).has(key({ z, x, y })))
+            return at("tac");
         if (z <= finest)
-            return (await names()).has(key({ z, x, y })) ? picture(`${base}${z}/${x}/${y}.webp`, signal, true) : null;
+            return (await names(from)).has(key({ z, x, y })) ? at(from) : null;
         if (!onMap(fade, map, { z, x, y }, true))
             return null;
-        const { name, zoom } = SERVICE[worn], n = 2 ** (zoom - z), side = SIZE / n, world2 = 2 ** zoom;
+        const { name, zoom } = SERVICE[from], n = 2 ** (zoom - z), side = SIZE / n, world2 = 2 ** zoom;
         const canvas = new OffscreenCanvas(SIZE, SIZE), g = canvas.getContext("2d");
         g.imageSmoothingQuality = "high";
         g.setTransform(1, 0, 0, -1, 0, SIZE); // upside down, as WebGL reads it
@@ -316,10 +325,9 @@ export async function streamGround(o) {
             return fading || waiting || downloads > 0 || arrived.length > 0;
         },
         setChart(name) {
-            const to = o.charts[name];
-            if (name === worn || !to)
+            if (name === worn || !o.charts[name])
                 return;
-            [worn, base, own] = [name, to, undefined];
+            worn = name;
             for (const t of tiles.values()) {
                 t.loading?.abort();
                 // Asked for again as if its chart had never come.

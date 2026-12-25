@@ -2,6 +2,7 @@
 //
 //   npm run charts -- usa alaska   sectionals
 //   npm run charts -- usa:low      IFR low and area charts, after usa: they end where the sectionals do
+//   npm run charts -- usa:tac      TACs laid on the sectional, after usa, into charts-tac/: only tiles that have some TAC
 //
 // Tiles go to charts/<map>/<zoom>/<x>/<y>.webp (IFR: charts-low/), 512 pixels, never committed: the chart site serves them. The fade goes to
 // maps/<map>/fade.bin. The FAA's tile service joins the sectionals; only its zoom 12 is clean (the coarser ones are shrunk
@@ -14,7 +15,7 @@ import { createCanvas } from "@napi-rs/canvas";
 import sharp from "sharp";
 import { CELLS, WINDOW, cellAt, fadeSize, onMap, roots, type Streamed } from "../src/fade.js";
 import { key, kids, latAt, type Tile } from "../src/tiles.js";
-import { fadeOf } from "./charts.js";
+import { chartMask, fadeOf } from "./charts.js";
 
 const ROOT = join(import.meta.dirname, "..");
 const FAA = (low: boolean) => `https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services/${low ? "IFR_AreaLow" : "VFR_Sectional"}/MapServer/tile`;
@@ -75,12 +76,84 @@ async function shrink(parts: { input: Buffer; raw?: typeof raw; i: number; j: nu
   return sharp(whole, { raw: { width: side, height: side, channels: 4 } }).resize(SIZE, SIZE, { kernel: "lanczos3" }).raw().toBuffer();
 }
 
+/** TACs over the sectional, zoom 7 to 11. Past those the difference can't be seen; at 11 a TAC's print is at full size. */
+async function tacs(map: Streamed) {
+  const TAC = FAA(false).replace("VFR_Sectional", "VFR_Terminal"), started = Date.now(), PAPER = 251, SIDE = 256;
+  const { finest } = WINDOW[map], fade = new Uint8Array(await readFile(join(ROOT, "maps", map, "fade.bin"))), OUT = join(ROOT, "charts-tac", map), under = join(ROOT, "charts", map);
+  const wrap = (x: number, z: number) => ((x % 2 ** z) + 2 ** z) % 2 ** z, tac = ({ z, x, y }: Tile) => get(`${TAC}/${z}/${y}/${wrap(x, z)}`);
+  let level = roots(map);
+  while (level[0].z < 10) level = level.flatMap(kids).filter((t) => onMap(fade, map, t, true));
+  // Which zoom 10 tiles hold any TAC, and where on them paper shows.
+  const white = new Map<string, Uint8Array>();
+  await Promise.all(level.map(async (t) => {
+    const b = await tac(t);
+    if (!b) return;
+    const px = await cpu(() => sharp(b).removeAlpha().raw().toBuffer()), w = new Uint8Array(SIDE * SIDE);
+    for (let i = 0; i < w.length; i++) w[i] = +(Math.min(px[i * 3], px[i * 3 + 1], px[i * 3 + 2]) >= PAPER);
+    if (w.some((v) => !v)) white.set(`${t.x}/${t.y}`, w);
+  }));
+  const mask = chartMask(white, SIDE);
+  for (const [k, m] of mask) if (!m.some((v) => v)) mask.delete(k);
+  console.log(`${map}: ${mask.size} zoom 10 tiles hold TAC, ${Math.round((Date.now() - started) / 1000)} s`);
+  await rm(OUT, { recursive: true, force: true });
+  const made: string[] = [];
+  const save = async (t: Tile, px: Pixels) => {
+    const file = join(OUT, `${key(t)}.webp`);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, await cpu(() => sharp(px, { raw }).webp({ quality: 82, smartSubsample: true }).toBuffer()));
+    made.push(key(t));
+  };
+  // A tile from the FAA's zoom 12 ones; at zoom 11 those are four, at full size.
+  const made12 = async (t: Tile, from: (t: Tile) => Promise<Buffer | null>): Promise<Pixels> => {
+    const n = 2 ** (12 - t.z), parts = await Promise.all(Array.from({ length: n * n }, async (_, k) => ({ input: await from({ z: 12, x: t.x * n + (k % n), y: t.y * n + Math.floor(k / n) }), i: k % n, j: Math.floor(k / n) })));
+    return shrink(parts.flatMap((p) => (p.input ? [{ ...p, input: p.input }] : [])), n, SIDE);
+  };
+  const make = async (t: Tile): Promise<Pixels | null> => {
+    const up = 2 ** Math.max(0, t.z - 10), m = t.z >= 10 ? mask.get(`${Math.floor(t.x / up)}/${Math.floor(t.y / up)}`) : null;
+    if (t.z >= 10 && !m) return null;
+    if (t.z === 11) return leaf(async () => {
+      // Its quarter of the zoom 10 mask, twice as big a pixel for each half.
+      const [qx, qy] = [(((t.x % 2) + 2) % 2) * 128, (t.y % 2) * 128], cut = Buffer.alloc(128 * 128);
+      for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) cut[y * 128 + x] = m![(qy + y) * SIDE + qx + x] * 255;
+      if (!cut.some((v) => v)) return null;
+      const [base, over, alpha] = await Promise.all([made12(t, (k) => faa(k, false)), made12(t, tac), cpu(() => sharp(cut, { raw: { width: 128, height: 128, channels: 1 } }).resize(SIZE, SIZE, { kernel: "linear" }).extractChannel(0).raw().toBuffer())]);
+      for (let i = 0; i < SIZE * SIZE; i++) {
+        const a = alpha[i] / 255;
+        for (let c = 0; c < 3; c++) base[i * 4 + c] = Math.round(base[i * 4 + c] * (1 - a) + over[i * 4 + c] * a);
+        base[i * 4 + 3] = Math.max(base[i * 4 + 3], alpha[i]);
+      }
+      await save(t, base);
+      return base;
+    });
+    const parts = await Promise.all(kids(t).map(async (k, n) => ({ got: await make(k), k, i: n % 2, j: n >> 1 })));
+    if (!parts.some((p) => p.got)) return null;
+    // A quarter with no TAC is the sectional's: its own tile, or past those the FAA's.
+    const whole = await Promise.all(parts.map(async ({ got, k, i, j }) => {
+      const file = join(under, `${key(k)}.webp`);
+      const input = got ?? (k.z > finest ? await made12(k, (q) => faa(q, false)) : existsSync(file) ? await cpu(() => sharp(file).ensureAlpha().raw().toBuffer()) : null);
+      return input ? [{ input, raw, i, j }] : [];
+    }));
+    const px = await cpu(() => shrink(whole.flat(), 2, SIZE));
+    await save(t, px);
+    return px;
+  };
+  let top = roots(map);
+  while (top[0].z < 7) top = top.flatMap(kids);
+  for (const t of top) await make(t);
+  await writeFile(join(OUT, "index.json"), JSON.stringify({ edition, tiles: made.sort() }));
+  console.log(`${map}: ${made.length} TAC tiles, ${Math.round((Date.now() - started) / 1000)} s`);
+}
+
 const outlines = (await (await fetch(STATES)).json()) as { features: { geometry?: { rings: number[][][] } }[]; exceededTransferLimit?: boolean };
 if (outlines.features.length < 56 || outlines.exceededTransferLimit) throw new Error("the USGS state outlines came back short"); // states, DC and territories
 const states = outlines.features.flatMap((f) => f.geometry?.rings ?? []);
 
 for (const arg of process.argv.slice(2)) {
   const [map, chartName] = arg.split(":") as [Streamed, string?], low = chartName === "low";
+  if (chartName === "tac") {
+    await tacs(map);
+    continue;
+  }
   if (!(map in WINDOW)) throw new Error(`no map ${map}: usa or alaska`);
   const { x0, x1, y0, y1, finest } = WINDOW[map], { w, h } = fadeSize(map), OUT = join(ROOT, low ? "charts-low" : "charts", map), stamp = await changed(low);
   const started = Date.now();
@@ -168,7 +241,7 @@ for (const arg of process.argv.slice(2)) {
 }
 
 // Each folder is one Cloudflare Pages site, which takes 20,000 files.
-for (const dir of ["charts", "charts-low"]) {
+for (const dir of ["charts", "charts-low", "charts-tac"]) {
   const files = existsSync(join(ROOT, dir)) ? (await readdir(join(ROOT, dir), { recursive: true })).filter((f) => f.endsWith(".webp")).length : 0;
   if (files > 19_500) throw new Error(`${dir}: ${files} tiles, too many for one site`);
 }

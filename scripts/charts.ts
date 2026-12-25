@@ -1,4 +1,47 @@
-// The pure part of scripts/build-charts.ts: the fade picture from where land and chart lie.
+// The pure parts of scripts/build-charts.ts: the fade picture from where land and chart lie, and where a TAC ends.
+
+/**
+ * Where charts lie on tiles of plain paper: a byte a pixel, 1 on a chart. Paper is white reached from a tile's neighbor that is all
+ * paper, so white inside a chart stays the chart's; a pixel more is taken off its edge, where paper bleeds in. white: by tile,
+ * 1 where a pixel is as white as paper. A tile not in it is all paper.
+ */
+export function chartMask(white: Map<string, Uint8Array>, size: number): Map<string, Uint8Array> {
+  const paper = new Map([...white.keys()].map((k) => [k, new Uint8Array(size * size)])), todo: [x: number, y: number][] = [];
+  const at = (m: Map<string, Uint8Array>, x: number, y: number) => {
+    const tx = Math.floor(x / size), ty = Math.floor(y / size), tile = m.get(`${tx}/${ty}`);
+    return tile && { tile, i: (y - ty * size) * size + x - tx * size };
+  };
+  const visit = (x: number, y: number) => {
+    const w = at(white, x, y), p = at(paper, x, y);
+    if (!w || !p || !w.tile[w.i] || p.tile[p.i]) return;
+    p.tile[p.i] = 1;
+    todo.push([x, y]);
+  };
+  for (const k of white.keys()) {
+    const [tx, ty] = k.split("/").map(Number), [x0, y0] = [tx * size, ty * size], end = size - 1;
+    for (let i = 0; i < size; i++) {
+      if (!white.has(`${tx - 1}/${ty}`)) visit(x0, y0 + i);
+      if (!white.has(`${tx + 1}/${ty}`)) visit(x0 + end, y0 + i);
+      if (!white.has(`${tx}/${ty - 1}`)) visit(x0 + i, y0);
+      if (!white.has(`${tx}/${ty + 1}`)) visit(x0 + i, y0 + end);
+    }
+  }
+  for (let p = todo.pop(); p; p = todo.pop()) {
+    const [x, y] = p;
+    visit(x + 1, y), visit(x - 1, y), visit(x, y + 1), visit(x, y - 1);
+  }
+  const isPaper = (x: number, y: number) => {
+    const p = at(paper, x, y);
+    return !p || p.tile[p.i];
+  };
+  return new Map([...white.keys()].map((k) => {
+    const [tx, ty] = k.split("/").map(Number);
+    return [k, Uint8Array.from({ length: size * size }, (_, i) => {
+      const x = tx * size + (i % size), y = ty * size + Math.floor(i / size);
+      return +!(isPaper(x, y) || isPaper(x + 1, y) || isPaper(x - 1, y) || isPaper(x, y + 1) || isPaper(x, y - 1));
+    })];
+  }));
+}
 
 // Distance to the nearest marked cell, NM: two passes over eight neighbors and the knight's moves. nm: a cell's size, by row.
 function distance(on: Uint8Array, w: number, h: number, nm: Float32Array): Float32Array {

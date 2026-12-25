@@ -270,7 +270,7 @@ a11y = false) {
         return new Uint8Array(await r.arrayBuffer());
     };
     const fadeBytes = terrain && (await fadeOf());
-    const streamed = terrain && fadeBytes && (await streamGround({ renderer, world, projection: projectionOf(data), charts: { sectional: data.charts.sectional, low: data.charts.low }, map: data.projection, terrain, fade: fadeBytes, changed: () => (dirty = true) }));
+    const streamed = terrain && fadeBytes && (await streamGround({ renderer, world, projection: projectionOf(data), charts: { sectional: data.charts.sectional, low: data.charts.low, tac: data.charts.tac?.url }, map: data.projection, terrain, fade: fadeBytes, changed: () => (dirty = true) }));
     // Airspace ends where the map does.
     const dress = streamed ? edgeFade(middle, [width, depth], (x, z) => streamed.strength(...toLatLon(x, z))) : () => { };
     await step("airspace");
@@ -308,7 +308,7 @@ a11y = false) {
     let chartTicket = 0;
     const showChart = async (name) => {
         if (streamed)
-            return streamed.setChart(name === "low" ? "low" : "sectional"); // shortcut: no TAC on the maps until its tiles are built
+            return streamed.setChart(name === "area" ? "low" : name); // the maps' low has the area charts in it
         const mine = ++chartTicket;
         const over = name === "tac" ? tac : name === "area" ? area : undefined;
         let base, overTex;
@@ -1759,6 +1759,8 @@ a11y = false) {
             placeBadges();
         },
         preload: (name) => {
+            if (country)
+                return; // its charts come as tiles
             const over = name === "tac" ? tac : name === "area" ? area : undefined;
             for (const u of [(name === "area" || name === "low") && low ? low : data.charts.sectional, over?.url])
                 if (u)

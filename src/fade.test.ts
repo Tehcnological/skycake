@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fadeOf } from "../scripts/charts.js";
+import { chartMask, fadeOf } from "../scripts/charts.js";
 import { CELLS, cellAt, fadeSize, onMap, roots, strengthAt } from "./fade.js";
 import { box, kids } from "./tiles.js";
 
@@ -64,4 +64,18 @@ test("cells and tiles agree, past the date line too", () => {
   assert.ok(strengthAt(fade, "alaska", 52.71, 174.11 - 360) > 0.2);
   assert.equal(strengthAt(fade, "alaska", 52.71, 174.11), strengthAt(fade, "alaska", 52.71, 174.11 - 360));
   assert.equal(strengthAt(fade, "alaska", 10, -150), 0);
+});
+
+test("a TAC's edge: paper reached from outside goes, white inside the chart stays", () => {
+  // Two tiles of 16; a chart from x 4 to 27, with a white hole across the join; paper round it.
+  const S = 16, chart = (x: number, y: number) => x >= 4 && x < 28 && y >= 3 && y < 13 && !(x >= 12 && x < 20 && y >= 6 && y < 9);
+  const tile = (tx: number) => Uint8Array.from({ length: S * S }, (_, i) => +!chart(tx * S + (i % S), Math.floor(i / S)));
+  const m = chartMask(new Map([["0/0", tile(0)], ["1/0", tile(1)]]), S), at = (x: number, y: number) => m.get(`${Math.floor(x / S)}/0`)![y * S + (x % S)];
+  assert.equal(at(1, 8), 0); // paper
+  assert.equal(at(15, 7), 1); // the hole, on both tiles
+  assert.equal(at(16, 7), 1);
+  assert.equal(at(4, 8), 0); // the chart's outermost pixel
+  assert.equal(at(5, 8), 1);
+  assert.equal(at(26, 8), 1);
+  assert.equal(at(27, 8), 0);
 });

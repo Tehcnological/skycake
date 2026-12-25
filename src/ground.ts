@@ -10,7 +10,8 @@ import { box, choose, key, latAt, tileSize, type Slot, type Tile } from "./tiles
 const FAA = "https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services";
 /** The charts a map can wear, and the FAA service and its finest zoom that each comes from close up. */
 const SERVICE = { sectional: { name: "VFR_Sectional", zoom: 12 }, low: { name: "IFR_AreaLow", zoom: 11 } };
-export type Worn = keyof typeof SERVICE;
+/** tac: the TACs where there are any, each already laid on the sectional, and the sectional elsewhere. */
+export type Worn = keyof typeof SERVICE | "tac";
 const FT_PER_NM = 6076.12;
 /** The finest zoom drawn. Past our own tiles it comes from the FAA's finest, the only one it doesn't shrink by dropping pixels. */
 const MAX = 11;
@@ -52,19 +53,23 @@ type Held = Slot & {
 };
 
 /** charts: the addresses of the map's own tiles, ending in a slash; the sectional shows first. changed: called when something arrived and a frame is due. */
-export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: THREE.Group; projection: Projection; charts: { sectional: string; low?: string }; map: Streamed; terrain: Terrain; fade: Uint8Array; changed: () => void }): Promise<Ground> {
+export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: THREE.Group; projection: Projection; charts: { sectional: string; low?: string; tac?: string }; map: Streamed; terrain: Terrain; fade: Uint8Array; changed: () => void }): Promise<Ground> {
   const { renderer, world, projection, map, terrain, fade } = o;
   const { x0, y0, finest } = WINDOW[map];
   // The names of the map's own tiles, asked for again with the next tile if they don't come.
-  let worn: Worn = "sectional", base = o.charts.sectional;
-  let own: Promise<Set<string>> | undefined;
-  const names = () => (own ??= fetch(`${base}index.json`, { signal: AbortSignal.timeout(STALLED) }).then(async (r) => {
+  let worn: Worn = "sectional";
+  const own = new Map<Worn, Promise<Set<string>>>();
+  const names = (of: Worn) => {
+    if (!own.has(of)) own.set(of, listed(of));
+    return own.get(of)!;
+  };
+  const listed = (of: Worn) => fetch(`${o.charts[of]}index.json`, { signal: AbortSignal.timeout(STALLED) }).then(async (r) => {
     if (!r.ok) throw new Error(`${r.status} for the chart index`);
     return new Set(((await r.json()) as { tiles: string[] }).tiles);
   }).catch((e) => {
-    own = undefined;
+    own.delete(of);
     throw e;
-  }));
+  });
 
   const { w, h } = fadeSize(map);
   const fadeMap = new THREE.DataTexture(fade, w, h, THREE.RGFormat);
@@ -158,9 +163,12 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
     return createImageBitmap(await r.blob(), turned ? { imageOrientation: "flipY" } : undefined);
   };
   const chart = async ({ z, x, y }: Tile, signal: AbortSignal): Promise<ImageBitmap | null> => {
-    if (z <= finest) return (await names()).has(key({ z, x, y })) ? picture(`${base}${z}/${x}/${y}.webp`, signal, true) : null;
+    const at = (of: Worn) => picture(`${o.charts[of]}${z}/${x}/${y}.webp`, signal, true);
+    const from = worn === "tac" ? "sectional" : worn;
+    if (worn === "tac" && (await names("tac")).has(key({ z, x, y }))) return at("tac");
+    if (z <= finest) return (await names(from)).has(key({ z, x, y })) ? at(from) : null;
     if (!onMap(fade, map, { z, x, y }, true)) return null;
-    const { name, zoom } = SERVICE[worn], n = 2 ** (zoom - z), side = SIZE / n, world2 = 2 ** zoom;
+    const { name, zoom } = SERVICE[from], n = 2 ** (zoom - z), side = SIZE / n, world2 = 2 ** zoom;
     const canvas = new OffscreenCanvas(SIZE, SIZE), g = canvas.getContext("2d")!;
     g.imageSmoothingQuality = "high";
     g.setTransform(1, 0, 0, -1, 0, SIZE); // upside down, as WebGL reads it
@@ -330,9 +338,8 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
       return fading || waiting || downloads > 0 || arrived.length > 0;
     },
     setChart(name) {
-      const to = o.charts[name];
-      if (name === worn || !to) return;
-      [worn, base, own] = [name, to, undefined];
+      if (name === worn || !o.charts[name]) return;
+      worn = name;
       for (const t of tiles.values()) {
         t.loading?.abort();
         // Asked for again as if its chart had never come.

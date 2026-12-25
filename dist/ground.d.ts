@@ -13,7 +13,8 @@ declare const SERVICE: {
         zoom: number;
     };
 };
-export type Worn = keyof typeof SERVICE;
+/** tac: the TACs where there are any, each already laid on the sectional, and the sectional elsewhere. */
+export type Worn = keyof typeof SERVICE | "tac";
 export type Ground = {
     /** Once a frame, before drawing. moving: how far the view slid since the last, NM. True while anything loads or fades in. */
     update(camera: THREE.PerspectiveCamera, moving: [x: number, z: number]): boolean;
@@ -33,6 +34,7 @@ export declare function streamGround(o: {
     charts: {
         sectional: string;
         low?: string;
+        tac?: string;
     };
     map: Streamed;
     terrain: Terrain;
