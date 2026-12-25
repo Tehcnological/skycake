@@ -3,6 +3,11 @@ export const WINDOW = {
     usa: { x0: 18, x1: 43, y0: 42, y1: 57, finest: 10 },
     alaska: { x0: -4, x1: 19, y0: 22, y1: 44, finest: 9 },
 };
+/** The middle of each map and its breadth and depth, NM: what the farthest view shows. */
+export const EXTENT = {
+    usa: { at: [37.6, -96], size: [2750, 1900] },
+    alaska: { at: [59.5, -163], size: [2500, 1600] },
+};
 /** Cells along a zoom 7 tile, about 4 NM each at 40 N. */
 export const CELLS = 32;
 export const fadeSize = (map) => {

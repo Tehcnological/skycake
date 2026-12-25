@@ -1,0 +1,111 @@
+// Airspace seen from far off on the USA and Alaska maps: every raised area of a type in one simplified mesh, so thousands
+// draw at once. The nearest areas stand in full instead (src/viewer.ts), and each area is in one or the other.
+import * as THREE from "three";
+/** Points closer than this to the last one kept are left out, NM. */
+const DETAIL = 1.2;
+/** A ring without the points too close to matter from far off; never fewer than its three widest apart. */
+export function thin(ring, least = DETAIL) {
+    const out = [];
+    for (const p of ring) {
+        const last = out[out.length - 1];
+        if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) >= least)
+            out.push(p);
+    }
+    if (out.length >= 3)
+        return out;
+    const n = ring.length;
+    return n <= 3 ? ring : [ring[0], ring[Math.floor(n / 3)], ring[Math.floor((2 * n) / 3)]];
+}
+/**
+ * One type's areas. rings: on the map, NM. floor and ceiling: heights of an area at a point, NM; walls only where the type has
+ * them. dress: finishes each material (the map's edge fade).
+ */
+export function farLayer(areas, s, floor, ceiling, dress) {
+    const at = [], fills = [], lines = [];
+    /** Where each area's corners lie in the two indexes, and whether it is drawn. */
+    const parts = [];
+    for (const { area, rings } of areas) {
+        const f0 = fills.length, l0 = lines.length;
+        for (const full of rings) {
+            const r = thin(full), first = at.length / 3, n = r.length;
+            // The top ring, then the bottom one.
+            for (const [x, z] of r)
+                at.push(x, ceiling(area, x, z), z);
+            if (s.walls)
+                for (const [x, z] of r)
+                    at.push(x, floor(area, x, z), z);
+            for (const tri of THREE.ShapeUtils.triangulateShape(r.map(([x, z]) => new THREE.Vector2(x, z)), []))
+                fills.push(...tri.map((i) => first + i));
+            for (let i = 0; i < n; i++) {
+                const j = (i + 1) % n;
+                lines.push(first + i, first + j);
+                if (s.walls)
+                    fills.push(first + i, first + n + i, first + j, first + j, first + n + i, first + n + j);
+            }
+        }
+        parts.push({ area, fill: [f0, fills.length], line: [l0, lines.length], on: false });
+    }
+    const position = new THREE.Float32BufferAttribute(at, 3), group = new THREE.Group();
+    // An area not drawn has its corners all at the first point, which draws nothing. Only what changed is written.
+    const indexed = (all) => ({ all: Uint32Array.from(all), index: new THREE.BufferAttribute(new Uint32Array(all.length), 1).setUsage(THREE.DynamicDrawUsage) });
+    const fill = indexed(fills), line = indexed(lines);
+    const shape = new THREE.Mesh(new THREE.BufferGeometry().setAttribute("position", position).setIndex(fill.index), new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.walls ? Math.max(s.roof, s.wall) : s.roof, depthWrite: false, side: THREE.DoubleSide, stencilWrite: true, stencilFunc: THREE.NotEqualStencilFunc, stencilRef: 1, stencilZPass: THREE.ReplaceStencilOp }));
+    const rims = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", position).setIndex(line.index), new THREE.LineBasicMaterial({ color: s.color, transparent: true, opacity: 0.8, depthWrite: false }));
+    shape.renderOrder = 1.8;
+    rims.renderOrder = 1.9;
+    for (const o of [shape, rims]) {
+        dress(o.material);
+        o.frustumCulled = false;
+        group.add(o);
+    }
+    let drawn = 0;
+    group.visible = false;
+    return {
+        group,
+        show(on) {
+            for (const p of parts) {
+                const want = on(p.area);
+                if (want === p.on)
+                    continue;
+                p.on = want;
+                drawn += want ? 1 : -1;
+                for (const [{ all, index }, [from, to]] of [[fill, p.fill], [line, p.line]]) {
+                    if (want)
+                        index.array.set(all.subarray(from, to), from);
+                    else
+                        index.array.fill(0, from, to);
+                    index.addUpdateRange(from, to - from);
+                    index.needsUpdate = true;
+                }
+            }
+            group.visible = drawn > 0;
+        },
+    };
+}
+/**
+ * Makes materials fade out with the map at its coasts and borders. strength: how much of the map shows at a spot, 0 to 1.
+ * Works on three's basic materials and its wide lines.
+ */
+export function edgeFade(middle, size, strength) {
+    const w = 240, h = Math.round((w * size[1]) / size[0]), px = new Uint8Array(w * h);
+    const [x0, z0] = [middle[0] - size[0] / 2, middle[1] - size[1] / 2];
+    for (let j = 0; j < h; j++)
+        for (let i = 0; i < w; i++)
+            px[j * w + i] = Math.round(255 * strength(x0 + ((i + 0.5) / w) * size[0], z0 + ((j + 0.5) / h) * size[1]));
+    const map = new THREE.DataTexture(px, w, h, THREE.RedFormat);
+    map.unpackAlignment = 1;
+    map.minFilter = map.magFilter = THREE.LinearFilter;
+    map.needsUpdate = true;
+    const at = new THREE.Vector4(x0, z0, size[0], size[1]);
+    return (m) => {
+        const before = m.onBeforeCompile;
+        m.onBeforeCompile = (s, r) => {
+            before.call(m, s, r);
+            Object.assign(s.uniforms, { uEdge: { value: map }, uEdgeAt: { value: at } });
+            const wide = s.vertexShader.includes("instanceStart"), spot = wide ? "( position.y < 0.5 ) ? instanceStart : instanceEnd" : "position";
+            s.vertexShader = s.vertexShader.replace("void main() {", `uniform vec4 uEdgeAt;\nvarying vec2 vEdge;\nvoid main() {\nvEdge = ( ( modelMatrix * vec4( ${spot}, 1.0 ) ).xz - uEdgeAt.xy ) / uEdgeAt.zw;`);
+            s.fragmentShader = s.fragmentShader.replace("void main() {", "uniform sampler2D uEdge;\nvarying vec2 vEdge;\nvoid main() {").replace(/}\s*$/, "gl_FragColor.a *= texture2D( uEdge, vEdge ).r;\n}");
+        };
+        m.customProgramCacheKey = () => "edge";
+    };
+}

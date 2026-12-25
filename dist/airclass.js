@@ -1,5 +1,5 @@
 // Class of airspace at a point, and what that class requires of an ordinary airplane (14 CFR 91.129, 91.130, 91.131, 91.215). Pure: no DOM.
-import { inRing } from "./airspace.js";
+import { groundOf, inRing } from "./airspace.js";
 /** Ground height in feet: bilinear over the DEM (row 0 north, column 0 west, over the bounds), or the field elevation without a grid. */
 export function groundFt(data, grid, lat, lon) {
     if (!grid)
@@ -13,7 +13,7 @@ export function groundFt(data, grid, lat, lon) {
     return (h(0, 0) * (1 - a) + h(1, 0) * a) * (1 - c) + (h(0, 1) * (1 - a) + h(1, 1) * a) * c;
 }
 const within = (a, lat, lon) => a.rings.some((r) => inRing([lat, lon], r));
-const surface = (data, a) => a.floor <= (a.ground ?? data.ground); // floor "SFC"
+const surface = (data, a) => a.floor <= groundOf(a, data); // floor "SFC"
 export function classAt(data, grid, lat, lon, ft) {
     const agl = ft - groundFt(data, grid, lat, lon);
     const ins = data.areas.filter((a) => within(a, lat, lon));

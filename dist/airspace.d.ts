@@ -80,6 +80,8 @@ export declare function suaKind(typeCode: string | null): Kind | null;
 export declare function boundaryKind(typeCode: string | null, localType: string | null): Kind | null;
 /** An altitude in feet MSL. SFC values are heights above the ground; FL values are hundreds of feet; unlimited is Infinity. */
 export declare function feet(val: number, uom: string | null, code: string | null, ground: number): number;
+/** The surface under an area: its own on a whole-country map, else the file's one height. */
+export declare const groundOf: (a: Area, f: Pick<AirspaceFile, "ground">) => number;
 /** An altitude as the answer card says it: SFC at the surface, else feet with a thousands comma (5,000). */
 export declare const feetText: (ft: number, ground: number) => string;
 /** Hundreds of feet, as the chart writes them; the ground floor reads SFC, and a ceiling up to but not including an

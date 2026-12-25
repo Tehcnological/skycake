@@ -14,9 +14,13 @@ import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { groundFt } from "./airclass.js";
-import { clipRing, deepest, feetText, hundreds, inRing, modeOf, shownIn, tappable as canTap, type AirspaceFile, type Area, type Bounds, type ChartName, type Kind, type Mode } from "./airspace.js";
-import type { Fix, Point, Procedure, Segment } from "./procedure.js";
+import { clipRing, deepest, feetText, groundOf, hundreds, inRing, modeOf, shownIn, tappable as canTap, type AirspaceFile, type Area, type Bounds, type ChartName, type Kind, type Mode } from "./airspace.js";
+import type { Airport, Fix, Point, Procedure, Segment } from "./procedure.js";
+import { EXTENT } from "./fade.js";
+import { edgeFade, farLayer, thin, type FarLayer } from "./far.js";
+import { streamGround } from "./ground.js";
 import { projectionOf } from "./projection.js";
+import { openTerrain } from "./terrain.js";
 import { flick, isTap, twoFingers, type Pt } from "./gesture.js";
 import { fixHit, fixTags, liftOver, placeOrder, tagOpen } from "./roam.js";
 import { FIX_SVG } from "./symbols.js";
@@ -159,7 +163,24 @@ type Tag = { el: HTMLElement; at: THREE.Vector3; pri: number; live: () => boolea
 /** A drawn path growing over the timeline from `from` to `to`; run: distance to each point; quads: curtain quads before each point. */
 type Grow = { from: number; to: number; pts: THREE.Vector3[]; run: number[]; lines: Line2[]; curtain: THREE.Mesh; quads: number[] };
 const same = (a: ProcedureRef, b: ProcedureRef) => a.airport === b.airport && a.name === b.name;
-type Live = { area: Area; group: THREE.Group; rings: number[][][]; picks: THREE.Mesh[]; t: number; goal: number; size: number };
+type Live = {
+  area: Area;
+  group: THREE.Group;
+  /** Its outlines on the map; on a whole-country map worked out when first asked for. */
+  readonly rings: number[][][];
+  picks: THREE.Mesh[];
+  t: number;
+  goal: number;
+  size: number;
+  /** Its middle and half its breadth, NM. */
+  at: [x: number, z: number, r: number];
+  /** Its box, degrees: s, n, w, e. */
+  box: [number, number, number, number];
+  /** How strongly the scene draws it: 1, or less where something else is highlighted. */
+  dim: number;
+  /** Takes its shapes and tag away again; undefined while it has none. */
+  clear?: () => void;
+};
 
 export async function build(
   host: HTMLElement,
@@ -189,8 +210,10 @@ export async function build(
     const [x, z] = toMap(lat, lon);
     return new THREE.Vector3(x, nm(ft), z);
   };
+  // A whole-country map: its ground streams (src/ground.ts), and only airspace near the view stands in full.
+  const country = data.projection && EXTENT[data.projection];
   const [[west, north], [east, south]] = [toMap(b.n, b.w), toMap(b.s, b.e)];
-  const width = east - west, depth = south - north;
+  const [width, depth] = country ? country.size : [east - west, south - north], middle = country ? toMap(...country.at) : [0, 0];
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   let still = reduced || a11y;
   let loose = a11y;
@@ -209,10 +232,11 @@ export async function build(
 
   const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 1000);
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, stencil: true });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(devicePixelRatio, country ? 3 : 2));
   host.prepend(renderer.domElement);
   const controls = new OrbitControls(camera, renderer.domElement);
-  controls.enableDamping = true;
+  // The map keeps to the mouse and stops with it; a touch drag glides on (below).
+  controls.enableDamping = false;
   controls.minDistance = 3;
   // Far enough back to see the whole area in a tall, narrow view.
   controls.maxDistance = Math.max(300, 4 * Math.max(width, depth));
@@ -231,18 +255,33 @@ export async function build(
   const grid = await fetch(url).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null);
   const dem = grid && new Int16Array(grid);
   // Bilinear between the grid points, which are the ground mesh's vertices; the same sampling the quizzes use.
-  const groundAt = (x: number, z: number) => nm(groundFt(data, dem, ...toLatLon(x, z)));
-  const ground = new THREE.PlaneGeometry(width, depth, nx - 1, ny - 1);
-  ground.rotateX(-Math.PI / 2);
-  const pos = ground.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < pos.count; i++) pos.setY(i, nm(dem ? dem[i] : data.ground));
-  ground.computeVertexNormals();
+  const terrain = country && (await openTerrain(new URL(".", url).href, data.projection!));
+  const groundAt = (x: number, z: number) => nm(terrain ? terrain.at(...toLatLon(x, z)) : groundFt(data, dem, ...toLatLon(x, z)));
   // A sheet a set height above the ground, for floors written AGL. It lies on a grid of cells twice the terrain's,
   // each corner lifted above the highest ground around it so no ridge pokes through; cells on the edge are cut to the
   // outline.
   const S = 2, cx = Math.ceil((nx - 1) / S), cz = Math.ceil((ny - 1) / S), cw = width / cx, cd = depth / cz;
   let top: Float32Array | null = null;
   const drape = (ring: number[][], agl: number) => {
+    const xs = ring.map((p) => p[0]), zs = ring.map((p) => p[1]);
+    if (terrain) {
+      // Its own grid over the ring, a mile and a half a cell or coarser, each corner lifted over the ground half a cell around.
+      const [x0, z0] = [Math.min(...xs), Math.min(...zs)], c = Math.max(1.5, (Math.max(...xs) - x0) / 16, (Math.max(...zs) - z0) / 16);
+      const nx = Math.ceil((Math.max(...xs) - x0) / c) || 1, nz = Math.ceil((Math.max(...zs) - z0) / c) || 1;
+      // Heights every half cell, from half a cell outside.
+      const m = 2 * nx + 3, half = Float32Array.from({ length: m * (2 * nz + 3) }, (_, k) => groundAt(x0 + ((k % m) - 1) * (c / 2), z0 + (Math.floor(k / m) - 1) * (c / 2)));
+      const t = new Float32Array((nx + 1) * (nz + 1));
+      for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
+        let h = -Infinity;
+        for (let q = 0; q < 3; q++) for (let p = 0; p < 3; p++) h = Math.max(h, half[(2 * j + q) * m + 2 * i + p]);
+        t[j * (nx + 1) + i] = h;
+      }
+      return cellsOf(ring, x0, z0, c, c, [0, nx], [0, nz], (x, z) => {
+        const fi = Math.max(0, Math.min(nx, (x - x0) / c)), fj = Math.max(0, Math.min(nz, (z - z0) / c)), i = Math.min(Math.floor(fi), nx - 1), j = Math.min(Math.floor(fj), nz - 1), [a, e] = [fi - i, fj - j];
+        const h = (di: number, dj: number) => t[(j + dj) * (nx + 1) + i + di];
+        return (h(0, 0) * (1 - a) + h(1, 0) * a) * (1 - e) + (h(0, 1) * (1 - a) + h(1, 1) * a) * e + agl;
+      });
+    }
     if (!top) {
       top = new Float32Array((cx + 1) * (cz + 1));
       for (let j = 0; j <= cz; j++) {
@@ -264,13 +303,16 @@ export async function build(
       const h = (di: number, dj: number) => t[(j + dj) * (cx + 1) + i + di];
       return (h(0, 0) * (1 - a) + h(1, 0) * a) * (1 - c) + (h(0, 1) * (1 - a) + h(1, 1) * a) * c + agl;
     };
-    const xs = ring.map((p) => p[0]), zs = ring.map((p) => p[1]);
+    return cellsOf(ring, -width / 2, -depth / 2, cw, cd, [Math.max(0, Math.floor((Math.min(...xs) + width / 2) / cw)), Math.min(cx, Math.ceil((Math.max(...xs) + width / 2) / cw))], [Math.max(0, Math.floor((Math.min(...zs) + depth / 2) / cd)), Math.min(cz, Math.ceil((Math.max(...zs) + depth / 2) / cd))], lift);
+  };
+  // A ring cut into a grid's cells, each corner at its lift.
+  const cellsOf = (ring: number[][], x: number, z: number, w: number, d: number, [i0, i1]: number[], [j0, j1]: number[], lift: (x: number, z: number) => number) => {
     const verts: number[] = [];
-    for (let j = Math.max(0, Math.floor((Math.min(...zs) + depth / 2) / cd)); j < Math.min(cz, Math.ceil((Math.max(...zs) + depth / 2) / cd)); j++) {
-      for (let i = Math.max(0, Math.floor((Math.min(...xs) + width / 2) / cw)); i < Math.min(cx, Math.ceil((Math.max(...xs) + width / 2) / cw)); i++) {
-        const x0 = -width / 2 + i * cw, z0 = -depth / 2 + j * cd;
+    for (let j = j0; j < j1; j++) {
+      for (let i = i0; i < i1; i++) {
+        const x0 = x + i * w, z0 = z + j * d;
         // clipRing takes [lat, lon] against s/n and w/e; here the first coordinate is x and the second z.
-        const cut = clipRing(ring as [number, number][], { s: x0, n: x0 + cw, w: z0, e: z0 + cd });
+        const cut = clipRing(ring as [number, number][], { s: x0, n: x0 + w, w: z0, e: z0 + d });
         if (cut.length < 3) continue;
         const pts = cut.map(([x, z]) => new THREE.Vector2(x, z));
         for (const tri of THREE.ShapeUtils.triangulateShape(pts, [])) for (const k of tri) verts.push(pts[k].x, lift(pts[k].x, pts[k].y), pts[k].y);
@@ -297,7 +339,16 @@ export async function build(
   };
   const { tac, low, area } = data.charts;
   await step("chart");
-  const [sectional, tacTex] = await Promise.all([texture(data.charts.sectional), tac ? texture(tac.url) : new THREE.Texture()]);
+  const [sectional, tacTex] = country ? [new THREE.Texture(), new THREE.Texture()] : await Promise.all([texture(data.charts.sectional), tac ? texture(tac.url) : new THREE.Texture()]);
+  const fadeOf = async () => {
+    const r = await fetch(new URL("fade.bin", url));
+    if (!r.ok) throw new Error(`skycake: ${r.status} for fade.bin`);
+    return new Uint8Array(await r.arrayBuffer());
+  };
+  const fadeBytes = terrain && (await fadeOf());
+  const streamed = terrain && fadeBytes && (await streamGround({ renderer, world, projection: projectionOf(data), charts: data.charts.sectional, map: data.projection!, terrain, fade: fadeBytes, changed: () => (dirty = true) }));
+  // Airspace ends where the map does.
+  const dress = streamed ? edgeFade(middle as [number, number], [width, depth], (x, z) => streamed.strength(...toLatLon(x, z))) : () => {};
   await step("airspace");
   const span = (lo: number, hi: number, a: number, b: number) => [(lo - a) / (b - a), (hi - a) / (b - a)];
   const rectOf = (m: Bounds) => {
@@ -321,12 +372,20 @@ export async function build(
         diffuseColor *= mix( baseColor, overColor, onOver );`,
       );
   };
-  const chart = new THREE.Mesh(ground, material);
-  chart.renderOrder = -1;
-  world.add(chart);
+  if (!country) {
+    const ground = new THREE.PlaneGeometry(width, depth, nx - 1, ny - 1);
+    ground.rotateX(-Math.PI / 2);
+    const pos = ground.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) pos.setY(i, nm(dem ? dem[i] : data.ground));
+    ground.computeVertexNormals();
+    const chart = new THREE.Mesh(ground, material);
+    chart.renderOrder = -1;
+    world.add(chart);
+  }
   // The IFR charts load when first picked. The chart on screen stays until the new one is ready, and the latest pick wins.
   let chartTicket = 0;
   const showChart = async (name: ChartName) => {
+    if (country) return; // shortcut: maps have the sectional alone until their other charts are built
     const mine = ++chartTicket;
     const over = name === "tac" ? tac : name === "area" ? area : undefined;
     let base, overTex;
@@ -367,8 +426,10 @@ export async function build(
   const v = new THREE.Vector3();
   const place = () => {
     const { clientWidth: w, clientHeight: h } = host;
-    const taken: number[][] = [];
-    for (const t of [...placeOrder(approachTags), ...airportTags, ...airwayTags, ...shelfTags]) {
+    const taken: number[][] = [], tags = [...placeOrder(approachTags), ...airportTags, ...airwayTags, ...shelfTags];
+    // Measured together, before anything moves: a measure after a move makes the page lay itself out again.
+    if (tagsOn) for (const t of tags) if (!t.w && t.live()) [t.w, t.h] = [t.el.offsetWidth, t.el.offsetHeight];
+    for (const t of tags) {
       // The airplane's altitude stays with tags off: an airplane question is asked about it. Fix symbols are part of the path.
       let show = (tagsOn || t.el.classList.contains("plane") || t.el.classList.contains("sym")) && t.live();
       if (show) {
@@ -403,6 +464,8 @@ export async function build(
 
   // VFR shows all the airspace; IFR only special use, airways and their fixes. Areas keep their raised state across modes.
   let mode: Mode = "vfr", keepRaised = false;
+  let raisedAt = 0; // counts changes to what is raised
+  let settled = false; // on a map: nothing is rising, sinking or changing mode
   const inMode = (l: Live) => shownIn(mode, l.area.kind) || (keepRaised && l.goal === 1);
 
   // Each pixel takes one layer of airspace color: a depth-only pass finds the nearest surface, then only that surface draws.
@@ -415,20 +478,81 @@ export async function build(
   // Mode C veils that overlap draw as one: the part of an edge inside another veil hides while that veil shows.
   const veils = data.areas.filter((a) => a.kind === "MODEC").map((a) => ({ a, rings: a.rings.map((ring) => ring.map(([lat, lon]) => toMap(lat, lon))) }));
   const veiledBy = (a: Area, p: number[], n: number[]) => veils.find((o) => o.a !== a && o.rings.some((r) => inRing([(p[0] + n[0]) / 2, (p[1] + n[1]) / 2], r)))?.a;
-  const inside: { line: LineSegments2; by: Area }[] = [];
+  const inside: { line: LineSegments2; by: Area; of: Live }[] = [];
   // Where an outline was cut at the map's edge, the cut is not part of it.
-  const onEdge = (p: number[], n: number[]) => [[0, width / 2], [1, depth / 2]].some(([i, h]) => Math.abs(Math.abs(p[i]) - h) < 1e-3 && Math.abs(n[i] - p[i]) < 1e-3);
+  const onEdge = (p: number[], n: number[]) => country ? [p, n].every((q) => Math.abs(toLatLon(q[0], q[1])[1] + 180) < 1e-4) : [[0, width / 2], [1, depth / 2]].some(([i, h]) => Math.abs(Math.abs(p[i]) - h) < 1e-3 && Math.abs(n[i] - p[i]) < 1e-3);
+  const ringsOf = (a: Area) => a.rings.map((ring) => ring.map(([lat, lon]) => toMap(lat, lon)));
   for (const area of data.areas) {
-    const s = STYLE[area.kind];
     const group = new THREE.Group();
     group.visible = false;
-    world.add(group);
-    const rings = area.rings.map((ring) => ring.map(([lat, lon]) => toMap(lat, lon)));
-    const live: Live = { area, group, rings, picks: [], t: 0, goal: 0, size: Infinity };
+    const box: Live["box"] = [Infinity, -Infinity, Infinity, -Infinity];
+    for (const ring of area.rings) for (const [lat, lon] of ring) {
+      if (lat < box[0]) box[0] = lat;
+      if (lat > box[1]) box[1] = lat;
+      if (lon < box[2]) box[2] = lon;
+      if (lon > box[3]) box[3] = lon;
+    }
+    let rings: number[][][] | undefined;
+    const [x, z] = toMap((box[0] + box[1]) / 2, (box[2] + box[3]) / 2), w = (box[3] - box[2]) * 60 * Math.cos(((box[0] + box[1]) * Math.PI) / 360), h = (box[1] - box[0]) * 60;
     // Tapping the chart picks the smallest area there.
-    const xs = rings.flat().map((p) => p[0]), zs = rings.flat().map((p) => p[1]);
-    live.size = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...zs) - Math.min(...zs));
+    const live: Live = { area, group, get rings() { return (rings ??= ringsOf(area)); }, picks: [], t: 0, goal: 0, size: w * h, at: [x, z, Math.hypot(w, h) / 2], box, dim: 1 };
+    if (!country) {
+      const xs = live.rings.flat().map((p) => p[0]), zs = live.rings.flat().map((p) => p[1]);
+      live.size = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...zs) - Math.min(...zs));
+    }
     lives.push(live);
+  }
+  const livesOf = new Map(lives.map((l) => [l.area, l]));
+  // Materials. A region's areas each have their own; a map's thousands share one a type and use, so the graphics card meets
+  // each once. An area drawn faint has copies.
+  const shared = new Map<string, THREE.Material>();
+  const paint = <T extends THREE.Material>(name: string, make: () => T): T => {
+    if (!country) return make();
+    if (!shared.has(name)) {
+      const m = make();
+      dress(m);
+      shared.set(name, m);
+    }
+    return shared.get(name) as T;
+  };
+  // An area's shapes and tag.
+  const stand = (live: Live) => {
+    const { area, group, rings } = live, s = STYLE[area.kind], surface = groundOf(area, data), tagsBefore = shelfTags.length;
+    world.add(group);
+    live.clear = () => {
+      live.clear = undefined;
+      world.remove(group);
+      group.traverse((o) => {
+        const m = o as THREE.Mesh;
+        m.geometry?.dispose();
+        for (const x of [m.material ?? []].flat()) if (x.userData.own) x.dispose();
+      });
+      group.clear();
+      live.picks = [];
+      for (let i = inside.length; i--; ) if (inside[i].of === live) inside.splice(i, 1);
+      for (let i = shelfTags.length; i--; ) if (tagged.get(shelfTags[i].el) === live) {
+        tagged.delete(shelfTags[i].el);
+        shelfTags[i].el.remove();
+        shelfTags.splice(i, 1);
+      }
+    };
+    shape(live, s, surface, group, rings, area);
+    if (country && live.dim < 1) {
+      group.traverse((o) => {
+        const mesh = o as THREE.Mesh, own = (m: THREE.Material) => {
+          const c = m.clone();
+          c.userData = { own: true };
+          [c.onBeforeCompile, c.customProgramCacheKey] = [m.onBeforeCompile, m.customProgramCacheKey];
+          return c;
+        };
+        if (mesh.material) mesh.material = Array.isArray(mesh.material) ? mesh.material.map(own) : own(mesh.material);
+      });
+      fade(group, live.dim);
+    }
+    settled = false;
+    if (shelfTags.length > tagsBefore && country) shelfTags.sort((a, c) => a.pri - c.pri);
+  };
+  const shape = (live: Live, s: (typeof STYLE)[Kind], surface: number, group: THREE.Group, rings: number[][][], area: Area) => {
     if (area.kind === "MODEC") {
       const parts = new Map<Area | undefined, number[]>();
       for (const r of rings) {
@@ -441,11 +565,11 @@ export async function build(
         });
       }
       for (const [by, pts] of parts) {
-        const line = new LineSegments2(new LineSegmentsGeometry().setPositions(pts), fat(s.color, 1, false, 0.6));
+        const line = new LineSegments2(new LineSegmentsGeometry().setPositions(pts), paint(`${area.kind} veil`, () => fat(s.color, 1, false, 0.6)));
         group.add(line);
-        if (by) inside.push({ line, by });
+        if (by) inside.push({ line, by, of: live });
       }
-      continue;
+      return;
     }
     if (area.kind === "ADIZ" || area.kind === "DC60") {
       // On the ground, as the chart prints it, in steps of about a mile so it follows the hills.
@@ -461,66 +585,62 @@ export async function build(
           }
         });
       }
-      if (!pts.length) continue;
-      const line = new LineSegments2(new LineSegmentsGeometry().setPositions(pts), wide(fat(s.color, 1.8, true)));
+      if (!pts.length) return;
+      const line = new LineSegments2(new LineSegmentsGeometry().setPositions(pts), paint(`${area.kind} line`, () => wide(fat(s.color, 1.8, true))));
       line.computeLineDistances();
       group.add(line);
-      continue;
+      return;
     }
     // SFC runs down into the terrain, which hides it: well below sea level, as a floor cap at 0 shares the chart's plane
     // over the sea and flickers there (W-291 off San Diego).
-    const floor = area.floor <= data.ground ? -1000 : area.floor;
+    const floor = area.floor <= surface ? -1000 : area.floor;
     // Stacked sections (R-2310A to 10,000, R-2310B from 10,000) would put two tints in one plane: the upper one's floor
     // cap is left out where an overlapping area of a see-through kind ends at its floor.
-    const box = (a: Area) => {
-      const ps = a.rings.flat();
-      return [Math.min(...ps.map((p) => p[0])), Math.max(...ps.map((p) => p[0])), Math.min(...ps.map((p) => p[1])), Math.max(...ps.map((p) => p[1]))];
-    };
-    const [s0, n0, w0, e0] = box(area);
-    const stacked = !!s.over && floor > 0 && data.areas.some((o) => {
-      if (o === area || !STYLE[o.kind].over || o.ceiling !== area.floor) return false;
-      const [s1, n1, w1, e1] = box(o);
+    const [s0, n0, w0, e0] = live.box;
+    const stacked = !!s.over && floor > 0 && lives.some((o) => {
+      if (o === live || !STYLE[o.area.kind].over || o.area.ceiling !== area.floor) return false;
+      const [s1, n1, w1, e1] = o.box;
       return s1 < n0 && s0 < n1 && w1 < e0 && w0 < e1;
     });
     for (const r of rings) {
-      const shape = new THREE.Shape(r.map((p) => new THREE.Vector2(p[0], -p[1])));
+      const outline = new THREE.Shape(r.map((p) => new THREE.Vector2(p[0], -p[1])));
       if (area.kind === "EFLOOR") {
         // Flat at its floor (9,500 MSL, 2,000 MSL offshore), with a rim.
-        const sheet = new THREE.ShapeGeometry(shape);
+        const sheet = new THREE.ShapeGeometry(outline);
         sheet.rotateX(-Math.PI / 2);
         sheet.translate(0, nm(area.floor), 0);
-        const mesh = new THREE.Mesh(sheet, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer }));
+        const mesh = new THREE.Mesh(sheet, paint(`${area.kind} sheet`, () => new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer })));
         mesh.renderOrder = 2;
         group.add(mesh);
         const rim = r.flatMap((p, i) => {
           const n = r[(i + 1) % r.length];
           return onEdge(p, n) ? [] : [p[0], nm(area.floor), p[1], n[0], nm(area.floor), n[1]];
         });
-        if (rim.length) group.add(new LineSegments2(new LineSegmentsGeometry().setPositions(rim), wide(fat(s.color, 1, false, 0.7))));
+        if (rim.length) group.add(new LineSegments2(new LineSegmentsGeometry().setPositions(rim), paint(`${area.kind} rim`, () => wide(fat(s.color, 1, false, 0.7)))));
         continue;
       }
       if (!s.walls) {
-        const sheet = drape(r, nm(area.floor - data.ground));
+        const sheet = drape(r, nm(area.floor - surface));
         // One layer, as the fills: overlapping 700 ft areas at one height tint once and don't fight.
-        const mesh = new THREE.Mesh(sheet, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer }));
+        const mesh = new THREE.Mesh(sheet, paint(`${area.kind} sheet`, () => new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer })));
         mesh.renderOrder = 2;
         live.picks.push(mesh);
         group.add(mesh);
         continue;
       }
-      const geo = new THREE.ExtrudeGeometry(shape, { depth: Math.max(nm(area.ceiling - floor), 0.01), bevelEnabled: false });
+      const geo = new THREE.ExtrudeGeometry(outline, { depth: Math.max(nm(area.ceiling - floor), 0.01), bevelEnabled: false });
       // Group 0 holds the caps, the floor's first and the roof's second, the same size.
       if (stacked) geo.groups[0] = { ...geo.groups[0], start: geo.groups[0].start + geo.groups[0].count / 2, count: geo.groups[0].count / 2 };
       geo.rotateX(-Math.PI / 2);
       geo.translate(0, nm(floor), 0);
       const layer = s.over ? {} : oneLayer;
       if (!s.over) {
-        const pre = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true, ...BOTH_SIDES, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
+        const pre = new THREE.Mesh(geo, paint("depth", () => new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true, ...BOTH_SIDES, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 })));
         pre.renderOrder = 1;
         group.add(pre);
       }
-      const roof = new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...layer });
-      const wall = new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.wall, depthWrite: false, ...BOTH_SIDES, ...layer, ...(s.line === "hatch" ? { map: hatch } : {}) });
+      const roof = paint(`${area.kind} roof`, () => new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...layer }));
+      const wall = paint(`${area.kind} wall`, () => new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.wall, depthWrite: false, ...BOTH_SIDES, ...layer, ...(s.line === "hatch" ? { map: hatch } : {}) }));
       const fill = new THREE.Mesh(geo, [roof, wall]);
       fill.renderOrder = s.over ? 3 : 2;
       live.picks.push(fill);
@@ -538,21 +658,22 @@ export async function build(
           run = 0;
         }
       });
-      const rim = new LineSegments2(new LineSegmentsGeometry().setPositions(rims), wide(fat(s.color, 1.6, s.line === "dashed")));
+      const rim = new LineSegments2(new LineSegmentsGeometry().setPositions(rims), paint(`${area.kind} rims`, () => wide(fat(s.color, 1.6, s.line === "dashed"))));
       if (s.line === "dashed") rim.computeLineDistances();
       group.add(rim);
-      if (ribs.length) group.add(new LineSegments2(new LineSegmentsGeometry().setPositions(ribs), wide(fat(s.color, 1, false, 0.45))));
+      if (ribs.length) group.add(new LineSegments2(new LineSegmentsGeometry().setPositions(ribs), paint(`${area.kind} ribs`, () => wide(fat(s.color, 1, false, 0.45)))));
     }
     if (s.walls) {
       // The chart's own form: ceiling over floor, on the widest ring.
       const widest = rings.reduce((a, c) => (c.length > a.length ? c : a));
-      const [x, z] = deepest(widest);
-      const node = fraction(area, data.ground);
+      const [x, z] = deepest(country ? thin(widest, 0.5) : widest);
+      const node = fraction(area, surface);
       node.classList.add("tag");
       tagged.set(node, live);
       addTag(node, new THREE.Vector3(x, nm(area.ceiling), z), 5 - Math.min(4, Math.log10(live.size + 1)), () => live.t === 1 && inMode(live), shelfTags);
     }
-  }
+  };
+  if (!country) for (const l of lives) stand(l);
   shelfTags.sort((a, c) => a.pri - c.pri);
   // Airports with procedures get a tag at the field; tapping it makes the airport current, or answers a tap question there.
   let tapFn: Parameters<View["tap"]>[0] = null;
@@ -561,15 +682,15 @@ export async function build(
     if (tapFn) tapFn({ area: null, at: [a.lat, a.lon] });
     else airport(id);
   };
-  for (const a of data.airports) {
-    if (!a.procedures.length) continue;
+  const airportTag = (a: Airport) => {
     const node = el("button", "tag apt", a.id);
     node.setAttribute("type", "button");
     // In accessibility mode the search box's airport list and In view reach them; the map is not dozens of tab stops.
     if (loose) node.tabIndex = -1;
     node.addEventListener("click", () => tapAirport(a.id));
-    addTag(node, toLocal([a.lat, a.lon, a.elev]), 0, () => true, airportTags);
-  }
+    return addTag(node, toLocal([a.lat, a.lon, a.elev]), 0, () => true, airportTags);
+  };
+  if (!country) for (const a of data.airports) if (a.procedures.length) airportTag(a);
   const tappable = lives.filter((l) => canTap(l.area.kind)).sort((a, c) => a.size - c.size);
 
   // Airways stand at their minimum enroute altitude; a leg with none lies on the chart. A stem from the ground up to each
@@ -578,6 +699,13 @@ export async function build(
   airways.visible = false;
   world.add(airways);
   const legs: number[] = [], stems: number[] = [];
+  /** Tags of a map's airways and fixes, made as they come near. */
+  const awyTags: { at: THREE.Vector3; make: () => Tag }[] = [];
+  const awyTag = (node: () => HTMLElement, at: THREE.Vector3, pri: number) => {
+    const make = () => addTag(node(), at, pri, isIfr, airwayTags);
+    if (country) awyTags.push({ at, make });
+    else make();
+  };
   const isIfr = () => mode === "ifr";
   const usedLegs = new Set<string>();
   for (const a of data.airways) {
@@ -596,14 +724,14 @@ export async function build(
       }
       if (l === home) {
         const [x, z] = [(x0 + x1) / 2, (z0 + z1) / 2];
-        addTag(el("div", "tag awy", a.name), new THREE.Vector3(x, up(x, z), z), 0, isIfr, airwayTags);
+        awyTag(() => el("div", "tag awy", a.name), new THREE.Vector3(x, up(x, z), z), 0);
       }
     }
   }
   for (const w of data.waypoints) {
     const [x, z] = toMap(w.lat, w.lon);
     if (w.ft !== null) stems.push(x, groundAt(x, z), z, x, nm(w.ft), z);
-    addTag(el("div", "tag wp", w.name), new THREE.Vector3(x, w.ft === null ? groundAt(x, z) + nm(100) : nm(w.ft), z), 1, isIfr, airwayTags);
+    awyTag(() => el("div", "tag wp", w.name), new THREE.Vector3(x, w.ft === null ? groundAt(x, z) + nm(100) : nm(w.ft), z), 1);
   }
   if (legs.length) {
     // As procedures: a black outline that writes no depth, under the color.
@@ -614,13 +742,96 @@ export async function build(
     airways.add(under, line);
   }
   if (stems.length) airways.add(new LineSegments2(new LineSegmentsGeometry().setPositions(stems), fat(AIRWAY, 1.2, false, 0.8)));
+  airways.traverse((o) => { for (const m of [(o as THREE.Mesh).material ?? []].flat()) dress(m); });
+
+  // ---- A whole-country map. The raised areas nearest the view stand in full; the rest draw from one simplified mesh a type.
+  const FULL = 140, KEEP = 200; // areas in full: built up to; kept while still among the nearest
+  const FULL_WITHIN = 420; // the camera's distance past which none are, NM
+  const TAGS = 140; // airports, and airways and fixes, with tags at once
+  const far = new Map<Kind, FarLayer>();
+  const frustum = new THREE.Frustum(), viewMatrix = new THREE.Matrix4(), ball = new THREE.Sphere();
+  const inView = (x: number, z: number, r: number) => {
+    ball.center.set(x, 0, z);
+    ball.radius = r + 3 * world.scale.y;
+    return frustum.intersectsSphere(ball);
+  };
+  /** Within sight of the view, on a map; on a region always. */
+  const near = (l: Live) => !country || (inView(...l.at) && Math.hypot(l.at[0] - controls.target.x, l.at[1] - controls.target.z) - l.at[2] < 3 * camera.position.distanceTo(controls.target));
+  const shown = new Map<object, Tag>(), spotOf = new Map<Tag, object>();
+  /** Keeps tags for the spots nearest the view's center, making and removing them as it moves. */
+  const nearTags = <T extends object>(all: { of: T; x: number; z: number; make: () => Tag; rank: number }[], list: Tag[], on: boolean) => {
+    const { x, z } = controls.target, reach = camera.position.distanceTo(controls.target);
+    const pick = !on ? [] : all.filter((t) => inView(t.x, t.z, 0)).map((t) => ({ t, d: Math.hypot(t.x - x, t.z - z) / reach - t.rank })).sort((a, b) => a.d - b.d).slice(0, TAGS).map((q) => q.t);
+    const keep = new Set<object>(pick.map((t) => t.of));
+    for (let i = list.length; i--; ) {
+      const of = spotOf.get(list[i]);
+      if (!of || keep.has(of)) continue;
+      list[i].el.remove();
+      spotOf.delete(list[i]);
+      list.splice(i, 1);
+      shown.delete(of);
+    }
+    for (const t of pick) if (!shown.has(t.of)) {
+      const tag = t.make();
+      shown.set(t.of, tag);
+      spotOf.set(tag, t.of);
+    }
+  };
+  const airportSpots = country ? data.airports.filter((a) => a.procedures.length).map((a) => {
+    const [x, z] = toMap(a.lat, a.lon);
+    // From far off the busiest fields keep their tags.
+    return { of: a, x, z, make: () => airportTag(a), rank: Math.min(a.procedures.length, 60) / 40 };
+  }) : [];
+  const awySpots = awyTags.map((t) => ({ of: t, x: t.at.x, z: t.at.z, make: t.make, rank: 0 }));
+  let toStand: Live[] = [], surveyed = "", surveyAt = 0;
+  /** What stands in full, what is drawn from far, and whose tags show. True when anything changed. */
+  const survey = (now: number): boolean => {
+    const { x, y, z } = camera.position, dist = camera.position.distanceTo(controls.target);
+    const state = [x, y, z, controls.target.x, controls.target.z].map((n) => n.toFixed(dist > 100 ? 0 : 1)).join() + mode + keepRaised + world.scale.y + raisedAt;
+    if (state !== surveyed && now - surveyAt > 120) {
+      [surveyed, surveyAt] = [state, now];
+      camera.updateMatrixWorld();
+      frustum.setFromProjectionMatrix(viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      const up = lives.filter((l) => (l.goal === 1 || l.t > 0) && inMode(l));
+      const close = dist > FULL_WITHIN ? [] : up.filter(near).map((l) => ({ l, d: Math.hypot(l.at[0] - controls.target.x, l.at[1] - controls.target.z) - l.at[2] })).sort((a, b) => a.d - b.d).slice(0, KEEP).map((q) => q.l);
+      const keep = new Set(close);
+      for (const l of lives) if (l.clear && !keep.has(l)) l.clear();
+      toStand = close.slice(0, FULL).filter((l) => !l.clear);
+      nearTags(airportSpots, airportTags, tagsOn);
+      nearTags(awySpots, airwayTags, tagsOn && mode === "ifr");
+      drawFar();
+      return true;
+    }
+    if (!toStand.length) return false;
+    // A few milliseconds a frame, nearest first.
+    for (const begun = performance.now(); toStand.length && performance.now() - begun < 4; ) stand(toStand.shift()!);
+    if (!toStand.length) drawFar();
+    return true;
+  };
+  const drawFar = () => {
+    const from = (l: Live) => !l.clear && (l.goal === 1 || l.t > 0) && inMode(l);
+    for (const kind of new Set(lives.filter((l) => !far.has(l.area.kind) && from(l)).map((l) => l.area.kind))) {
+      const s = STYLE[kind], flat = kind === "ADIZ" || kind === "DC60", lines = flat || kind === "MODEC";
+      const layer = farLayer(lives.filter((l) => l.area.kind === kind).map((l) => ({ area: l.area, rings: l.rings })), { color: s.color, roof: lines ? 0 : s.roof, wall: lines ? 0 : s.wall, walls: s.walls && !lines },
+        (a) => nm(Math.max(a.floor, a.ground ?? 0)),
+        (a, x, z) => (flat ? groundAt(x, z) + nm(100) : kind === "EFLOOR" ? nm(a.floor) : s.walls ? nm(a.ceiling) : groundAt(x, z) + nm(a.floor - (a.ground ?? 0))), dress);
+      far.set(kind, layer);
+      world.add(layer.group);
+    }
+    for (const layer of far.values()) layer.show((a) => from(livesOf.get(a)!));
+  };
 
   const setKind = (kind: Kind) => raised(kind, lives.some((l) => l.area.kind === kind && l.goal === 1));
-  const set = (l: Live, on: boolean) => {
+  const put = (l: Live, on: boolean) => {
+    if (l.goal !== (on ? 1 : 0)) raisedAt++;
     l.goal = on ? 1 : 0;
     if (still) l.t = l.goal;
-    setKind(l.area.kind);
+    settled = false;
     dirty = true;
+  };
+  const set = (l: Live, on: boolean) => {
+    put(l, on);
+    setKind(l.area.kind);
   };
 
   // Eases the camera to a view of the given spots, from the south so the chart reads upright, tilted the given
@@ -677,8 +888,8 @@ export async function build(
   const keepOnChart = () => {
     const { target } = controls;
     // A little past the edge, more from far out, so a drag at the opening view isn't stopped short.
-    const past = 0.15 * camera.position.distanceTo(target), [hw, hd] = [width / 2 + past, depth / 2 + past];
-    const dx = THREE.MathUtils.clamp(target.x, -hw, hw) - target.x, dz = THREE.MathUtils.clamp(target.z, -hd, hd) - target.z;
+    const past = 0.15 * camera.position.distanceTo(target), [hw, hd] = [width / 2 + past, depth / 2 + past], [mx, mz] = middle;
+    const dx = THREE.MathUtils.clamp(target.x, mx - hw, mx + hw) - target.x, dz = THREE.MathUtils.clamp(target.z, mz - hd, mz + hd) - target.z;
     if (!dx && !dz) return;
     target.x += dx;
     target.z += dz;
@@ -686,7 +897,8 @@ export async function build(
     camera.position.z += dz;
     dirty = true;
   };
-  const whole = () => [new THREE.Vector3(-width / 2, 0, -depth / 2), new THREE.Vector3(width / 2, 0, depth / 2)];
+  const WHOLE_TILT = 70; // a country is wide: from lower its far side is a sliver
+  const whole = () => [new THREE.Vector3(middle[0] - width / 2, 0, middle[1] - depth / 2), new THREE.Vector3(middle[0] + width / 2, 0, middle[1] + depth / 2)];
   const ringSpots = (l: Live) => l.rings.flat().map(([x, z]) => new THREE.Vector3(x, nm(l.area.ceiling), z));
 
   // Procedures: each path outlined in black at a constant width on screen, the missed approach dashed yellow and black.
@@ -942,8 +1154,11 @@ export async function build(
     const { origin, direction: d } = ray.ray;
     if (d.y >= 0) return null;
     // Steps of 0.5 NM, as far as the camera can be from the chart.
-    for (let s = 0, p = origin.clone(), steps = Math.ceil((controls.maxDistance + Math.max(width, depth)) / 0.5); s < steps; s++) {
-      p.addScaledVector(d, 0.5);
+    const p = origin.clone(), step = country ? Math.max(0.1, camera.position.distanceTo(controls.target) / 400) : 0.5;
+    // On a map the camera can be a thousand miles up: start just over the highest ground.
+    if (country) p.addScaledVector(d, Math.max(0, (origin.y - nm(20500) * world.scale.y) / -d.y));
+    for (let s = 0, steps = country ? 4000 : Math.ceil((controls.maxDistance + Math.max(width, depth)) / 0.5); s < steps; s++) {
+      p.addScaledVector(d, step);
       if (p.y <= groundAt(p.x, p.z) * world.scale.y) return p;
     }
     return null;
@@ -987,7 +1202,7 @@ export async function build(
       sfra = l;
     }
     const p = groundHit();
-    const flat = p && tappable.find((l) => l.goal === 0 && (!sfra || l.size < sfra.size) && inMode(l) && l.rings.some((ring) => inRing([p.x, p.z], ring)));
+    const flat = p && tappable.find((l) => near(l) && l.goal === 0 && (!sfra || l.size < sfra.size) && inMode(l) && l.rings.some((ring) => inRing([p.x, p.z], ring)));
     return flat ?? sfra ?? null;
   };
   const tell = (l: Live | null, e: MouseEvent) => {
@@ -1042,7 +1257,7 @@ export async function build(
     if (!fingers.size) {
       down = [e.clientX, e.clientY];
       downAt = performance.now();
-      most = 0;
+      height = 0;
     }
     if (e.pointerType !== "touch") {
       most = 1;
@@ -1184,6 +1399,8 @@ export async function build(
     sized = [w, h];
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
+    // The farthest view of a map is all of it.
+    if (country) controls.maxDistance = 1.15 * Math.max(width / camera.aspect, depth) / 2 / Math.tan((camera.fov * Math.PI) / 360);
     camera.updateProjectionMatrix();
     // A new shape (full screen, a turned phone) would clip what was in view.
     if (changed && framed) frame(framed.spots, framed.tilt, true);
@@ -1207,7 +1424,7 @@ export async function build(
       dirty = true;
     },
     raise: (kind, on) => {
-      for (const l of lives) if (l.area.kind === kind) set(l, on);
+      for (const l of lives) if (l.area.kind === kind) put(l, on);
       setKind(kind);
     },
     // Only the world stretches: the camera and what it looks at stay put.
@@ -1260,8 +1477,12 @@ export async function build(
       glide = null;
       mode = modeOf(sc.chart);
       keepRaised = sc.keepRaised;
+      settled = false;
       airways.visible = mode === "ifr";
-      for (const l of lives) set(l, sc.raised.has(l.area.id));
+      for (const l of lives) {
+        put(l, sc.raised.has(l.area.id));
+      }
+      for (const k of new Set(lives.map((l) => l.area.kind))) setKind(k);
       world.scale.y = sc.height;
       tagsOn = sc.tags;
       [pointedFix, openedFix, focusedFix] = [null, null, null];
@@ -1276,7 +1497,10 @@ export async function build(
       const hlFix = (name: string) => hl.some((t) => "fix" in t && t.fix === name);
       for (const l of lives) {
         const on = hl.some((t) => "area" in t && t.area === l.area.id);
-        fade(l.group, dim(on));
+        // On a map a change stands the area again, in shared or faint materials.
+        if (country && l.dim !== dim(on)) l.clear?.();
+        l.dim = dim(on);
+        if (!country) fade(l.group, l.dim);
         // Flat or raised, a highlighted area gets a brighter outline on the ground.
         if (on) for (const r of l.rings) route.add(loop(r, new THREE.Color(STYLE[l.area.kind].color).lerp(new THREE.Color(0xffffff), 0.4), 2));
       }
@@ -1369,6 +1593,7 @@ export async function build(
         if (cam === "fit" || cam === "top") {
           spots = lives.filter((l) => sc.raised.has(l.area.id) && inMode(l)).flatMap(ringSpots);
           if (cam === "top") tilt = 90;
+          else if (country) [spots, tilt] = [whole(), WHOLE_TILT];
         } else {
           spots = cam.frame.flatMap((t) => targetSpots(t, [...procs, ...framing]));
           tilt = cam.tilt ?? 32;
@@ -1408,10 +1633,10 @@ export async function build(
       const { x: cx, z: cz } = controls.target;
       // shortcut: an area counts when a point of its outline is in view or it lies under the view's centre, so one only
       // crossing the view edge to edge is missed. Upgrade if tap to find misses areas in use.
-      const areas = tappable.filter((l) => inMode(l) && (l.rings.some((r) => inRing([cx, cz], r)) || l.rings.some((r) => r.some(([x, z]) => seen(x, l.goal ? nm(l.area.ceiling) : groundAt(x, z), z)))));
+      const areas = tappable.filter((l) => near(l) && inMode(l) && (l.rings.some((r) => inRing([cx, cz], r)) || l.rings.some((r) => r.some(([x, z]) => seen(x, l.goal ? nm(l.area.ceiling) : groundAt(x, z), z)))));
       const at = (lat: number, lon: number): [lat: number, lon: number] => [lat, lon];
       return [
-        ...areas.map((l) => ({ area: l.area.id, name: l.area.name, floor: feetText(l.area.floor, data.ground), ceiling: feetText(l.area.ceiling, data.ground) })),
+        ...areas.map((l) => ({ area: l.area.id, name: l.area.name, floor: feetText(l.area.floor, groundOf(l.area, data)), ceiling: feetText(l.area.ceiling, groundOf(l.area, data)) })),
         ...shownFixes.filter(({ fix: f, tag, sym }) => (sym ?? tag).live() && seen(...toLocal([f.lat, f.lon, f.ft]).toArray())).map(({ fix: f }) => ({ fix: f.name, name: f.name, at: at(f.lat, f.lon) })),
         ...data.airports.filter((a) => a.procedures.length && seen(...toLocal([a.lat, a.lon, a.elev]).toArray())).map((a) => ({ airport: a.id, name: a.name, at: at(a.lat, a.lon) })),
       ];
@@ -1456,12 +1681,12 @@ export async function build(
     },
   };
 
-  frame(whole(), 32, true);
+  frame(whole(), country ? WHOLE_TILT : 32, true);
 
   // The first frame's work, the chart uploads and every shader (hidden things too, for the first raise), done now,
   // under the page's loading screen, not as a stall once the map is up.
   await step("prepare");
-  for (const t of [sectional, tacTex]) renderer.initTexture(t);
+  if (!country) for (const t of [sectional, tacTex]) renderer.initTexture(t);
   const hidden: THREE.Object3D[] = [];
   scene.traverse((o) => {
     if (o.visible) return;
@@ -1479,20 +1704,27 @@ export async function build(
   draw();
   looping = true;
 
-  let last = performance.now();
+  let height = 0; // how far up the highest area is, 0 to 1
+  let last = performance.now(), lastAt = [controls.target.x, controls.target.z];
   renderer.setAnimationLoop((now) => {
     const dt = Math.min((now - last) / 1000, 0.1);
     last = now;
-    for (const l of lives) {
-      if (l.t !== l.goal) {
-        l.t = l.goal > l.t ? Math.min(1, l.t + dt / RAISE_SECONDS) : Math.max(0, l.t - dt / RAISE_SECONDS);
-        dirty = true;
+    if (!settled) {
+      settled = !!country; // a region's areas are few: looked at every frame
+      height = 0;
+      for (const l of lives) {
+        if (l.t !== l.goal) {
+          l.t = l.goal > l.t ? Math.min(1, l.t + dt / RAISE_SECONDS) : Math.max(0, l.t - dt / RAISE_SECONDS);
+          dirty = true;
+          if (l.t !== l.goal) settled = false;
+        }
+        height = Math.max(height, l.t);
+        const ease = l.t * (2 - l.t);
+        l.group.visible = l.t > 0 && inMode(l);
+        l.group.scale.y = Math.max(ease, 0.001);
       }
-      const ease = l.t * (2 - l.t);
-      l.group.visible = l.t > 0 && inMode(l);
-      l.group.scale.y = Math.max(ease, 0.001);
     }
-    for (const v of inside) v.line.visible = !lives.find((l) => l.area === v.by)!.group.visible;
+    for (const v of inside) v.line.visible = !livesOf.get(v.by)!.group.visible;
     if (twoMoved) readTwoFingers();
     if (fly) {
       fly.t = Math.min(1, fly.t + dt / 0.7);
@@ -1517,6 +1749,18 @@ export async function build(
     }
     if (free) keepOnChart();
     controls.update();
+    if (streamed) {
+      const d = camera.position.distanceTo(controls.target);
+      if (Math.abs(camera.near / (d * 0.02) - 1) > 0.05) {
+        [camera.near, camera.far] = [d * 0.02, d * 2 + 4000];
+        camera.updateProjectionMatrix();
+      }
+      camera.updateMatrixWorld();
+      if (streamed.update(camera, [controls.target.x - lastAt[0], controls.target.z - lastAt[1]])) dirty = true;
+      lastAt = [controls.target.x, controls.target.z];
+      if (survey(now)) dirty = true;
+      for (const f of far.values()) f.group.scale.y = Math.max(height * (2 - height), 0.001);
+    }
     if (dirty) draw();
   });
 

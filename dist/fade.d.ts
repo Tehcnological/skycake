@@ -8,6 +8,11 @@ export declare const WINDOW: Record<Streamed, {
     y1: number;
     finest: number;
 }>;
+/** The middle of each map and its breadth and depth, NM: what the farthest view shows. */
+export declare const EXTENT: Record<Streamed, {
+    at: [lat: number, lon: number];
+    size: [w: number, d: number];
+}>;
 /** Cells along a zoom 7 tile, about 4 NM each at 40 N. */
 export declare const CELLS = 32;
 export declare const fadeSize: (map: Streamed) => {

@@ -1,5 +1,5 @@
 // Class of airspace at a point, and what that class requires of an ordinary airplane (14 CFR 91.129, 91.130, 91.131, 91.215). Pure: no DOM.
-import { inRing, type AirspaceFile, type Area, type Ring } from "./airspace.js";
+import { groundOf, inRing, type AirspaceFile, type Area, type Ring } from "./airspace.js";
 import { nm } from "./cifp.js";
 
 export type Class = { kind: "A" | "B" | "C" | "D" | "E" | "G"; area: string | null; veil: boolean; overBC: boolean; agl: number };
@@ -17,7 +17,7 @@ export function groundFt(data: AirspaceFile, grid: Int16Array | null, lat: numbe
 }
 
 const within = (a: Area, lat: number, lon: number) => a.rings.some((r) => inRing([lat, lon], r));
-const surface = (data: AirspaceFile, a: Area) => a.floor <= (a.ground ?? data.ground); // floor "SFC"
+const surface = (data: AirspaceFile, a: Area) => a.floor <= groundOf(a, data); // floor "SFC"
 
 export function classAt(data: AirspaceFile, grid: Int16Array | null, lat: number, lon: number, ft: number): Class {
   const agl = ft - groundFt(data, grid, lat, lon);

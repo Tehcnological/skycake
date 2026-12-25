@@ -33,7 +33,6 @@ export function choose(roots, view, slot, { split = 614, max = 11 } = {}) {
         const s = slot(t);
         if (s?.blank)
             return true;
-        const pri = view.far(t) / tileSize(t);
         if (t.z < max && view.pixels(t) > split) {
             const parts = kids(t).map((k) => {
                 const draws = [];
@@ -45,7 +44,7 @@ export function choose(roots, view, slot, { split = 614, max = 11 } = {}) {
                 return true;
             }
             if (!s?.ready) {
-                load.push({ tile: t, pri: pri - 2 });
+                load.push({ tile: t, pri: view.far(t) / tileSize(t) - 2 });
                 out.push(...under);
                 return false;
             }
@@ -58,7 +57,7 @@ export function choose(roots, view, slot, { split = 614, max = 11 } = {}) {
             return true;
         }
         if (!s?.ready) {
-            load.push({ tile: t, pri });
+            load.push({ tile: t, pri: view.far(t) / tileSize(t) });
             for (const k of finer(t)) {
                 const d = plain(k);
                 solid.add(d);

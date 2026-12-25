@@ -1,6 +1,6 @@
 // What a site embeds: mount() builds the view inside any element. The area's data loads at once; three.js and the
 // chart only when the element comes into sight. Styles are in style.css, which the site loads.
-import { chartsOf } from "./airspace.js";
+import { chartsOf, groundOf } from "./airspace.js";
 import { firstScene } from "./scene.js";
 import { STEPS, browserStorage, initial, store } from "./a11y.js";
 export const LABELS = {
@@ -193,7 +193,7 @@ export async function mount(host, o) {
             if (!a)
                 return;
             tip.textContent = "";
-            tip.append(Object.assign(document.createElement("span"), { className: "name", textContent: a.name }), a.kind === "E700" ? h("span", {}, L.floor700) : fraction(a, data.ground));
+            tip.append(Object.assign(document.createElement("span"), { className: "name", textContent: a.name }), a.kind === "E700" ? h("span", {}, L.floor700) : fraction(a, groundOf(a, data)));
             tip.style.transform = `translate(${Math.min(x + 12, view.clientWidth - tip.offsetWidth - 8)}px, ${Math.max(y - tip.offsetHeight - 8, 8)}px)`;
         };
         const v = await build(view, data, show, (kind, on) => fig.dispatchEvent(new CustomEvent("skycake-raised", { detail: { kind, on } })), (airport) => fig.dispatchEvent(new CustomEvent("skycake-airport", { detail: { airport } })), a11y.on);

@@ -657,7 +657,7 @@ async function buildMap(map: Streamed) {
   const areas = await airspace(await mapGround(map)), { airports, airways, waypoints } = await procedures();
   MAP = false;
   const dem = { url: "far.bin", nx: (BOUNDS.e - BOUNDS.w) * FAR_PER_DEGREE + 1, ny: (BOUNDS.n - BOUNDS.s) * FAR_PER_DEGREE + 1 };
-  const file: AirspaceFile = { edition: `${y}-${m}-${d}`, cycle: cycleDate.toISOString().slice(0, 10), bounds: BOUNDS, projection: map, ground: 0, charts: { sectional: "" }, dem, areas, airports, airways, waypoints };
+  const file: AirspaceFile = { edition: `${y}-${m}-${d}`, cycle: cycleDate.toISOString().slice(0, 10), bounds: BOUNDS, projection: map, ground: 0, charts: { sectional: `https://skycake-charts.pages.dev/${map}/` }, dem, areas, airports, airways, waypoints };
   await writeFile(join(OUT, "area.json"), JSON.stringify(file));
   console.log([...new Set(areas.map((a) => a.kind))].map((k) => `${k} ${areas.filter((a) => a.kind === k).length}`).join(", "));
   console.log(`${airports.length} airports, ${airports.reduce((n, a) => n + a.procedures.length, 0)} procedures, ${airways.length} airways, ${waypoints.length} waypoints`);

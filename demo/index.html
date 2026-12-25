@@ -53,7 +53,7 @@
     skip: "Skip question",
   } : undefined;
   if (example) document.title = mode.quiz.title;
-  mount(document.querySelector("#v"), { base: "/data/phoenix/", mode, labels, onResult: (r) => console.log("skycake result", r), ...(scene ? { scene: JSON.parse(scene) } : {}), ...(a11y !== null ? { a11y: a11y === "1" } : {}) });
+  mount(document.querySelector("#v"), { base: q.get("map") ? `/maps/${q.get("map")}/` : "/data/phoenix/", mode, labels, onResult: (r) => console.log("skycake result", r), ...(scene ? { scene: JSON.parse(scene) } : {}), ...(a11y !== null ? { a11y: a11y === "1" } : {}) });
 </script>
 </body>
 </html>
