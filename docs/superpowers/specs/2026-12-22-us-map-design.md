@@ -13,7 +13,7 @@ shows how the airspace fits together.
 - USA and Alaska are streamed. Hawaii is an ordinary built region (PR #72).
 - The country fades out at its border and coast like the regions do at their edges.
 - Airspace, procedures and controls are SkyCake's own, not the throwaway test's.
-- Alaska starts without IFR low charts.
+- ~~Alaska starts without IFR low charts.~~ Replaced 2026-12-25 by parity, below.
 
 After trying the test page (2026-12-25):
 
@@ -22,6 +22,18 @@ After trying the test page (2026-12-25):
 - Ground past the FAA's charts is white, water is plain water. No terrain colors there.
 - The Gulf keeps all the chart the FAA has, insets included (the second Tampa stays).
 - Land is never darkened; the fade is smooth at every distance; airspace fades with it.
+
+Parity (Chris, 2026-12-25, after the ground was merged): "i want all of the features to have parity". This replaces anything
+below that gives the USA and Alaska less than a region:
+
+- **Airspace from far out:** every kind a region shows, not only Class B and C. Far away it is drawn from one joined, simplified
+  shape per kind.
+- **Plates and diagrams:** built in for every airport, in the plate panel and on the map. No links out to PDFs. The 2026-12-24
+  d-TPP has 15,320 procedure PDFs and 932 diagrams; at the regions' 83 KB a page that is about 1.5 GB.
+- **IFR low in Alaska:** the tile service is blank there, but the FAA publishes the sheets as files (ENR_AKL01 to 04), which
+  the region build already knows how to read.
+- **Quizzes, practice and walkthroughs:** work on the maps, drawing on the airspace around the airport or view in question.
+- **Offline:** an area the person picks on the map, saved with everything a region's copy has (how: awaits his word).
 
 ## Goals
 
@@ -32,8 +44,6 @@ After trying the test page (2026-12-25):
 
 ## Non-goals
 
-- Saving USA or Alaska offline, or a "save this region" tool. Regions cover offline.
-- Quizzes, practice and walkthroughs on the USA and Alaska maps. They need a whole area's data at once.
 - IFR high charts and jet routes.
 - The route planner. It is the next project and uses this map.
 

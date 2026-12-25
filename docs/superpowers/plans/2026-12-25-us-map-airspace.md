@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** USA and Alaska open from SkyCake Viewer's start screen and do what a region does: airspace, airways, fixes, procedures, search, tags, height, rules.
+**Goal:** USA and Alaska open from SkyCake Viewer's start screen and do everything a region does (Chris, 2026-12-25: "all of the features to have parity"): airspace, airways, fixes, procedures, plates, diagrams, search, tags, height, rules, both chart sets, quizzes, practice, walkthroughs and offline.
 
 **Architecture:** A map is an `AirspaceFile` with a `projection` and `cells` instead of full `areas`, `airways` and `waypoints`. The viewer builds each area, airway and fix through one add and remove pair; a region adds everything once, a map adds cells near the view and removes far ones. The ground is `streamGround()` for maps and today's mesh for regions, behind one small interface.
 
@@ -28,7 +28,9 @@
 
 ## Tasks
 
-PR 3 is Tasks 1 and 2. PR 4 is Tasks 3 to 5. PR 5 is Tasks 6 to 8.
+PR 3 is Tasks 1 and 2. PR 4 is Tasks 3 to 5. PR 5 is Tasks 6, 6a and 6b. PR 6 is Tasks 6c and 6d. PR 7 is Tasks 7 and 8.
+
+**Parity check, run before each PR and before the deploy:** a list of every control and tool in free roam, tried on Phoenix and on the USA map at Phoenix. Anything that differs is a failure, not a note.
 
 ### Task 1: Map data
 
@@ -80,7 +82,7 @@ PR 3 is Tasks 1 and 2. PR 4 is Tasks 3 to 5. PR 5 is Tasks 6 to 8.
 **Files:** Modify `src/viewer.ts`, `src/ui.ts`.
 
 - [ ] Load the cells within the view's reach, nearest first, at most four at once and one built a frame; keep the 30 last used.
-- [ ] Past 150 NM: Class B and C outlines only, from one small file loaded at opening. They ease in and out.
+- [ ] Past 150 NM: every kind the region shows, from one joined and simplified shape per kind loaded at opening, easing over to the full shapes. Raising, tapping and tags work on both. If the frame limit fails, simplify the shapes further; do not drop kinds.
 - [ ] Airspace takes the ground's `strength`.
 - [ ] A cell whose `rev` is not the map's makes the page ask to be reloaded.
 - [ ] `check-ground` runs on the real viewer, airspace on: same limits, 95th percentile frame under 17 ms at phone size.
@@ -91,14 +93,42 @@ PR 3 is Tasks 1 and 2. PR 4 is Tasks 3 to 5. PR 5 is Tasks 6 to 8.
 
 - [ ] Search finds airports by id, name or city as well as procedures; with an airport picked, procedures there come first. Nationwide "25L" alone lists airports in view first.
 - [ ] Opening an airport loads its procedures and moves there.
-- [ ] Diagram and Plate: an airport in a built region uses that region's. Elsewhere they open the FAA's PDF in a new tab, marked as leaving SkyCake.
-- [ ] Charts: sectional, TAC where there is one, IFR low; Alaska has no IFR chart and says so.
+- [ ] Charts: sectional, TAC, IFR low and IFR area, each wherever the FAA has one.
+
+### Task 6a: IFR charts
+
+**Files:** Modify `scripts/build-charts.ts`.
+
+- [ ] Clean IFR low tiles for the lower 48 as for the sectionals. Alaska from the ENR_AKL sheets through `chart()`'s reader, its panels measured by eye once.
+- [ ] IFR area charts and TACs close up, over the low and the sectional.
+
+### Task 6b: Plates and diagrams for every airport
+
+**Files:** Create `scripts/build-plates.ts` from `plates()` and `diagrams()`. Modify `.github/workflows/data.yml`, `src/plate.ts`.
+
+- [ ] Rendered in parallel jobs by state, each under an hour. Count pages first: with one file a page they must fit 20,000 to a site, else split by state.
+- [ ] A diagram whose ticks don't fit is left out and named, as now. The runway check runs on all of them, and any over 200 ft off is looked at.
+- [ ] The regions' own plates stay where they are.
+
+### Task 6c: Quizzes, practice and walkthroughs
+
+**Files:** Modify `src/quizui.ts`, `src/generate.ts`, `src/validate.ts`, `src/walkthrough.ts`.
+
+- [ ] Practice draws on the cells around a chosen airport. A walkthrough or quiz loads the cells its names are in before it starts.
+- [ ] The Phoenix samples in `demo/` play the same on the USA map.
+
+### Task 6d: Offline
+
+**Files:** Modify `app/main.ts`, `app/sw.js`, `src/ground.ts`.
+
+- [ ] Save an area: a circle around the view or an airport, its size shown before saving, holding tiles, terrain, cells, procedures, plates and diagrams. Listed, updated and deleted like a saved region.
+- [ ] Offline, the map outside it is plain land and water with airspace outlines, and says why.
 
 ### Task 7: Start screen, privacy, security
 
 **Files:** Modify `app/main.ts`, `app/index.html`, `app/privacy.html`, `app/_headers`, `app/sw.js`; the viewer's headers in the private skycake-site repo.
 
-- [ ] USA and Alaska first, then Hawaii, then the 16 regions. No Save on the first two; they say they need a connection.
+- [ ] USA and Alaska first, then Hawaii, then the 16 regions. On the first two, Save opens the map to pick an area.
 - [ ] `connect-src` gains `https://tiles.arcgis.com` and `https://skycake-charts.pages.dev`, nothing else.
 - [ ] The privacy page says what a streamed map asks of whom. The service worker leaves other sites' requests alone.
 
