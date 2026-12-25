@@ -13,7 +13,8 @@ export type Area = {
     kind: Kind;
     name: string;
     floor: number;
-    ceiling: number;
+    ceiling: number; /** The surface under it, on a map too wide for one height; left out, the file's. */
+    ground?: number;
     rings: Ring[];
 };
 export type Bounds = {

@@ -11,7 +11,7 @@ export type Kind = (typeof KINDS)[number];
 export const tappable = (k: Kind) => !["E700", "EFLOOR", "MODEC", "ADIZ", "DC60"].includes(k);
 export type Ring = [lat: number, lon: number][];
 /** id: stable across data rebuilds while the FAA record stays the same (areaIds), so content can name one area. */
-export type Area = { id: string; kind: Kind; name: string; floor: number; ceiling: number; rings: Ring[] };
+export type Area = { id: string; kind: Kind; name: string; floor: number; ceiling: number; /** The surface under it, on a map too wide for one height; left out, the file's. */ ground?: number; rings: Ring[] };
 export type Bounds = { s: number; w: number; n: number; e: number };
 /** Terrain: rows north to south, 16-bit little-endian feet MSL. */
 export type Dem = { url: string; nx: number; ny: number };
@@ -89,7 +89,7 @@ export function areaIds(areas: Omit<Area, "id">[], ground: number): string[] {
   const count = <T>(xs: T[]) => xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<T, number>());
   const base = areas.map(slug);
   const baseN = count(base);
-  const mid = areas.map((a, i) => (baseN.get(base[i])! > 1 ? `${base[i]}-${idFeet(a.floor, ground)}-${idFeet(a.ceiling, ground)}`.toLowerCase() : base[i]));
+  const mid = areas.map((a, i) => (baseN.get(base[i])! > 1 ? `${base[i]}-${idFeet(a.floor, a.ground ?? ground)}-${idFeet(a.ceiling, a.ground ?? ground)}`.toLowerCase() : base[i]));
   const midN = count(mid);
   const centre = (a: Omit<Area, "id">) => {
     const r = a.rings[0];

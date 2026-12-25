@@ -272,6 +272,7 @@ Useful flags:
 
 ```sh
 npm run data -- miami          # build one area (see AREAS in scripts/build-area.ts)
+npm run data -- usa alaska     # build the whole maps' airspace and procedures (maps/)
 npm run data -- 2026-10-29     # build for a specific effective date
 npm run data -- --cycle        # print the active 28-day cycle date without building
 npm run data -- --no-chart     # skip raster chart builds

@@ -74,7 +74,7 @@ export function areaIds(areas, ground) {
     const count = (xs) => xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map());
     const base = areas.map(slug);
     const baseN = count(base);
-    const mid = areas.map((a, i) => (baseN.get(base[i]) > 1 ? `${base[i]}-${idFeet(a.floor, ground)}-${idFeet(a.ceiling, ground)}`.toLowerCase() : base[i]));
+    const mid = areas.map((a, i) => (baseN.get(base[i]) > 1 ? `${base[i]}-${idFeet(a.floor, a.ground ?? ground)}-${idFeet(a.ceiling, a.ground ?? ground)}`.toLowerCase() : base[i]));
     const midN = count(mid);
     const centre = (a) => {
         const r = a.rings[0];

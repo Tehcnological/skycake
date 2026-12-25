@@ -28,7 +28,8 @@ function coord(s: string): number | null {
   if (!/^[NSEW]\d{8,9}$/.test(s)) return null;
   const n = s.length - 6; // after the degrees: minutes, then seconds in hundredths
   const v = Number(s.slice(1, n)) + Number(s.slice(n, n + 2)) / 60 + Number(s.slice(n + 2)) / 360000;
-  return Math.round((s[0] === "S" || s[0] === "W" ? -v : v) * 1e5) / 1e5;
+  // East longitudes are past the date line, west of Alaska: 174 E is -186.
+  return Math.round((s[0] === "S" || s[0] === "W" ? -v : s[0] === "E" ? v - 360 : v) * 1e5) / 1e5;
 }
 
 /** Fix positions from the CIFP's waypoint, runway and navaid records. Keys come from cifpFixKey. */
