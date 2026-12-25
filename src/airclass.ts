@@ -17,7 +17,7 @@ export function groundFt(data: AirspaceFile, grid: Int16Array | null, lat: numbe
 }
 
 const within = (a: Area, lat: number, lon: number) => a.rings.some((r) => inRing([lat, lon], r));
-const surface = (data: AirspaceFile, a: Area) => a.floor <= data.ground; // floor "SFC"
+const surface = (data: AirspaceFile, a: Area) => a.floor <= (a.ground ?? data.ground); // floor "SFC"
 
 export function classAt(data: AirspaceFile, grid: Int16Array | null, lat: number, lon: number, ft: number): Class {
   const agl = ft - groundFt(data, grid, lat, lon);

@@ -73,7 +73,7 @@ export function constraint(l: string): { alt: string | null; ft: number | null }
 function coord(s: string): number {
   const n = s.length - 6;
   const v = Number(s.slice(1, n)) + Number(s.slice(n, n + 2)) / 60 + Number(s.slice(n + 2)) / 360000;
-  return s[0] === "S" || s[0] === "W" ? -v : v;
+  return s[0] === "S" || s[0] === "W" ? -v : s[0] === "E" ? v - 360 : v; // past the date line, west of Alaska
 }
 
 /** A leg's speed limit as "210K", with + (at or above) or - (at or below); null without one. */
@@ -411,7 +411,7 @@ export function parseProcedures(text: string, b: Bounds): { airports: Airport[];
  * cut, and rather than grow to fit it: in Florida each long approach reaches another airport, up to Gainesville.
  */
 export function airportsOffMap(text: string, b: Bounds): Set<string> {
-  const { airports, procedures } = parseProcedures(text, { s: -90, w: -180, n: 90, e: 180 });
+  const { airports, procedures } = parseProcedures(text, { s: -90, w: -360, n: 90, e: 180 });
   const inside = new Set(airports.filter((a) => a.lat >= b.s && a.lat <= b.n && a.lon >= b.w && a.lon <= b.e).map((a) => a.id));
   const off = ([la, lo]: Point) => la < b.s || la > b.n || lo < b.w || lo > b.e;
   return new Set(procedures.filter((p) => p.type === "IAP" && inside.has(p.airport) && p.paths.some((x) => x.pts.some(off))).map((p) => p.airport));

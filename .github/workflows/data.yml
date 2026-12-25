@@ -1,7 +1,8 @@
 name: Data cycle
 
 # The FAA publishes new procedures every 28 days and new charts every 56, effective at 0901Z. Once a day this checks
-# whether a new 28-day cycle is in effect and, if so, rebuilds data/ and opens a PR. Merging it ships the data to the
+# whether a new 28-day cycle is in effect and, if so, rebuilds data/ and the USA and Alaska maps' airspace and procedures
+# (maps/), and opens a PR. Merging it ships the data to the
 # sites (from git) and, once skycake-site rebuilds from main, to SkyCake Viewer. See "Data" in README.md.
 # Two jobs: build runs npm ci and the data build (and so every dependency and every FAA and USGS download) with a
 # read-only token; open-pr holds the write token and runs only git and gh on the built files. No secrets.
@@ -20,7 +21,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90 # a clean charts build (529 d-TPP PDFs) has not been timed; this bounds a hung job
+    timeout-minutes: 120 # a clean charts build (529 d-TPP PDFs) has not been timed; this bounds a hung job
     permissions:
       contents: read
     outputs:
@@ -63,7 +64,7 @@ jobs:
       - name: Data files fit Cloudflare
         if: steps.cycle.outputs.due
         run: |
-          if find data -type f -size +24M | grep .; then
+          if find data maps -type f -size +24M | grep .; then
             echo "::error::Data files above are over 24 MiB. Keep each one well under 25 MiB."
             exit 1
           fi
@@ -74,6 +75,7 @@ jobs:
           name: data
           path: |
             data/
+            maps/
             data.log
           retention-days: 3
 
@@ -97,12 +99,14 @@ jobs:
           name: data
           path: ${{ runner.temp }}/built
 
-      # Only data/ and the log are taken from the build; nothing else it might have packed reaches the checkout.
+      # Only data/, maps/ and the log are taken from the build; nothing else it might have packed reaches the checkout.
       - name: Take the built data
         run: |
           test -d "$RUNNER_TEMP/built/data"
-          rm -rf data
+          test -f "$RUNNER_TEMP/built/maps/usa/area.json"
+          rm -rf data maps
           cp -R "$RUNNER_TEMP/built/data" data
+          cp -R "$RUNNER_TEMP/built/maps" maps
           cp "$RUNNER_TEMP/built/data.log" "$RUNNER_TEMP/data.log"
 
       - name: Open a PR
@@ -113,7 +117,7 @@ jobs:
           case "$CYCLE" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) echo "::error::odd cycle $CYCLE"; exit 1 ;; esac
           branch="data/$CYCLE"
           git switch -c "$branch"
-          git add data
+          git add data maps
           if git diff --cached --quiet; then echo "No data changes."; exit 0; fi
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Data for the $CYCLE cycle"
           git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}" "$branch"

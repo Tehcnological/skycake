@@ -70,9 +70,16 @@ test("a leg crossing the map with both fixes off it stays, with no waypoints; le
   assert.deepEqual(waypoints, []);
 });
 
-test("a leg with a fix that has no position, or that jumps the date line, draws nothing", () => {
-  const { airways } = parse(fix("ONEEE", 31, -111), fix("PACIF", 32, 170), leg("V1", 10, "ONEEE", "08000"), leg("V1", 20, "GHOST", "09000"), leg("V1", 30, "ONEEE", "09000"), leg("V1", 40, "PACIF", "", "", { desc: "EE  " }));
+test("a leg with a fix that has no position draws nothing", () => {
+  const { airways } = parse(fix("ONEEE", 31, -111), leg("V1", 10, "ONEEE", "08000"), leg("V1", 20, "GHOST", "09000", "", { desc: "EE  " }));
   assert.deepEqual(airways, []);
+});
+
+test("a leg over the date line is one short leg west of Alaska", () => {
+  const lines = [fix("SHEMA", 52.7, 174.1), fix("ADAKK", 51.9, -176.6), leg("G1", 10, "SHEMA", "08000"), leg("G1", 20, "ADAKK", "", "", { desc: "EE  " })];
+  const { airways, waypoints } = parseAirways(lines.join("\r\n"), { s: 50, w: -190, n: 72, e: -128 });
+  assert.deepEqual(airways[0].legs, [{ pts: [[52.7, -185.9], [51.9, -176.6]], ft: 8000 }]);
+  assert.equal(waypoints.length, 2);
 });
 
 test("a continuation record is not a fix: the leg runs on to the next primary record", () => {
