@@ -1,0 +1,77 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { FAR, blockShape, openTerrain, type Terrain } from "./terrain.js";
+
+const at = (t: Terrain, lat: number, lon: number, ft: number) => assert.ok(Math.abs(t.at(lat, lon) - ft) < 0.01, `${lat} ${lon}: ${t.at(lat, lon)} is not ${ft}`);
+/** A far grid at 100 ft everywhere, and the blocks given: a height by row from the north and column from the west. */
+const serve = (blocks: Record<string, (row: number, col: number) => number>, broken = new Set<string>()) => {
+  const asked: string[] = [], { cols, rows } = blockShape("usa");
+  const get = (async (url: string) => {
+    asked.push(url);
+    const name = url.split("/").pop()!.replace(".bin", "");
+    if (broken.has(name)) throw new TypeError("network");
+    if (name === "far") return new Response(new Int16Array((Math.round((FAR.usa.e - FAR.usa.w) * 20) + 1) * (Math.round((FAR.usa.n - FAR.usa.s) * 20) + 1)).fill(100));
+    const f = blocks[name];
+    return f ? new Response(Int16Array.from({ length: cols * rows }, (_, k) => f(Math.floor(k / cols), k % cols))) : new Response(null, { status: 404 });
+  }) as typeof fetch;
+  return { get, asked, count: (name: string) => asked.filter((u) => u.endsWith(`/${name}.bin`)).length };
+};
+const box = (s: number, w: number) => ({ s: s + 0.1, w: w + 0.1, n: s + 1.9, e: w + 1.9 });
+
+test("a block beats the far grid, and is read evenly between its points", async () => {
+  const { get } = serve({ "34_-114": (row, col) => row * 10 + col });
+  const t = await openTerrain("maps/usa/", "usa", get);
+  at(t, 35, -113, 100);
+  await t.near(box(34, -114));
+  at(t, 36 - 1e-9, -114, 0);
+  at(t, 35, -113, 120 * 10 + 120);
+  at(t, 35 + 0.5 / 120, -113 + 0.25 / 120, 119.5 * 10 + 120.25);
+  at(t, 33, -113, 100);
+});
+
+test("off the map is sea level", async () => {
+  const t = await openTerrain("maps/usa/", "usa", serve({}).get);
+  at(t, 10, -100, 0);
+  at(t, 40, -10, 0);
+});
+
+test("edges agree: two blocks hold the same heights along the side they share", async () => {
+  const { get } = serve({ "34_-114": (row, col) => (col === 240 ? row : 5000), "34_-112": (row, col) => (col === 0 ? row : 9000) });
+  const t = await openTerrain("maps/usa/", "usa", get);
+  await t.near({ s: 34.5, w: -113, n: 35.5, e: -111 });
+  at(t, 35, -112, 120);
+  at(t, 35, -112 - 1e-9, 120);
+});
+
+test("a missing block is asked for once; a failed one again next time", async () => {
+  const broken = new Set(["36_-114"]), { get, count } = serve({ "36_-114": () => 7 }, broken);
+  const t = await openTerrain("maps/usa/", "usa", get);
+  await t.near(box(30, -114));
+  await t.near(box(30, -114));
+  assert.equal(count("30_-114"), 1);
+  assert.equal(await t.near(box(36, -114)), false);
+  at(t, 37, -113, 100);
+  broken.clear();
+  assert.equal(await t.near(box(36, -114)), true);
+  at(t, 37, -113, 7);
+  assert.equal(count("36_-114"), 2);
+});
+
+test("asks for a block once while it loads", async () => {
+  const { get, count } = serve({ "34_-114": () => 1 });
+  const t = await openTerrain("maps/usa/", "usa", get);
+  await Promise.all([t.near(box(34, -114)), t.near(box(34, -114))]);
+  assert.equal(count("34_-114"), 1);
+});
+
+test("keeps the 40 last used", async () => {
+  const blocks = Object.fromEntries(Array.from({ length: 41 }, (_, i) => [`${24 + 2 * (i % 12)}_${-124 + 2 * Math.floor(i / 12)}`, () => 9]));
+  const { get, count } = serve(blocks), t = await openTerrain("maps/usa/", "usa", get);
+  for (const name of Object.keys(blocks)) await t.near(box(...(name.split("_").map(Number) as [number, number])));
+  at(t, 25, -123, 100);
+  await t.near(box(26, -124));
+  assert.equal(count("26_-124"), 1);
+  await t.near(box(24, -124));
+  assert.equal(count("24_-124"), 2);
+  at(t, 25, -123, 9);
+});

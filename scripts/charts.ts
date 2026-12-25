@@ -1,0 +1,72 @@
+// The pure part of scripts/build-charts.ts: the fade picture from where land and chart lie.
+
+// Distance to the nearest marked cell, NM: two passes over eight neighbors and the knight's moves. nm: a cell's size, by row.
+function distance(on: Uint8Array, w: number, h: number, nm: Float32Array): Float32Array {
+  const d = Float32Array.from(on, (v) => (v ? 0 : 1e9));
+  const near = [[1, 0], [0, 1], [1, 1], [-1, 1], [2, 1], [1, 2], [-1, 2], [-2, 1]].map(([i, j]) => [i, j, Math.hypot(i, j)]);
+  for (let round = 0; round < 2; round++) for (const s of [1, -1]) for (let a = 0; a < h; a++) for (let b = 0; b < w; b++) {
+    const y = s > 0 ? a : h - 1 - a, x = s > 0 ? b : w - 1 - b;
+    let least = d[y * w + x];
+    for (const [i, j, c] of near) {
+      const px = x - s * i, py = y - s * j;
+      if (px >= 0 && py >= 0 && px < w && py < h) least = Math.min(least, d[py * w + px] + c * nm[y]);
+    }
+    d[y * w + x] = least;
+  }
+  return d;
+}
+
+const ease = (v: number) => {
+  const e = Math.min(1, Math.max(0, v));
+  return e * e * (3 - 2 * e);
+};
+
+// Three box blurs, 5 cells wide, each way.
+function smooth(a: Float32Array, w: number, h: number): Float32Array {
+  for (let pass = 0; pass < 3; pass++) for (const [dx, dy] of [[1, 0], [0, 1]]) {
+    const o = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let sum = 0;
+      for (let b = -2; b <= 2; b++) sum += a[Math.min(h - 1, Math.max(0, y + b * dy)) * w + Math.min(w - 1, Math.max(0, x + b * dx))];
+      o[y * w + x] = sum / 5;
+    }
+    a = o;
+  }
+  return a;
+}
+
+/**
+ * The fade picture. Strength: full to 12 NM off land, gone by 70, smoothed; in the Gulf measured from the chart's end instead.
+ * Markings: whole on land, easing out over the last 30 NM of chart, 10 in the Gulf. land, chart (0: white paper), gulf: a
+ * byte a cell. nm: a cell's size by row.
+ */
+export function fadeOf(land: Uint8Array, chart: Uint8Array, gulf: Uint8Array, w: number, h: number, nm: Float32Array): Uint8Array {
+  // Past the chart: white reached from the map's edge, so salt flats stay; a cell wider, so none of it shows.
+  const out = new Uint8Array(w * h), todo: number[] = [];
+  const push = (x: number, y: number) => {
+    const k = y * w + x;
+    if (x < 0 || y < 0 || x >= w || y >= h || chart[k] || out[k]) return;
+    out[k] = 1;
+    todo.push(k);
+  };
+  for (let x = 0; x < w; x++) push(x, 0), push(x, h - 1);
+  for (let y = 0; y < h; y++) push(0, y), push(w - 1, y);
+  for (let k = todo.pop(); k !== undefined; k = todo.pop()) {
+    const x = k % w, y = Math.floor(k / w);
+    push(x + 1, y), push(x - 1, y), push(x, y + 1), push(x, y - 1);
+  }
+  const past = new Uint8Array(w * h);
+  for (let k = 0; k < w * h; k++) if (out[k]) {
+    const x = k % w, y = Math.floor(k / w);
+    for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) if (x + a >= 0 && x + a < w && y + b >= 0 && y + b < h) past[k + b * w + a] = 1;
+  }
+  const inGulf = gulf.map((v, k) => +(v && !past[k]));
+  const toLand = distance(land, w, h, nm), toEnd = distance(past, w, h, nm);
+  const strength = smooth(distance(land.map((v, k) => +(v || inGulf[k])), w, h, nm).map((d) => ease((70 - d) / 58)), w, h);
+  const o = new Uint8Array(w * h * 2);
+  for (let k = 0; k < w * h; k++) {
+    o[k * 2] = land[k] ? 255 : Math.round(strength[k] * 255);
+    o[k * 2 + 1] = past[k] ? 0 : Math.round(ease(toEnd[k] / Math.min(inGulf[k] ? 10 : 30, toEnd[k] + toLand[k] * 1.5 + 1e-6)) * 255);
+  }
+  return o;
+}
