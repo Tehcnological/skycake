@@ -594,14 +594,6 @@ export async function build(
     // SFC runs down into the terrain, which hides it: well below sea level, as a floor cap at 0 shares the chart's plane
     // over the sea and flickers there (W-291 off San Diego).
     const floor = area.floor <= surface ? -1000 : area.floor;
-    // Stacked sections (R-2310A to 10,000, R-2310B from 10,000) would put two tints in one plane: the upper one's floor
-    // cap is left out where an overlapping area of a see-through kind ends at its floor.
-    const [s0, n0, w0, e0] = live.box;
-    const stacked = !!s.over && floor > 0 && lives.some((o) => {
-      if (o === live || !STYLE[o.area.kind].over || o.area.ceiling !== area.floor) return false;
-      const [s1, n1, w1, e1] = o.box;
-      return s1 < n0 && s0 < n1 && w1 < e0 && w0 < e1;
-    });
     for (const r of rings) {
       const outline = new THREE.Shape(r.map((p) => new THREE.Vector2(p[0], -p[1])));
       if (area.kind === "EFLOOR") {
@@ -629,8 +621,9 @@ export async function build(
         continue;
       }
       const geo = new THREE.ExtrudeGeometry(outline, { depth: Math.max(nm(area.ceiling - floor), 0.01), bevelEnabled: false });
-      // Group 0 holds the caps, the floor's first and the roof's second, the same size.
-      if (stacked) geo.groups[0] = { ...geo.groups[0], start: geo.groups[0].start + geo.groups[0].count / 2, count: geo.groups[0].count / 2 };
+      // Group 0 holds the caps, the floor's first and the roof's second, the same size. A see-through area's floor is left out:
+      // hills above it would hide it in patches, and one area on another would put two tints in one plane.
+      if (s.over) geo.groups[0] = { ...geo.groups[0], start: geo.groups[0].start + geo.groups[0].count / 2, count: geo.groups[0].count / 2 };
       geo.rotateX(-Math.PI / 2);
       geo.translate(0, nm(floor), 0);
       const layer = s.over ? {} : oneLayer;
@@ -1270,7 +1263,8 @@ export async function build(
     if (!fingers.size) {
       down = [e.clientX, e.clientY];
       downAt = performance.now();
-      height = 0;
+      let moved = false;
+      heights.clear();
     }
     if (e.pointerType !== "touch") {
       most = 1;
@@ -1741,25 +1735,28 @@ export async function build(
   draw();
   looping = true;
 
-  let height = 0; // how far up the highest area is, 0 to 1
+  const heights = new Map<Kind, number>(); // how far up each type's highest area is, 0 to 1
   let last = performance.now(), lastAt = [controls.target.x, controls.target.z];
   renderer.setAnimationLoop((now) => {
     const dt = Math.min((now - last) / 1000, 0.1);
     last = now;
     if (!settled) {
       settled = !!country; // a region's areas are few: looked at every frame
-      height = 0;
+      let moved = false;
+      heights.clear();
       for (const l of lives) {
         if (l.t !== l.goal) {
           l.t = l.goal > l.t ? Math.min(1, l.t + dt / RAISE_SECONDS) : Math.max(0, l.t - dt / RAISE_SECONDS);
-          dirty = true;
+          dirty = moved = true;
           if (l.t !== l.goal) settled = false;
         }
-        height = Math.max(height, l.t);
+        if (l.t > (heights.get(l.area.kind) ?? 0)) heights.set(l.area.kind, l.t);
         const ease = l.t * (2 - l.t);
         l.group.visible = l.t > 0 && inMode(l);
         l.group.scale.y = Math.max(ease, 0.001);
       }
+      // All the way down is out of the far view too.
+      if (moved && settled) raisedAt++;
     }
     for (const v of inside) v.line.visible = !livesOf.get(v.by)!.group.visible;
     if (twoMoved) readTwoFingers();
@@ -1813,7 +1810,10 @@ export async function build(
       if (streamed.update(camera, [controls.target.x - lastAt[0], controls.target.z - lastAt[1]])) dirty = true;
       lastAt = [controls.target.x, controls.target.z];
       if (survey(now)) dirty = true;
-      for (const f of far.values()) f.group.scale.y = Math.max(height * (2 - height), 0.001);
+      for (const [kind, f] of far) {
+        const t = heights.get(kind) ?? 0;
+        f.group.scale.y = Math.max(t * (2 - t), 0.001);
+      }
     }
     if (dirty) draw();
   });
