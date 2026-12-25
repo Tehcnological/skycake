@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** USA and Alaska open from SkyCake Viewer's start screen and do everything a region does (Chris, 2026-12-25: "all of the features to have parity"): airspace, airways, fixes, procedures, plates, diagrams, search, tags, height, rules, both chart sets, quizzes, practice, walkthroughs and offline.
+**Goal:** USA and Alaska open from SkyCake Viewer's start screen and do everything a region does (Chris, 2026-12-25: "all of the features to have parity"): airspace, airways, fixes, procedures, plates, diagrams, search, tags, height, rules, both chart sets, quizzes, practice and walkthroughs. Offline copies stay with the regions (Chris, 2026-12-25: "the usa is live only").
 
 **Architecture:** A map is an `AirspaceFile` with a `projection` and `cells` instead of full `areas`, `airways` and `waypoints`. The viewer builds each area, airway and fix through one add and remove pair; a region adds everything once, a map adds cells near the view and removes far ones. The ground is `streamGround()` for maps and today's mesh for regions, behind one small interface.
 
@@ -28,7 +28,7 @@
 
 ## Tasks
 
-PR 3 is Tasks 1 and 2. PR 4 is Tasks 3 to 5. PR 5 is Tasks 6, 6a and 6b. PR 6 is Tasks 6c and 6d. PR 7 is Tasks 7 and 8.
+PR 3 is Tasks 1 and 2. PR 4 is Tasks 3 to 5. PR 5 is Tasks 6, 6a and 6b. PR 6 is Task 6c. PR 7 is Tasks 7 and 8.
 
 **Parity check, run before each PR and before the deploy:** a list of every control and tool in free roam, tried on Phoenix and on the USA map at Phoenix. Anything that differs is a failure, not a note.
 
@@ -117,18 +117,11 @@ PR 3 is Tasks 1 and 2. PR 4 is Tasks 3 to 5. PR 5 is Tasks 6, 6a and 6b. PR 6 is
 - [ ] Practice draws on the cells around a chosen airport. A walkthrough or quiz loads the cells its names are in before it starts.
 - [ ] The Phoenix samples in `demo/` play the same on the USA map.
 
-### Task 6d: Offline
-
-**Files:** Modify `app/main.ts`, `app/sw.js`, `src/ground.ts`.
-
-- [ ] Save an area: a circle around the view or an airport, its size shown before saving, holding tiles, terrain, cells, procedures, plates and diagrams. Listed, updated and deleted like a saved region.
-- [ ] Offline, the map outside it is plain land and water with airspace outlines, and says why.
-
 ### Task 7: Start screen, privacy, security
 
 **Files:** Modify `app/main.ts`, `app/index.html`, `app/privacy.html`, `app/_headers`, `app/sw.js`; the viewer's headers in the private skycake-site repo.
 
-- [ ] USA and Alaska first, then Hawaii, then the 16 regions. On the first two, Save opens the map to pick an area.
+- [ ] USA and Alaska first, then Hawaii, then the 16 regions. No Save on the first two; they say they need a connection.
 - [ ] `connect-src` gains `https://tiles.arcgis.com` and `https://skycake-charts.pages.dev`, nothing else.
 - [ ] The privacy page says what a streamed map asks of whom. The service worker leaves other sites' requests alone.
 

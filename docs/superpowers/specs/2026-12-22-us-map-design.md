@@ -33,7 +33,8 @@ below that gives the USA and Alaska less than a region:
 - **IFR low in Alaska:** the tile service is blank there, but the FAA publishes the sheets as files (ENR_AKL01 to 04), which
   the region build already knows how to read.
 - **Quizzes, practice and walkthroughs:** work on the maps, drawing on the airspace around the airport or view in question.
-- **Offline:** an area the person picks on the map, saved with everything a region's copy has (how: awaits his word).
+- **Offline:** regions only. "for now, only the regions get downloads. the usa is live only" (Chris, 2026-12-25).
+- **Hosting:** more free Cloudflare Pages sites as needed (Chris, 2026-12-25).
 
 ## Goals
 
