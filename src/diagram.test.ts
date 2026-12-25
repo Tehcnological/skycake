@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { boundsOf, fitLabels, frame, labelValue, latLon, northUp, readOutlines, type Glyph, type Label } from "./diagram.js";
+import { boundsOf, fitLabels, frame, labelValue, latLon, northUp, readOutlines, snapLabels, type Glyph, type Label } from "./diagram.js";
 import type { AirspaceFile } from "./airspace.js";
 import { nm } from "./cifp.js";
 
@@ -23,6 +23,7 @@ test("tick labels read as degrees; other text doesn't", () => {
   assert.deepEqual(labelValue("33°26.5'N"), { kind: "lat", value: 33 + 26.5 / 60 });
   assert.deepEqual(labelValue("112°02.0'W"), { kind: "lon", value: -(112 + 2 / 60) });
   assert.deepEqual(labelValue("33°26'N"), { kind: "lat", value: 33 + 26 / 60 });
+  assert.deepEqual(labelValue("38 15' N"), { kind: "lat", value: 38 + 15 / 60 }); // KSUU: the degree sign is a drawing
   assert.equal(labelValue("258°"), null);
   assert.equal(labelValue("0.1° W"), null);
 });
@@ -56,7 +57,7 @@ test("the frame is the outermost long dark lines", () => {
 });
 
 test("built diagrams: each file exists and its area holds its airport", () => {
-  const expected = { phoenix: ["KPHX", "KTUS", "KDVT", "KGYR", "KIWA"], miami: ["KMIA", "KFLL", "KOPF", "KHWO"] };
+  const expected = { phoenix: ["KPHX", "KSDL", "KTUS", "KDVT", "KGYR", "KIWA"], miami: ["KMIA", "KFLL", "KOPF", "KHWO"] };
   for (const [area, ids] of Object.entries(expected)) {
     const f: AirspaceFile = JSON.parse(readFileSync(new URL(`../data/${area}/area.json`, import.meta.url), "utf8"));
     const withDiagram = f.airports.filter((a) => a.diagram);
@@ -122,4 +123,28 @@ test("KATL: a page turned a quarter with two latitude labels still fits, latitud
   assert.ok(f);
   assert.equal(f.lat.along, "x");
   assert.equal(northUp(f), 90);
+});
+
+test("KSDL: a label pushed off its tick by the page corner is read at the tick", () => {
+  // d-TPP 2613, page points. 111°54'W is centered at 349.5 but its tick is at 357.3.
+  const labels: Label[] = [
+    { x: 330.2, y: 110.2, text: "33°38'N" }, { x: 330.2, y: 418.7, text: "33°37'N" },
+    { x: 100.2, y: 528, text: "111°55'W" }, { x: 349.5, y: 527.8, text: "111°54'W" },
+  ];
+  assert.equal(fitLabels(labels), null);
+  const s = (x0: number, y0: number, x1: number, y1: number) => ({ x0, y0, x1, y1 });
+  const strokes = [
+    s(18, 44.9, 369.3, 44.9), s(369.3, 44.9, 369.3, 549.3), s(369.3, 549.3, 18, 549.3), s(18, 549.3, 18, 44.9), // the frame
+    s(357.3, 520.5, 357.3, 44.9), s(99.2, 286.6, 99.2, 44.9), s(357.3, 110.2, 369.3, 110.2), s(357.3, 418.6, 369.3, 418.6),
+    s(343, 300, 343, 340), // a line near a label that doesn't reach the frame is no tick
+  ];
+  const f = fitLabels(snapLabels(labels, strokes, 387.36, 594))!;
+  assert.ok(f);
+  assert.ok(Math.abs(latLon(f, 357.3, 110.2)[0] - (33 + 38 / 60)) < 1e-4 && Math.abs(latLon(f, 357.3, 110.2)[1] + 111.9) < 1e-4);
+  // No strokes: labels stay where they are.
+  assert.deepEqual(snapLabels(labels, [], 387.36, 594), labels);
+});
+
+test("KENW: outlines with no degree sign still read, minutes being two digits", () => {
+  assert.equal(readOutlines(MIA.filter((g) => g.segs !== 32))[0].text, "80°17'W");
 });

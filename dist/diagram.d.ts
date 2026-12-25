@@ -32,6 +32,18 @@ export type Glyph = {
 };
 /** Tick labels among outlines in drawing order, on a page with y running down: runs of touching characters that read as 33°26.5'N. */
 export declare function readOutlines(glyphs: Glyph[]): Label[];
+/** A straight stroke on the page, in points from the top left. */
+export type Stroke = {
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+};
+/**
+ * Labels moved onto their ticks. A label is centered on its tick except near a corner, where it is pushed up to 17
+ * points clear of the frame, so take the nearest line that ends on the frame. A label with no tick near stays put.
+ */
+export declare function snapLabels(labels: Label[], strokes: Stroke[], width: number, height: number): Label[];
 /**
  * Page position to latitude and longitude from the tick labels, or null when the labels don't make a trustworthy
  * north-aligned, true-scale map: too few, on the same axis, a label more than 100 ft off the fit, or the two scales

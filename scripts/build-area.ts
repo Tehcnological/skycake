@@ -32,7 +32,7 @@ import simplify from "simplify-js";
 import { TOP, areaIds, boundaryKind, circle, classKind, clipRing, feet, suaKind, type AirspaceFile, type Area, type Bounds, type Kind, type Ring } from "../src/airspace.js";
 import { parseAirways } from "../src/airway.js";
 import { cifpPositions } from "../src/cifp.js";
-import { boundsOf, fitLabels, frame, labelValue, northUp, readOutlines, type Glyph } from "../src/diagram.js";
+import { boundsOf, fitLabels, frame, labelValue, northUp, readOutlines, snapLabels, type Glyph, type Label, type Stroke } from "../src/diagram.js";
 import { airportsOffMap, parseProcedures, type Airport } from "../src/procedure.js";
 import { airportBlock, chartGroups, chartRecords, noChart, pageFile, pageTurn, proceduresOn, type ChartEntry } from "../src/tpp.js";
 
@@ -449,14 +449,14 @@ async function diagrams(airports: Airport[], { base, dir, meta }: Dtpp) {
     const one = page.getViewport({ scale: 1 });
     // Label centers on the page: half the run along the text, a third of the size up from the baseline.
     const labels = ((await page.getTextContent()).items as { str: string; transform: number[]; width: number; height: number }[]).flatMap((it) => {
-      if (!it.str.includes("°")) return [];
+      if (!labelValue(it.str)) return [];
       const [ta, tb, tc, td, te, tf] = it.transform;
       const run = Math.hypot(ta, tb), up = Math.hypot(tc, td);
       const [x, y] = one.convertToViewportPoint(te + (ta / run) * (it.width / 2) + (tc / up) * it.height * 0.36, tf + (tb / run) * (it.width / 2) + (td / up) * it.height * 0.36);
       return [{ x, y, text: it.str }];
     });
-    // Filled paths in drawing order, in page points, for labels drawn as outlines instead of text.
-    const glyphs: Glyph[] = [];
+    // Filled paths in drawing order, in page points, for labels drawn as outlines instead of text; and straight strokes, for the ticks.
+    const glyphs: Glyph[] = [], strokes: Stroke[] = [];
     const ops = await page.getOperatorList();
     let m = [1, 0, 0, 1, 0, 0];
     const saved: number[][] = [];
@@ -466,7 +466,7 @@ async function diagrams(airports: Airport[], { base, dir, meta }: Dtpp) {
       if (fn === OPS.save) saved.push(m);
       else if (fn === OPS.restore) m = saved.pop() ?? m;
       else if (fn === OPS.transform) concat(args);
-      else if (fn === OPS.constructPath && (args[0] === OPS.fill || args[0] === OPS.eoFill) && args[1][0]) {
+      else if (fn === OPS.constructPath && (args[0] === OPS.fill || args[0] === OPS.eoFill || args[0] === OPS.stroke) && args[1][0]) {
         // pdf.js path: 0 move, 1 line, 2 curve, 3 quadratic, 4 close, each followed by its numbers. End points only.
         const d: ArrayLike<number> = args[1][0], contours: number[][][] = [];
         let segs = 0;
@@ -474,9 +474,13 @@ async function diagrams(airports: Airport[], { base, dir, meta }: Dtpp) {
           const c = d[k++], n = [2, 2, 6, 4, 0][c];
           if (c === 0) contours.push([]); else if (c !== 4) segs++;
           if (n) contours[contours.length - 1].push(one.convertToViewportPoint(m[0] * d[k + n - 2] + m[2] * d[k + n - 1] + m[4], m[1] * d[k + n - 2] + m[3] * d[k + n - 1] + m[5]));
+          if (c === 1 && args[0] === OPS.stroke) {
+            const [[x0, y0], [x1, y1]] = contours[contours.length - 1].slice(-2);
+            strokes.push({ x0, y0, x1, y1 });
+          }
           k += n;
         }
-        if (!contours.length) return;
+        if (!contours.length || args[0] === OPS.stroke) return;
         const box = (pts: number[][]) => { const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]); return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) }; };
         const area = (b: ReturnType<typeof box>) => (b.x1 - b.x0) * (b.y1 - b.y0);
         const inner = contours.map(box).sort((p, q) => area(p) - area(q))[0];
@@ -484,9 +488,10 @@ async function diagrams(airports: Airport[], { base, dir, meta }: Dtpp) {
       }
     });
     const outlined = readOutlines(glyphs);
-    const fit = fitLabels(labels) ?? fitLabels(outlined);
+    const ticked = (l: Label[]) => fitLabels(snapLabels(l, strokes, one.width, one.height));
+    const fit = ticked(labels) ?? ticked(outlined);
     if (!fit) {
-      console.log(`diagram ${a.id}: its ticks don't fit (${[...labels.filter((l) => labelValue(l.text)), ...outlined].map((l) => l.text).join(" ") || "no labels read"}), left out`);
+      console.log(`diagram ${a.id}: its ticks don't fit (${[...labels, ...outlined].map((l) => l.text).join(" ") || "no labels read"}), left out`);
       continue;
     }
     const scale = 3.4;
