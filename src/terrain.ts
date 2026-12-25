@@ -17,8 +17,8 @@ const HELD = 40;
 export type Terrain = {
   /** Feet, evenly between the points of the finest grid held; 0 off the map. */
   at(lat: number, lon: number): number;
-  /** Loads the blocks under a box. Never fails: ground that didn't come keeps the coarse grid and is asked for again next time. */
-  near(b: Bounds): Promise<void>;
+  /** Loads the blocks under a box. False when one didn't come: that ground keeps the coarse grid, and is asked for again next time. */
+  near(b: Bounds): Promise<boolean>;
 };
 
 // Rows run from the north, columns from the west.
@@ -29,7 +29,7 @@ function sample(g: Int16Array, cols: number, rows: number, x: number, y: number)
 
 export async function openTerrain(base: string, map: Streamed, get: typeof fetch = fetch): Promise<Terrain> {
   const file = async (name: string) => {
-    const res = await get(`${base}${name}.bin`);
+    const res = await get(`${base}${name}.bin`, { signal: AbortSignal.timeout(20_000) });
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`${res.status} for ${name}`);
     return new Int16Array(await res.arrayBuffer());
@@ -38,17 +38,18 @@ export async function openTerrain(base: string, map: Streamed, get: typeof fetch
   if (!far) throw new Error(`no terrain at ${base}`);
   const farCols = (edge.e - edge.w) * FAR_PER_DEGREE + 1, farRows = (edge.n - edge.s) * FAR_PER_DEGREE + 1, { cols, rows } = blockShape(map);
   // By name, longest unused first. null: all sea, no file.
-  const held = new Map<string, Int16Array | null>(), coming = new Map<string, Promise<void>>();
+  const held = new Map<string, Int16Array | null>(), coming = new Map<string, Promise<boolean>>();
   const corner = (v: number) => Math.floor(v / BLOCK) * BLOCK;
   return {
     at(lat, lon) {
+      if (lon > edge.e) lon -= 360; // 174 E, past the date line
       if (!(lat >= edge.s && lat <= edge.n && lon >= edge.w && lon <= edge.e)) return 0;
       const s = corner(lat), w = corner(lon), g = held.get(blockName(s, w));
       if (g) return sample(g, cols, rows, ((lon - w) / BLOCK) * (cols - 1), ((s + BLOCK - lat) / BLOCK) * (rows - 1));
       return sample(far, farCols, farRows, (lon - edge.w) * FAR_PER_DEGREE, (edge.n - lat) * FAR_PER_DEGREE);
     },
     async near(b) {
-      const want: Promise<void>[] = [];
+      const want: Promise<boolean>[] = [];
       for (let s = corner(Math.max(b.s, edge.s)); s < Math.min(b.n, edge.n); s += BLOCK) for (let w = corner(Math.max(b.w, edge.w)); w < Math.min(b.e, edge.e); w += BLOCK) {
         const name = blockName(s, w), g = held.get(name);
         if (g !== undefined) {
@@ -56,13 +57,14 @@ export async function openTerrain(base: string, map: Streamed, get: typeof fetch
           held.set(name, g);
           continue;
         }
-        if (!coming.has(name)) coming.set(name, file(`terrain/${name}`).then((got) => void held.set(name, got), () => {}).finally(() => coming.delete(name)));
+        if (!coming.has(name)) coming.set(name, file(`terrain/${name}`).then((got) => !!held.set(name, got), () => false).finally(() => coming.delete(name)));
         want.push(coming.get(name)!);
       }
-      await Promise.all(want);
+      const all = (await Promise.all(want)).every(Boolean);
       // What holds no heights costs nothing to keep.
       const full = [...held].filter(([, g]) => g);
       for (const [name] of full.slice(0, Math.max(0, full.length - HELD))) held.delete(name);
+      return all;
     },
   };
 }

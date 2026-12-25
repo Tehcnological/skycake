@@ -62,5 +62,6 @@ test("cells and tiles agree, past the date line too", () => {
   fade[(Math.floor(y) * w + Math.floor(x)) * 2 + 1] = 1;
   assert.equal(onMap(fade, "alaska", holds[0], true), true);
   assert.ok(strengthAt(fade, "alaska", 52.71, 174.11 - 360) > 0.2);
+  assert.equal(strengthAt(fade, "alaska", 52.71, 174.11), strengthAt(fade, "alaska", 52.71, 174.11 - 360));
   assert.equal(strengthAt(fade, "alaska", 10, -150), 0);
 });

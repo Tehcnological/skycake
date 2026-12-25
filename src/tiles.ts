@@ -49,8 +49,8 @@ export function choose(
   const solid = new Set<Draw>();
   const plain = (tile: Tile): Draw => ({ tile, sunk: [false, false, false, false], depth: true, over: false });
 
-  // The finer tiles that showed last frame, up to two zooms down.
-  const finer = (t: Tile, deep = 2): Tile[] =>
+  // The finer tiles that showed last frame, up to three zooms down.
+  const finer = (t: Tile, deep = 3): Tile[] =>
     kids(t).flatMap((k) => {
       const s = slot(k);
       return s?.ready && s.seen ? [k] : deep > 1 ? finer(k, deep - 1) : [];

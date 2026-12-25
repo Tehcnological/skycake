@@ -49,10 +49,10 @@ test("a missing block is asked for once; a failed one again next time", async ()
   await t.near(box(30, -114));
   await t.near(box(30, -114));
   assert.equal(count("30_-114"), 1);
-  await t.near(box(36, -114));
+  assert.equal(await t.near(box(36, -114)), false);
   at(t, 37, -113, 100);
   broken.clear();
-  await t.near(box(36, -114));
+  assert.equal(await t.near(box(36, -114)), true);
   at(t, 37, -113, 7);
   assert.equal(count("36_-114"), 2);
 });

@@ -1,7 +1,7 @@
 // Checks the streamed ground (demo/usa.html) for flashes and holes: the camera steps through the same places twice, once while
 // tiles load over a slow connection and once with everything held, and the two pictures are compared block by block.
 //
-//   npm run build && node scripts/check-ground.mjs [usa] [alaska] [speed]
+//   npm run build && node scripts/check-ground.mjs [usa] [trouble] [alaska] [speed]
 //
 // Needs charts/ (npm run charts) and Chrome; CHROME names it where it isn't in the usual place.
 import { spawn } from "node:child_process";
@@ -30,7 +30,7 @@ const server = createServer((req, res) => {
 }).listen(0, "127.0.0.1");
 await new Promise((go) => server.once("listening", go));
 
-async function open(map) {
+async function open(map, before) {
   const profile = mkdtempSync(join(tmpdir(), "skycake-")), chrome = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", "--enable-gpu", "--ignore-gpu-blocklist", ...(process.platform === "win32" ? ["--use-angle=d3d11"] : []), `--user-data-dir=${profile}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   const port = await new Promise((go) => { let said = ""; chrome.stderr.on("data", (d) => { const m = (said += d).match(/ws:\/\/[^:]+:(\d+)/); if (m) go(m[1]); }); });
   const page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page"), ws = new WebSocket(page.webSocketDebuggerUrl);
@@ -50,6 +50,14 @@ async function open(map) {
   };
   for (const d of ["Runtime", "Network", "Page"]) await send(`${d}.enable`);
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  // window.stall: requests neither finish nor fail. window.down: chart requests fail at once.
+  await send("Page.addScriptToEvaluateOnNewDocument", { source: `${before ?? ""};
+    const real = window.fetch;
+    window.fetch = (url, init) => {
+      if (window.down && /charts|arcgis/.test(url)) return Promise.reject(new TypeError("down"));
+      if (window.stall) return new Promise((_, no) => init?.signal?.addEventListener("abort", () => no(init.signal.reason)));
+      return real(url, init);
+    };` });
   await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/demo/usa.html?map=${map}` });
   for (let i = 0; i < 120 && !(await run("return !!window.test")); i++) await sleep(250);
   // The picture as 26 by 56 brightness averages: blocks, not lettering, so sharpening alone barely moves them.
@@ -120,6 +128,42 @@ async function blocked() {
   console.log(`connection drops for 5 s of dragging: ${dark} blocks went dark, everything there ${(back / 1000).toFixed(1)} s after it returned`);
   await p.close();
 }
+const result = (name, ok, said) => {
+  if (!ok) failures.push(name);
+  console.log(`${name}: ${said}`);
+};
+// A phone takes the graphics card back while another app is in front.
+async function lost() {
+  const p = await open("usa");
+  const [before, after] = await p.run(`
+    test.look(38, -100, 200, 60); await test.idle(20000);
+    const dark = () => blocks().filter((v) => v < 40).length, was = dark(), gl = test.renderer.getContext().getExtension("WEBGL_lose_context");
+    gl.loseContext(); await new Promise((r) => setTimeout(r, 500)); gl.restoreContext(); await new Promise((r) => setTimeout(r, 500));
+    await test.idle(20000);
+    return [was, dark()];`);
+  result("graphics card taken back", after <= before, `${before} dark blocks before, ${after} after`);
+  await p.close();
+}
+async function stalled() {
+  const p = await open("usa");
+  const ok = await p.run(`
+    test.look(38, -100, 200, 60); await test.idle(20000);
+    window.stall = true; test.look(33, -112, 150, 60); await new Promise((r) => setTimeout(r, 1500)); window.stall = false;
+    return await test.idle(30000);`);
+  result("connection stalls", ok, ok ? "loads again once it returns" : "never loads again");
+  await p.close();
+}
+async function down() {
+  const p = await open("usa", "window.down = true");
+  const [land, sharp] = await p.run(`
+    await new Promise((r) => setTimeout(r, 3000));
+    const land = blocks().filter((v) => v > 200).length;
+    window.down = false;
+    await test.idle(20000);
+    return [land, blocks().filter((v) => v > 40 && v < 235).length];`);
+  result("chart site down at opening", land > 100 && sharp > 100, `${land} blocks of plain land and water, then ${sharp} of chart when it returns`);
+  await p.close();
+}
 async function speed() {
   const p = await open("usa");
   await p.send("Emulation.setCPUThrottlingRate", { rate: 4 });
@@ -135,6 +179,7 @@ async function speed() {
 const want = process.argv.slice(2);
 const has = (k) => !want.length || want.includes(k);
 if (has("usa")) await Promise.all([...Object.entries(ROUTES.usa).map(([n, r]) => route("usa", n, r)), blocked()]);
+if (has("trouble")) await Promise.all([lost(), stalled(), down()]);
 if (has("alaska")) await Promise.all(Object.entries(ROUTES.alaska).map(([n, r]) => route("alaska", n, r)));
 if (has("speed")) await speed(); // alone, so nothing else slows it
 server.close();

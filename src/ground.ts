@@ -15,7 +15,7 @@ const SIZE = 512;
 const FADE_IN = 0.22; // seconds
 const DOWNLOADS = 10; // at once
 const UPLOADS = 3, UPLOAD_MS = 3; // tiles built in a frame, and the time after which no more are started
-const RETRY = 2000; // ms
+const RETRY = 2000, STALLED = 20_000; // ms
 const HELD = 110, IDLE_LOAD = 20, IDLE_HELD = 60; // tiles; frames
 const AHEAD = 28; // frames a drag or glide is followed on, to load where it is going
 const WATER = new THREE.Color("rgb(214, 231, 247)"), PAPER = new THREE.Color(1, 1, 1);
@@ -36,7 +36,10 @@ type Held = Slot & {
   size: number;
   mesh?: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   sunk: { value: THREE.Vector4 };
+  image?: ImageBitmap;
   loading?: AbortController;
+  /** Drawn as plain land and water because its chart didn't come; still asked for. */
+  paper: boolean;
   /** Not to be asked for again before this time. */
   wait: number;
   /** The frame it was last wanted in. */
@@ -47,9 +50,15 @@ type Held = Slot & {
 export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: THREE.Group; projection: Projection; charts: string; map: Streamed; terrain: Terrain; fade: Uint8Array; changed: () => void }): Promise<Ground> {
   const { renderer, world, projection, map, terrain, fade } = o;
   const { x0, y0, finest } = WINDOW[map];
-  const res = await fetch(`${o.charts}index.json`);
-  if (!res.ok) throw new Error(`${res.status} for the chart index`);
-  const own = new Set(((await res.json()) as { tiles: string[] }).tiles);
+  // The names of the map's own tiles, asked for again with the next tile if they don't come.
+  let own: Promise<Set<string>> | undefined;
+  const names = () => (own ??= fetch(`${o.charts}index.json`, { signal: AbortSignal.timeout(STALLED) }).then(async (r) => {
+    if (!r.ok) throw new Error(`${r.status} for the chart index`);
+    return new Set(((await r.json()) as { tiles: string[] }).tiles);
+  }).catch((e) => {
+    own = undefined;
+    throw e;
+  }));
 
   const { w, h } = fadeSize(map);
   const fadeMap = new THREE.DataTexture(fade, w, h, THREE.RGFormat);
@@ -70,7 +79,7 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
       const n = 2 ** tile.z, lat = latAt(tile.y + 0.5, tile.z), lon = ((tile.x + 0.5) / n) * 360 - 180;
       // Shares of the picture nothing shows on are known at once.
       const blank = !onMap(fade, map, tile);
-      tiles.set(k, (t = { tile, center: projection.toMap(lat, lon), size: tileSize(tile), ready: blank, blank, shown: 0, seen: false, sunk: { value: new THREE.Vector4() }, wait: 0, used: frame }));
+      tiles.set(k, (t = { tile, center: projection.toMap(lat, lon), size: tileSize(tile), ready: blank, blank, shown: 0, seen: false, sunk: { value: new THREE.Vector4() }, paper: false, wait: 0, used: frame }));
     }
     t.used = frame;
     return t;
@@ -143,7 +152,7 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
     return createImageBitmap(await r.blob(), turned ? { imageOrientation: "flipY" } : undefined);
   };
   const chart = async ({ z, x, y }: Tile, signal: AbortSignal): Promise<ImageBitmap | null> => {
-    if (z <= finest) return own.has(key({ z, x, y })) ? picture(`${o.charts}${z}/${x}/${y}.webp`, signal, true) : null;
+    if (z <= finest) return (await names()).has(key({ z, x, y })) ? picture(`${o.charts}${z}/${x}/${y}.webp`, signal, true) : null;
     if (!onMap(fade, map, { z, x, y }, true)) return null;
     const n = 2 ** (FAA_ZOOM - z), side = SIZE / n, world2 = 2 ** FAA_ZOOM;
     const canvas = new OffscreenCanvas(SIZE, SIZE), g = canvas.getContext("2d")!;
@@ -160,17 +169,32 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
   };
   const load = async (t: Held) => {
     const stop = (t.loading = new AbortController());
+    // A dead connection may neither answer nor fail; its place goes to another tile.
+    let late = false;
+    const timer = setTimeout(() => {
+      late = true;
+      stop.abort();
+    }, STALLED);
     downloads++;
     try {
-      const [image] = await Promise.all([chart(t.tile, stop.signal), t.tile.z >= 8 ? terrain.near(box(t.tile)) : null]);
-      if (gone) image?.close();
-      else arrived.push({ t, image });
+      const ground = t.tile.z >= 8 ? terrain.near(box(t.tile)) : true, image = await chart(t.tile, stop.signal);
+      if (gone || !(await ground)) {
+        image?.close();
+        throw new Error("no ground heights");
+      }
+      arrived.push({ t, image });
     } catch {
       t.loading = undefined;
-      if (!stop.signal.aborted) t.wait = performance.now() + RETRY;
+      if (late || !stop.signal.aborted) t.wait = performance.now() + RETRY;
+      // The whole map's own tiles: with nothing coarser to show, plain land and water stand in.
+      if (!gone && t.tile.z === top[0].z && !t.mesh) {
+        t.paper = true;
+        arrived.push({ t, image: null });
+      }
     }
+    clearTimeout(timer);
     downloads--;
-    o.changed();
+    if (!gone) o.changed();
   };
   const finish = ({ t, image }: (typeof arrived)[number]) => {
     t.loading = undefined;
@@ -178,8 +202,9 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
       image?.close();
       return;
     }
-    const m = material(t);
+    const m = t.mesh?.material ?? material(t);
     if (image) {
+      t.image = image;
       const texture = new THREE.Texture(image);
       texture.flipY = false;
       texture.colorSpace = THREE.SRGBColorSpace;
@@ -187,6 +212,10 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
       texture.needsUpdate = true;
       texture.onUpdate = () => image.close();
       m.map = texture;
+    }
+    if (t.mesh) {
+      t.paper = false;
+      return;
     }
     t.mesh = new THREE.Mesh(shape(t), m);
     t.mesh.position.set(t.center[0], 0, t.center[1]);
@@ -201,9 +230,17 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
       t.mesh.geometry.dispose();
       if (t.mesh.material.map !== none) t.mesh.material.map?.dispose();
       t.mesh.material.dispose();
+      t.image?.close();
     }
     tiles.delete(key(t.tile));
   };
+
+  // A phone may take the graphics card back while another app is in front. The pictures went with it: load them again.
+  const restored = () => {
+    for (const t of [...tiles.values()]) if (t.mesh) drop(t);
+    o.changed();
+  };
+  renderer.domElement.addEventListener("webglcontextrestored", restored);
 
   // ---- Choosing.
   const frustum = new THREE.Frustum(), matrix = new THREE.Matrix4(), ball = new THREE.Sphere(), eye = new THREE.Vector3(), size = new THREE.Vector2();
@@ -243,6 +280,7 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
         t.sunk.value.set(...(d.sunk.map(Number) as [number, number, number, number]));
         t.mesh!.material.opacity = t.shown;
         t.mesh!.material.depthWrite = d.depth;
+        if (t.paper) wanted.push({ tile: d.tile, pri: 0 });
       }
       for (const t of tiles.values()) {
         t.seen = on.has(t);
@@ -254,7 +292,7 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
       let waiting = false;
       for (const { tile } of wanted) {
         const t = held(tile);
-        if (t.ready || t.loading) continue;
+        if ((t.ready && !t.paper) || t.loading) continue;
         waiting = true;
         if (downloads >= DOWNLOADS) break;
         if (t.wait <= now) void load(t);
@@ -281,6 +319,7 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
     levels: () => new Map([...tiles].filter(([, t]) => t.seen).map(([k, t]) => [k, t.shown])),
     dispose() {
       gone = true;
+      renderer.domElement.removeEventListener("webglcontextrestored", restored);
       for (const t of [...tiles.values()]) {
         t.loading?.abort();
         drop(t);

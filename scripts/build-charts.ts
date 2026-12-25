@@ -21,6 +21,13 @@ const STATES = `https://carto.nationalmap.gov/arcgis/rest/services/govunits/MapS
 const DAY = 86_400_000;
 const edition = new Date(Date.UTC(2026, 9, 29) + Math.floor((Date.now() - Date.UTC(2026, 9, 29)) / (56 * DAY)) * 56 * DAY).toISOString().slice(0, 10);
 const SIZE = 512;
+// The FAA changes its tiles a day or more off the edition's date, so what a run keeps goes by when they changed.
+const changed = async () => {
+  const at = (await fetch(`${FAA}/12/1650/772`, { signal: AbortSignal.timeout(30_000) })).headers.get("last-modified");
+  if (!at) throw new Error("the FAA's tiles carry no date");
+  return at;
+};
+const stamp = await changed();
 
 /** At most n of these at once, in the order asked. */
 function limit(n: number) {
@@ -65,16 +72,17 @@ async function shrink(parts: { input: Buffer; raw?: typeof raw; i: number; j: nu
   return sharp(whole, { raw: { width: side, height: side, channels: 4 } }).resize(SIZE, SIZE, { kernel: "lanczos3" }).raw().toBuffer();
 }
 
-const states: number[][][] = ((await (await fetch(STATES)).json()) as { features: { geometry?: { rings: number[][][] } }[] }).features.flatMap((f) => f.geometry?.rings ?? []);
-if (states.length < 100) throw new Error("the USGS state outlines came back short");
+const outlines = (await (await fetch(STATES)).json()) as { features: { geometry?: { rings: number[][][] } }[]; exceededTransferLimit?: boolean };
+if (outlines.features.length < 56 || outlines.exceededTransferLimit) throw new Error("the USGS state outlines came back short"); // states, DC and territories
+const states = outlines.features.flatMap((f) => f.geometry?.rings ?? []);
 
 for (const map of process.argv.slice(2) as Streamed[]) {
   if (!(map in WINDOW)) throw new Error(`no map ${map}: usa or alaska`);
   const { x0, x1, y0, y1, finest } = WINDOW[map], { w, h } = fadeSize(map), OUT = join(ROOT, "charts", map);
   const started = Date.now();
-  if (existsSync(join(OUT, "edition")) && (await readFile(join(OUT, "edition"), "utf8")) !== edition) await rm(OUT, { recursive: true });
+  if (existsSync(join(OUT, "edition")) && (await readFile(join(OUT, "edition"), "utf8")) !== stamp) await rm(OUT, { recursive: true });
   await mkdir(OUT, { recursive: true });
-  await writeFile(join(OUT, "edition"), edition);
+  await writeFile(join(OUT, "edition"), stamp);
 
   // Land, from the state outlines. Those past the date line are drawn again a turn to the west.
   const canvas = createCanvas(w, h), g = canvas.getContext("2d");
@@ -112,10 +120,11 @@ for (const map of process.argv.slice(2) as Streamed[]) {
   let made = 0, kept = 0;
   const wanted = new Set<string>();
   const charted = (t: Tile): boolean => (t.z >= 8 ? held.has(key({ z: 8, x: t.x >> (t.z - 8), y: t.y >> (t.z - 8) })) : kids(t).some(charted));
-  const make = async (t: Tile): Promise<Pixels | null> => {
+  // fresh: written in this run, so the coarser tile over it must be too.
+  const make = async (t: Tile): Promise<{ px: Pixels; fresh: boolean } | null> => {
     if (!onMap(fade, map, t, true) || !charted(t)) return null;
     const file = join(OUT, `${key(t)}.webp`);
-    let px: Pixels;
+    let px: Pixels, fresh = !existsSync(file);
     if (t.z === finest) {
       const got = await leaf(async () => {
         if (existsSync(file)) return kept++, sharp(file).ensureAlpha().raw().toBuffer();
@@ -126,23 +135,25 @@ for (const map of process.argv.slice(2) as Streamed[]) {
       if (!got) return null;
       px = got;
     } else {
-      const parts = await Promise.all(kids(t).map(async (k, n) => ({ input: await make(k), raw, i: n % 2, j: n >> 1 })));
-      const there = parts.filter((p): p is typeof p & { input: Buffer } => !!p.input);
+      const parts = await Promise.all(kids(t).map(async (k, n) => ({ got: await make(k), raw, i: n % 2, j: n >> 1 })));
+      const there = parts.flatMap(({ got, ...p }) => (got ? [{ ...p, input: got.px, fresh: got.fresh }] : []));
       if (!there.length) return null;
+      fresh ||= there.some((p) => p.fresh);
       px = await cpu(() => shrink(there, 2, SIZE));
     }
     wanted.add(key(t));
-    if (!existsSync(file)) {
+    if (fresh) {
       await mkdir(dirname(file), { recursive: true });
       // Whole or not at all: a run stopped here would leave half a picture for the next to keep.
       await writeFile(`${file}.part`, await cpu(() => sharp(px, { raw }).webp({ quality: 82, smartSubsample: true }).toBuffer()));
       await rename(`${file}.part`, file);
       if (++made % 500 === 0) console.log(`${map}: ${made} tiles, ${Math.round((Date.now() - started) / 1000)} s`);
     }
-    return px;
+    return { px, fresh };
   };
   for (const t of roots(map)) await make(t);
 
+  if ((await changed()) !== stamp) throw new Error("the FAA's tiles changed during the build: run it again");
   // Left from a run before the fade changed.
   for (const f of await readdir(OUT, { recursive: true })) if (f.endsWith(".part") || (f.endsWith(".webp") && !wanted.has(f.replaceAll("\\", "/").slice(0, -5)))) await rm(join(OUT, f));
   const tiles = [...wanted].sort();

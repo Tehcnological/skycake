@@ -31,13 +31,13 @@
   const ground = await streamGround({ renderer, world, projection, charts: query.get("charts") ?? `/charts/${map}/`, map, terrain, fade, changed: () => {} });
 
   // The view: a point on the map, NM; the camera's distance from it, NM; tilt and azimuth, degrees.
-  const [x0, z0] = map === "usa" ? projection.toMap(37.6, -96) : projection.toMap(62.5, -156);
+  const [x0, z0] = map === "usa" ? projection.toMap(37.6, -96) : projection.toMap(59.5, -163);
   const view = { x: x0, z: z0, dist: 0, tilt: 75, az: 0 };
   let farthest = 0;
   const fit = () => {
     renderer.setSize(innerWidth, innerHeight);
     camera.aspect = innerWidth / innerHeight;
-    const [wide, high] = map === "usa" ? [2750, 1900] : [2150, 1500], t = 2 * Math.tan((18 * Math.PI) / 180), was = view.dist === farthest;
+    const [wide, high] = map === "usa" ? [2750, 1900] : [2500, 1600], t = 2 * Math.tan((18 * Math.PI) / 180), was = view.dist === farthest;
     farthest = Math.max(wide / t / camera.aspect, high / t);
     if (was || view.dist > farthest) view.dist = farthest;
   };

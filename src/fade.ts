@@ -25,7 +25,8 @@ export function cellAt(map: Streamed, lat: number, lon: number): [x: number, y: 
 
 /** How strongly the map shows at a place, 0 to 1, evenly between cells as the graphics card samples it. */
 export function strengthAt(fade: Uint8Array, map: Streamed, lat: number, lon: number): number {
-  const { w, h } = fadeSize(map), [cx, cy] = cellAt(map, lat, lon), x = cx - 0.5, y = cy - 0.5;
+  // Places past the date line may come as 174 E.
+  const { w, h } = fadeSize(map), [cx, cy] = cellAt(map, lat, (lon / 360 + 0.5) * 128 > WINDOW[map].x1 ? lon - 360 : lon), x = cx - 0.5, y = cy - 0.5;
   if (!(x > 0 && y > 0 && x < w - 1 && y < h - 1)) return 0;
   const i = Math.floor(x), j = Math.floor(y), a = x - i, b = y - j, at = (p: number, q: number) => fade[((j + q) * w + i + p) * 2];
   return ((at(0, 0) * (1 - a) + at(1, 0) * a) * (1 - b) + (at(0, 1) * (1 - a) + at(1, 1) * a) * b) / 255;

@@ -15,7 +15,7 @@ export declare const blockName: (s: number, w: number) => string;
 export type Terrain = {
     /** Feet, evenly between the points of the finest grid held; 0 off the map. */
     at(lat: number, lon: number): number;
-    /** Loads the blocks under a box. Never fails: ground that didn't come keeps the coarse grid and is asked for again next time. */
-    near(b: Bounds): Promise<void>;
+    /** Loads the blocks under a box. False when one didn't come: that ground keeps the coarse grid, and is asked for again next time. */
+    near(b: Bounds): Promise<boolean>;
 };
 export declare function openTerrain(base: string, map: Streamed, get?: typeof fetch): Promise<Terrain>;

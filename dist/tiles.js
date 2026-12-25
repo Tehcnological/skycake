@@ -21,8 +21,8 @@ export function choose(roots, view, slot, { split = 614, max = 11 } = {}) {
     // Drawn at full strength from the first frame, whatever it lies on: finer tiles stand on it or it replaces them.
     const solid = new Set();
     const plain = (tile) => ({ tile, sunk: [false, false, false, false], depth: true, over: false });
-    // The finer tiles that showed last frame, up to two zooms down.
-    const finer = (t, deep = 2) => kids(t).flatMap((k) => {
+    // The finer tiles that showed last frame, up to three zooms down.
+    const finer = (t, deep = 3) => kids(t).flatMap((k) => {
         const s = slot(k);
         return s?.ready && s.seen ? [k] : deep > 1 ? finer(k, deep - 1) : [];
     });

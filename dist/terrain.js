@@ -15,7 +15,7 @@ function sample(g, cols, rows, x, y) {
 }
 export async function openTerrain(base, map, get = fetch) {
     const file = async (name) => {
-        const res = await get(`${base}${name}.bin`);
+        const res = await get(`${base}${name}.bin`, { signal: AbortSignal.timeout(20_000) });
         if (res.status === 404)
             return null;
         if (!res.ok)
@@ -31,6 +31,8 @@ export async function openTerrain(base, map, get = fetch) {
     const corner = (v) => Math.floor(v / BLOCK) * BLOCK;
     return {
         at(lat, lon) {
+            if (lon > edge.e)
+                lon -= 360; // 174 E, past the date line
             if (!(lat >= edge.s && lat <= edge.n && lon >= edge.w && lon <= edge.e))
                 return 0;
             const s = corner(lat), w = corner(lon), g = held.get(blockName(s, w));
@@ -49,14 +51,15 @@ export async function openTerrain(base, map, get = fetch) {
                         continue;
                     }
                     if (!coming.has(name))
-                        coming.set(name, file(`terrain/${name}`).then((got) => void held.set(name, got), () => { }).finally(() => coming.delete(name)));
+                        coming.set(name, file(`terrain/${name}`).then((got) => !!held.set(name, got), () => false).finally(() => coming.delete(name)));
                     want.push(coming.get(name));
                 }
-            await Promise.all(want);
+            const all = (await Promise.all(want)).every(Boolean);
             // What holds no heights costs nothing to keep.
             const full = [...held].filter(([, g]) => g);
             for (const [name] of full.slice(0, Math.max(0, full.length - HELD)))
                 held.delete(name);
+            return all;
         },
     };
 }
