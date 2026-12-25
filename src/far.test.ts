@@ -18,7 +18,7 @@ test("thin keeps the shape and drops what is too close to see", () => {
 });
 
 test("a layer draws the areas asked for and no others", () => {
-  const layer = farLayer([{ area: area("a"), rings: [square(0, 0, 4)] }, { area: area("b"), rings: [square(100, 0, 4)] }], { color: 1, roof: 0.1, wall: 0.2, walls: true }, () => 0, () => 1, () => {});
+  const layer = farLayer([{ area: area("a"), rings: [square(0, 0, 4)] }, { area: area("b"), rings: [square(100, 0, 4)] }], { color: 1, roof: 0.1, wall: 0.2, walls: true, over: true }, () => 0, () => 1, () => {});
   const [roof, side, line] = layer.group.children as [THREE.Mesh, THREE.Mesh, THREE.LineSegments];
   const at = (o: THREE.Mesh | THREE.LineSegments, n: number) => {
     const all = [...o.geometry.index!.array], out = [];
@@ -40,6 +40,12 @@ test("a layer draws the areas asked for and no others", () => {
 });
 
 test("a type that is only a line has no fill to take pixels from others", () => {
-  const layer = farLayer([{ area: area("veil"), rings: [square(0, 0, 4)] }], { color: 1, roof: 0, wall: 0, walls: false }, () => 0, () => 1, () => {});
+  const layer = farLayer([{ area: area("veil"), rings: [square(0, 0, 4)] }], { color: 1, roof: 0, wall: 0, walls: false, over: false }, () => 0, () => 1, () => {});
   assert.deepEqual(layer.group.children.map((o) => o.type), ["LineSegments"]);
+});
+
+test("a solid type finds its nearest surface before it draws; a see-through one lies over the rest", () => {
+  const orders = (over: boolean) => farLayer([{ area: area("a"), rings: [square(0, 0, 4)] }], { color: 1, roof: 0.1, wall: 0.2, walls: true, over }, () => 0, () => 1, () => {}).group.children.map((o) => o.renderOrder);
+  assert.deepEqual(orders(false), [1, 1, 2, 2, 0]);
+  assert.deepEqual(orders(true), [3, 3, 0]);
 });

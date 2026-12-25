@@ -12,6 +12,18 @@ function groups(a, match, limit = Infinity) {
     }
     return out;
 }
+/** Airports with procedures that the query names: the id first (IWA finds KIWA), then a name with every word of it. */
+export function findAirports(query, airports, limit = 8) {
+    const q = query.trim().toUpperCase(), words = q.split(/[^A-Z0-9]+/).filter(Boolean);
+    if (q.length < 2 || !words.length)
+        return [];
+    const rank = (a) => {
+        const id = a.id === q || a.id === `K${q}` ? 0 : a.id.startsWith(q) || a.id.startsWith(`K${q}`) ? 1 : 9;
+        const name = a.name.toUpperCase(), parts = name.split(/[^A-Z0-9]+/);
+        return Math.min(id, name.startsWith(q) ? 2 : words.every((w) => parts.some((p) => p.startsWith(w))) ? 3 : 9);
+    };
+    return airports.filter((a) => a.procedures.length).map((a) => ({ a, r: rank(a) })).filter((x) => x.r < 9).sort((x, y) => x.r - y.r).slice(0, limit).map((x) => x.a);
+}
 /** Procedures whose name contains the query, at most `limit` across all airports. */
 export function search(query, airports, limit = 30) {
     const q = squash(query);

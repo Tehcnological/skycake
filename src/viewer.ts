@@ -245,7 +245,7 @@ export async function build(
   controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
   controls.screenSpacePanning = false;
   controls.zoomToCursor = true;
-  controls.zoomSpeed = 3; // a wheel notch zooms by a seventh
+  controls.enablePan = false; // a plain drag is slide()'s, below: it keeps the ground under the pointer at any tilt
   controls.touches = { ONE: null, TWO: null }; // touch is handled below, as on a maps app
   let dirty = true;
   controls.addEventListener("change", () => (dirty = true));
@@ -346,7 +346,7 @@ export async function build(
     return new Uint8Array(await r.arrayBuffer());
   };
   const fadeBytes = terrain && (await fadeOf());
-  const streamed = terrain && fadeBytes && (await streamGround({ renderer, world, projection: projectionOf(data), charts: data.charts.sectional, map: data.projection!, terrain, fade: fadeBytes, changed: () => (dirty = true) }));
+  const streamed = terrain && fadeBytes && (await streamGround({ renderer, world, projection: projectionOf(data), charts: { sectional: data.charts.sectional, low: data.charts.low }, map: data.projection!, terrain, fade: fadeBytes, changed: () => (dirty = true) }));
   // Airspace ends where the map does.
   const dress = streamed ? edgeFade(middle as [number, number], [width, depth], (x, z) => streamed.strength(...toLatLon(x, z))) : () => {};
   await step("airspace");
@@ -385,7 +385,7 @@ export async function build(
   // The IFR charts load when first picked. The chart on screen stays until the new one is ready, and the latest pick wins.
   let chartTicket = 0;
   const showChart = async (name: ChartName) => {
-    if (country) return; // shortcut: maps have the sectional alone until their other charts are built
+    if (streamed) return streamed.setChart(name === "low" ? "low" : "sectional"); // shortcut: no TAC on the maps until its tiles are built
     const mine = ++chartTicket;
     const over = name === "tac" ? tac : name === "area" ? area : undefined;
     let base, overTex;
@@ -812,7 +812,7 @@ export async function build(
     const from = (l: Live) => !l.clear && (l.goal === 1 || l.t > 0) && inMode(l);
     for (const kind of new Set(lives.filter((l) => !far.has(l.area.kind) && from(l)).map((l) => l.area.kind))) {
       const s = STYLE[kind], flat = kind === "DC60", lines = flat || kind === "MODEC";
-      const layer = farLayer(lives.filter((l) => l.area.kind === kind).map((l) => ({ area: l.area, rings: l.rings })), { color: s.color, roof: lines ? 0 : s.roof, wall: lines ? 0 : s.wall, walls: s.walls && !lines },
+      const layer = farLayer(lives.filter((l) => l.area.kind === kind).map((l) => ({ area: l.area, rings: l.rings })), { color: s.color, roof: lines ? 0 : s.roof, wall: lines ? 0 : s.wall, walls: s.walls && !lines, over: !!s.over },
         (a) => nm(Math.max(a.floor, a.ground ?? 0)),
         (a, x, z) => (flat ? groundAt(x, z) + nm(100) : kind === "EFLOOR" ? nm(a.floor) : s.walls ? nm(a.ceiling) : groundAt(x, z) + nm(a.floor - (a.ground ?? 0))), dress);
       far.set(kind, layer);
@@ -882,6 +882,9 @@ export async function build(
     fly = glide = null;
     framed = null;
     free = true;
+    // What the label names moves away from under it.
+    label(null, 0, 0);
+    picked = null;
     host.dispatchEvent(new CustomEvent("skycake-moved", { bubbles: true }));
   };
   controls.addEventListener("start", takeOver);
@@ -1219,10 +1222,20 @@ export async function build(
   };
   el3d.addEventListener("pointerover", usePointer);
   el3d.addEventListener("pointerdown", usePointer, { capture: true });
-  el3d.addEventListener("wheel", (e) => {
+  // The wheel zooms about the ground under the pointer. Taken before OrbitControls sees it.
+  host.addEventListener("wheel", (e) => {
+    // Over a tag too: it lies on the map.
+    if (e.target !== el3d && !tagBox.contains(e.target as Node)) return;
+    e.preventDefault();
+    e.stopPropagation();
     glide = null;
-    if (host.hasAttribute("data-pen")) e.preventDefault();
-  }, { passive: false });
+    if (host.hasAttribute("data-pen")) return;
+    // Lines or pages where a browser counts so; a trackpad's pinch comes with ctrl and small steps.
+    const by = THREE.MathUtils.clamp(e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1) * (e.ctrlKey ? 10 : 1), -300, 300);
+    takeOver();
+    about(groundUnder(at(e)) ?? controls.target.clone(), Math.exp(by * 0.0015));
+    touchMoved();
+  }, { capture: true, passive: false });
   el3d.addEventListener("pointermove", (e) => {
     usePointer(e);
     if (e.pointerType === "mouse" && !e.buttons) {
@@ -1261,6 +1274,7 @@ export async function build(
     }
     if (e.pointerType !== "touch") {
       most = 1;
+      held = e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey ? at(e) : null;
       return;
     }
     fingers.set(e.pointerId, at(e));
@@ -1269,6 +1283,8 @@ export async function build(
     // Every finger's lift must reach the view, even over the tab bar, or it stays counted as down.
     el3d.setPointerCapture(e.pointerId);
   });
+  /** Where the mouse or pen holding the map was last. */
+  let held: Pt | null = null;
   const UP = new THREE.Vector3(0, 1, 0);
   const drag = flick();
   // The spot on the ground under a point on screen. Near the horizon a finger has none to hold.
@@ -1298,6 +1314,12 @@ export async function build(
     controls.target.add(shift);
     return shift;
   };
+  /** Brings the view nearer to a spot (scale under 1) or farther, and turns it about it. */
+  const about = (p: THREE.Vector3, by: number, turn = 0) => {
+    const off = camera.position.distanceTo(controls.target);
+    const scale = THREE.MathUtils.clamp(off * by, controls.minDistance, controls.maxDistance) / off;
+    for (const q of [camera.position, controls.target]) q.sub(p).multiplyScalar(scale).applyAxisAngle(UP, turn).add(p);
+  };
   const touchMoved = () => {
     label(null, 0, 0);
     keepOnChart();
@@ -1322,14 +1344,24 @@ export async function build(
         slide(step.from, step.mid);
         camera.updateMatrixWorld();
       }
-      const p = groundUnder(step.mid) ?? controls.target.clone();
-      const off = camera.position.distanceTo(controls.target);
-      const scale = THREE.MathUtils.clamp(off / step.zoom, controls.minDistance, controls.maxDistance) / off;
-      for (const q of [camera.position, controls.target]) q.sub(p).multiplyScalar(scale).applyAxisAngle(UP, step.twist).add(p);
+      about(groundUnder(step.mid) ?? controls.target.clone(), 1 / step.zoom, step.twist);
     }
     touchMoved();
   };
   el3d.addEventListener("pointermove", (e) => {
+    if (held && e.pointerType !== "touch" && e.buttons & 1) {
+      const now = at(e);
+      if (host.hasAttribute("data-held") || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 3) {
+        if (!host.hasAttribute("data-held")) {
+          host.toggleAttribute("data-held", true);
+          takeOver();
+        }
+        slide(held, now);
+        held = now;
+        touchMoved();
+      }
+      return;
+    }
     const was = fingers.get(e.pointerId);
     if (!was) return;
     const now = at(e);
@@ -1379,6 +1411,10 @@ export async function build(
     picked = l;
     tell(l, e);
   };
+  for (const type of ["pointerup", "pointercancel"] as const) el3d.addEventListener(type, () => {
+    held = null;
+    host.removeAttribute("data-held");
+  });
   el3d.addEventListener("pointerup", (e) => {
     const touch = fingers.delete(e.pointerId);
     regrip();
@@ -1747,7 +1783,24 @@ export async function build(
       prop.rotation.z += dt * 40;
       dirty = true;
     }
-    if (free) keepOnChart();
+    if (free) {
+      keepOnChart();
+      // On a country's map the view turns about the ground itself, mountains included.
+      if (country) {
+        const rise = (groundAt(controls.target.x, controls.target.z) * world.scale.y - controls.target.y) * Math.min(1, dt * 10);
+        if (Math.abs(rise) > 1e-4) {
+          controls.target.y += rise;
+          camera.position.y += rise;
+          dirty = true;
+        }
+      }
+      // Never under the ground.
+      const least = (groundAt(camera.position.x, camera.position.z) + nm(700)) * world.scale.y;
+      if (camera.position.y < least) {
+        camera.position.y = least;
+        dirty = true;
+      }
+    }
     controls.update();
     if (streamed) {
       const d = camera.position.distanceTo(controls.target);

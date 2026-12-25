@@ -4,7 +4,9 @@
 import * as THREE from "three";
 import { WINDOW, onMap, fadeSize, roots, strengthAt } from "./fade.js";
 import { box, choose, key, latAt, tileSize } from "./tiles.js";
-const FAA = "https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services/VFR_Sectional/MapServer/tile";
+const FAA = "https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services";
+/** The charts a map can wear, and the FAA service each comes from close up. */
+const SERVICE = { sectional: "VFR_Sectional", low: "IFR_AreaLow" };
 const FT_PER_NM = 6076.12;
 /** The finest zoom drawn. Past our own tiles it comes from the FAA's zoom 12, the only one it doesn't shrink by dropping pixels. */
 const MAX = 11, FAA_ZOOM = 12;
@@ -16,13 +18,14 @@ const RETRY = 2000, STALLED = 20_000; // ms
 const HELD = 110, IDLE_LOAD = 20, IDLE_HELD = 60; // tiles; frames
 const AHEAD = 28; // frames a drag or glide is followed on, to load where it is going
 const WATER = new THREE.Color("rgb(214, 231, 247)"), PAPER = new THREE.Color(1, 1, 1);
-/** charts: the address of the map's own tiles, ending in a slash. changed: called when something arrived and a frame is due. */
+/** charts: the addresses of the map's own tiles, ending in a slash; the sectional shows first. changed: called when something arrived and a frame is due. */
 export async function streamGround(o) {
     const { renderer, world, projection, map, terrain, fade } = o;
     const { x0, y0, finest } = WINDOW[map];
     // The names of the map's own tiles, asked for again with the next tile if they don't come.
+    let worn = "sectional", base = o.charts.sectional;
     let own;
-    const names = () => (own ??= fetch(`${o.charts}index.json`, { signal: AbortSignal.timeout(STALLED) }).then(async (r) => {
+    const names = () => (own ??= fetch(`${base}index.json`, { signal: AbortSignal.timeout(STALLED) }).then(async (r) => {
         if (!r.ok)
             throw new Error(`${r.status} for the chart index`);
         return new Set((await r.json()).tiles);
@@ -122,15 +125,15 @@ export async function streamGround(o) {
     };
     const chart = async ({ z, x, y }, signal) => {
         if (z <= finest)
-            return (await names()).has(key({ z, x, y })) ? picture(`${o.charts}${z}/${x}/${y}.webp`, signal, true) : null;
+            return (await names()).has(key({ z, x, y })) ? picture(`${base}${z}/${x}/${y}.webp`, signal, true) : null;
         if (!onMap(fade, map, { z, x, y }, true))
             return null;
-        const n = 2 ** (FAA_ZOOM - z), side = SIZE / n, world2 = 2 ** FAA_ZOOM;
+        const n = 2 ** (FAA_ZOOM - z), side = SIZE / n, world2 = 2 ** FAA_ZOOM, from = worn;
         const canvas = new OffscreenCanvas(SIZE, SIZE), g = canvas.getContext("2d");
         g.imageSmoothingQuality = "high";
         g.setTransform(1, 0, 0, -1, 0, SIZE); // upside down, as WebGL reads it
         const got = await Promise.all(Array.from({ length: n * n }, async (_, k) => {
-            const i = k % n, j = Math.floor(k / n), part = await picture(`${FAA}/${FAA_ZOOM}/${y * n + j}/${(((x * n + i) % world2) + world2) % world2}`, signal, false);
+            const i = k % n, j = Math.floor(k / n), part = await picture(`${FAA}/${SERVICE[from]}/MapServer/tile/${FAA_ZOOM}/${y * n + j}/${(((x * n + i) % world2) + world2) % world2}`, signal, false);
             if (!part)
                 return false;
             g.drawImage(part, i * side, j * side, side, side);
@@ -148,13 +151,14 @@ export async function streamGround(o) {
             stop.abort();
         }, STALLED);
         downloads++;
+        const asked = worn;
         try {
             const ground = t.tile.z >= 8 ? terrain.near(box(t.tile)) : true, image = await chart(t.tile, stop.signal);
-            if (gone || !(await ground)) {
+            if (gone || !(await ground) || asked !== worn) {
                 image?.close();
                 throw new Error("no ground heights");
             }
-            arrived.push({ t, image });
+            arrived.push({ t, image, worn: asked });
         }
         catch {
             t.loading = undefined;
@@ -163,7 +167,7 @@ export async function streamGround(o) {
             // The whole map's own tiles: with nothing coarser to show, plain land and water stand in.
             if (!gone && t.tile.z === top[0].z && !t.mesh) {
                 t.paper = true;
-                arrived.push({ t, image: null });
+                arrived.push({ t, image: null, worn });
             }
         }
         clearTimeout(timer);
@@ -171,13 +175,20 @@ export async function streamGround(o) {
         if (!gone)
             o.changed();
     };
-    const finish = ({ t, image }) => {
+    const finish = ({ t, image, worn: was }) => {
         t.loading = undefined;
-        if (t.used < frame - IDLE_LOAD) {
+        if (was !== worn || t.used < frame - IDLE_LOAD) {
             image?.close();
             return;
         }
         const m = t.mesh?.material ?? material(t);
+        // Its chart from before, if it had one.
+        if (t.mesh && m.map !== none) {
+            m.map?.dispose();
+            t.image?.close();
+            t.image = undefined;
+            m.map = none;
+        }
         if (image) {
             t.image = image;
             const texture = new THREE.Texture(image);
@@ -303,6 +314,19 @@ export async function streamGround(o) {
                     drop(t);
             }
             return fading || waiting || downloads > 0 || arrived.length > 0;
+        },
+        setChart(name) {
+            const to = o.charts[name];
+            if (name === worn || !to)
+                return;
+            [worn, base, own] = [name, to, undefined];
+            for (const t of tiles.values()) {
+                t.loading?.abort();
+                // Asked for again as if its chart had never come.
+                if (t.mesh)
+                    t.paper = true;
+            }
+            o.changed();
         },
         strength: (lat, lon) => strengthAt(fade, map, lat, lon),
         levels: () => new Map([...tiles].filter(([, t]) => t.seen).map(([k, t]) => [k, t.shown])),

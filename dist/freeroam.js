@@ -4,7 +4,7 @@
 import { KINDS, chartsIn, feetText, groundOf, modeOf, pickChart, shownIn } from "./airspace.js";
 import { add, pickAirport, raiseNow, remove, sceneOf, start, toggleDiagram } from "./roam.js";
 import { SceneError, framedOnly, resolve } from "./scene.js";
-import { airportList, proceduresAt, search } from "./search.js";
+import { airportList, findAirports, proceduresAt, search } from "./search.js";
 import { pad } from "./pad.js";
 import { plateView } from "./plate.js";
 import { picker } from "./picker.js";
@@ -430,15 +430,27 @@ export function freeRoam(c) {
             }
         }
     };
-    const showAirport = (id) => {
+    /** go: moves the view there, for an airport that was looked up and not tapped. */
+    const showAirport = (id, go = false) => {
         browse = id;
         r = pickAirport(r, id, has);
+        const a = data.airports.find((x) => x.id === id);
+        if (go && a)
+            r = { ...r, camera: { azimuth: 0, tilt: 50, distance: 30, target: [a.lat, a.lon] } };
         input.value = "";
         // A phone's search is shut until asked for: open it for the list, without the keyboard.
         if (findButton.offsetParent)
             setFind(true, false);
         showResults();
         refresh();
+    };
+    /** On a country's map, the airports nearest the middle of the view first; in a region, as they are. */
+    const nearest = () => {
+        const now = v.camera();
+        if (!data.projection || typeof now !== "object" || !("target" in now))
+            return data.airports;
+        const [lat, lon] = now.target, k = Math.cos((lat * Math.PI) / 180);
+        return data.airports.map((a) => ({ a, d: Math.hypot(a.lat - lat, (a.lon - lon) * k) })).sort((p, q) => p.d - q.d).map((x) => x.a);
     };
     const showResults = (notice) => {
         warmIfr();
@@ -448,8 +460,13 @@ export function freeRoam(c) {
             results.append(h("p", { class: "sc-notice", role: "status" }, notice));
         const at = browse === null ? undefined : data.airports.find((a) => a.id === browse);
         if (q.trim()) {
-            const groups = search(q, data.airports);
-            if (!groups.length)
+            const found = findAirports(q, data.airports), groups = search(q, nearest());
+            if (found.length) {
+                results.append(h("p", { class: "sc-group" }, L.airports));
+                for (const a of found)
+                    results.append(option([h("b", {}, a.id), h("span", {}, a.name)], () => showAirport(a.id, true), "sc-airport"));
+            }
+            if (!found.length && !groups.length)
                 results.append(h("p", { class: "sc-none" }, L.noMatches));
             listGroups(groups);
         }
@@ -463,8 +480,9 @@ export function freeRoam(c) {
         }
         else {
             results.append(h("p", { class: "sc-group" }, L.airports));
-            for (const a of airportList(data.airports))
-                results.append(option([h("b", {}, a.id), h("span", {}, a.name)], () => showAirport(a.id), "sc-airport"));
+            // A country has thousands: those nearest the view, the rest by typing.
+            for (const a of data.projection ? nearest().filter((x) => x.procedures.length).slice(0, 40) : airportList(data.airports))
+                results.append(option([h("b", {}, a.id), h("span", {}, a.name)], () => showAirport(a.id, !!data.projection), "sc-airport"));
         }
         results.hidden = false;
     };

@@ -51,11 +51,18 @@ export function farLayer(areas, s, floor, ceiling, dress) {
     // An area not drawn has its corners all at the first point, which draws nothing. Only what changed is written.
     const indexed = (all) => ({ all: Uint32Array.from(all), index: new THREE.BufferAttribute(new Uint32Array(all.length), 1).setUsage(THREE.DynamicDrawUsage) });
     const indexes = [roofs, sides, lines].map(indexed);
-    const fill = (index, opacity) => new THREE.Mesh(new THREE.BufferGeometry().setAttribute("position", position).setIndex(index), new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, stencilWrite: true, stencilFunc: THREE.NotEqualStencilFunc, stencilRef: 1, stencilZPass: THREE.ReplaceStencilOp }));
-    const rims = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", position).setIndex(indexes[2].index), new THREE.LineBasicMaterial({ color: s.color, transparent: true, opacity: 0.8, depthWrite: false }));
-    // Roofs, then sides, as strong as an area standing in full, then rims.
-    for (const [i, o] of [...(roofs.length ? [fill(indexes[0].index, s.roof)] : []), ...(sides.length ? [fill(indexes[1].index, s.wall)] : []), rims].entries()) {
-        o.renderOrder = 1.7 + i / 10;
+    const mesh = (index, material, order) => {
+        const m = new THREE.Mesh(new THREE.BufferGeometry().setAttribute("position", position).setIndex(index), material);
+        m.renderOrder = order;
+        return m;
+    };
+    // As areas standing in full (src/viewer.ts): the nearest surface is found first, then it alone draws, one layer a pixel.
+    const layer = s.over ? {} : { stencilWrite: true, stencilFunc: THREE.NotEqualStencilFunc, stencilRef: 1, stencilZPass: THREE.ReplaceStencilOp };
+    const near = (index) => mesh(index, new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }), 1);
+    const fill = (index, opacity) => mesh(index, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, ...layer }), s.over ? 3 : 2);
+    const rims = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", position).setIndex(indexes[2].index), new THREE.LineBasicMaterial({ color: s.color, transparent: true, opacity: 0.8 }));
+    const fills = [...(roofs.length ? [fill(indexes[0].index, s.roof)] : []), ...(sides.length ? [fill(indexes[1].index, s.wall)] : [])];
+    for (const o of [...(s.walls && !s.over ? [near(indexes[0].index), near(indexes[1].index)] : []), ...fills, rims]) {
         dress(o.material);
         o.frustumCulled = false;
         group.add(o);

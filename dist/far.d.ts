@@ -2,11 +2,13 @@ import * as THREE from "three";
 import type { Area } from "./airspace.js";
 /** A ring without the points too close to matter from far off; never fewer than its three widest apart. */
 export declare function thin(ring: number[][], least?: number): number[][];
+/** over: seen through, so it lies over the other airspace instead of taking its pixels. */
 export type FarStyle = {
     color: number;
     roof: number;
     wall: number;
     walls: boolean;
+    over: boolean;
 };
 export type FarLayer = {
     group: THREE.Group; /** Draws the areas for which on is true. */

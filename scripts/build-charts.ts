@@ -1,8 +1,9 @@
 // Chart tiles for the USA and Alaska maps, and the picture of how each map ends (src/fade.ts).
 //
-//   npm run charts -- usa alaska
+//   npm run charts -- usa alaska   sectionals
+//   npm run charts -- usa:low      IFR low and area charts, after usa: they end where the sectionals do
 //
-// Tiles go to charts/<map>/<zoom>/<x>/<y>.webp, 512 pixels, never committed: the chart site serves them. The fade goes to
+// Tiles go to charts/<map>/<zoom>/<x>/<y>.webp (IFR: charts-low/), 512 pixels, never committed: the chart site serves them. The fade goes to
 // maps/<map>/fade.bin. The FAA's tile service joins the sectionals; only its zoom 12 is clean (the coarser ones are shrunk
 // by dropping pixels), so every tile here is averaged down from it. A run that stops picks up where it was; a new 56-day
 // edition starts over. Zoom 11 is not built: the viewer makes it from four zoom 12 tiles.
@@ -16,18 +17,18 @@ import { key, kids, latAt, type Tile } from "../src/tiles.js";
 import { fadeOf } from "./charts.js";
 
 const ROOT = join(import.meta.dirname, "..");
-const FAA = "https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services/VFR_Sectional/MapServer/tile";
+const FAA = (low: boolean) => `https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services/${low ? "IFR_AreaLow" : "VFR_Sectional"}/MapServer/tile`;
 const STATES = `https://carto.nationalmap.gov/arcgis/rest/services/govunits/MapServer/21/query?${new URLSearchParams({ where: "1=1", outFields: "", returnGeometry: "true", outSR: "4326", maxAllowableOffset: "0.03", geometryPrecision: "3", f: "json" })}`;
 const DAY = 86_400_000;
 const edition = new Date(Date.UTC(2026, 9, 29) + Math.floor((Date.now() - Date.UTC(2026, 9, 29)) / (56 * DAY)) * 56 * DAY).toISOString().slice(0, 10);
 const SIZE = 512;
 // The FAA changes its tiles a day or more off the edition's date, so what a run keeps goes by when they changed.
-const changed = async () => {
-  const at = (await fetch(`${FAA}/12/1650/772`, { signal: AbortSignal.timeout(30_000) })).headers.get("last-modified");
+const changed = async (low: boolean) => {
+  const at = (await fetch(`${FAA(low)}/12/1650/772`, { signal: AbortSignal.timeout(30_000) })).headers.get("last-modified");
   if (!at) throw new Error("the FAA's tiles carry no date");
   return at;
 };
-const stamp = await changed();
+
 
 /** At most n of these at once, in the order asked. */
 function limit(n: number) {
@@ -61,7 +62,7 @@ const get = (url: string) => net(async () => {
     }
   }
 });
-const faa = ({ z, x, y }: Tile) => get(`${FAA}/${z}/${y}/${((x % 2 ** z) + 2 ** z) % 2 ** z}`);
+const faa = ({ z, x, y }: Tile, low: boolean) => get(`${FAA(low)}/${z}/${y}/${((x % 2 ** z) + 2 ** z) % 2 ** z}`);
 
 type Pixels = Buffer; // SIZE x SIZE, RGBA
 const raw = { width: SIZE, height: SIZE, channels: 4 as const };
@@ -76,9 +77,10 @@ const outlines = (await (await fetch(STATES)).json()) as { features: { geometry?
 if (outlines.features.length < 56 || outlines.exceededTransferLimit) throw new Error("the USGS state outlines came back short"); // states, DC and territories
 const states = outlines.features.flatMap((f) => f.geometry?.rings ?? []);
 
-for (const map of process.argv.slice(2) as Streamed[]) {
+for (const arg of process.argv.slice(2)) {
+  const [map, chartName] = arg.split(":") as [Streamed, string?], low = chartName === "low";
   if (!(map in WINDOW)) throw new Error(`no map ${map}: usa or alaska`);
-  const { x0, x1, y0, y1, finest } = WINDOW[map], { w, h } = fadeSize(map), OUT = join(ROOT, "charts", map);
+  const { x0, x1, y0, y1, finest } = WINDOW[map], { w, h } = fadeSize(map), OUT = join(ROOT, low ? "charts-low" : "charts", map), stamp = await changed(low);
   const started = Date.now();
   if (existsSync(join(OUT, "edition")) && (await readFile(join(OUT, "edition"), "utf8")) !== stamp) await rm(OUT, { recursive: true });
   await mkdir(OUT, { recursive: true });
@@ -99,7 +101,9 @@ for (const map of process.argv.slice(2) as Streamed[]) {
   const wide: Tile[] = [];
   for (let x = x0 * 2; x < x1 * 2; x++) for (let y = y0 * 2; y < y1 * 2; y++) wide.push({ z: 8, x, y });
   await Promise.all(wide.map(async (t) => {
-    const tile = await faa(t);
+    // The IFR charts are white paper: where they have none can't be told from it, nor need it be.
+    if (low) return void held.add(key(t));
+    const tile = await faa(t, low);
     if (!tile) return;
     held.add(key(t));
     const n = CELLS / 2, px = await cpu(() => sharp(tile).flatten({ background: "#fff" }).resize(n, n, { kernel: "cubic" }).removeAlpha().raw().toBuffer());
@@ -113,9 +117,9 @@ for (const map of process.argv.slice(2) as Streamed[]) {
     const lat = lats[Math.floor(k / w)], lon = ((x0 + ((k % w) + 0.5) / CELLS) / 128) * 360 - 180;
     return +(lon > -98 && lon < -81.2 && lat > 23.5 && lat < 30.8);
   });
-  const fade = fadeOf(land, chart, gulf, w, h, Float32Array.from(lats, (lat) => (21600 / 128 / CELLS) * Math.cos((lat * Math.PI) / 180)));
+  const fade = low ? new Uint8Array(await readFile(join(ROOT, "maps", map, "fade.bin"))) : fadeOf(land, chart, gulf, w, h, Float32Array.from(lats, (lat) => (21600 / 128 / CELLS) * Math.cos((lat * Math.PI) / 180)));
   await mkdir(join(ROOT, "maps", map), { recursive: true });
-  await writeFile(join(ROOT, "maps", map, "fade.bin"), fade);
+  if (!low) await writeFile(join(ROOT, "maps", map, "fade.bin"), fade);
 
   let made = 0, kept = 0;
   const wanted = new Set<string>();
@@ -128,7 +132,7 @@ for (const map of process.argv.slice(2) as Streamed[]) {
     if (t.z === finest) {
       const got = await leaf(async () => {
         if (existsSync(file)) return kept++, sharp(file).ensureAlpha().raw().toBuffer();
-        const n = 2 ** (12 - t.z), parts = await Promise.all(Array.from({ length: n * n }, async (_, k) => ({ input: await faa({ z: 12, x: t.x * n + (k % n), y: t.y * n + Math.floor(k / n) }), i: k % n, j: Math.floor(k / n) })));
+        const n = 2 ** (12 - t.z), parts = await Promise.all(Array.from({ length: n * n }, async (_, k) => ({ input: await faa({ z: 12, x: t.x * n + (k % n), y: t.y * n + Math.floor(k / n) }, low), i: k % n, j: Math.floor(k / n) })));
         const there = parts.filter((p): p is typeof p & { input: Buffer } => !!p.input);
         return there.length ? cpu(() => shrink(there, n, 256)) : null;
       });
@@ -153,7 +157,7 @@ for (const map of process.argv.slice(2) as Streamed[]) {
   };
   for (const t of roots(map)) await make(t);
 
-  if ((await changed()) !== stamp) throw new Error("the FAA's tiles changed during the build: run it again");
+  if ((await changed(low)) !== stamp) throw new Error("the FAA's tiles changed during the build: run it again");
   // Left from a run before the fade changed.
   for (const f of await readdir(OUT, { recursive: true })) if (f.endsWith(".part") || (f.endsWith(".webp") && !wanted.has(f.replaceAll("\\", "/").slice(0, -5)))) await rm(join(OUT, f));
   const tiles = [...wanted].sort();
@@ -161,6 +165,8 @@ for (const map of process.argv.slice(2) as Streamed[]) {
   console.log(`${map}: ${tiles.length} tiles, ${made} made, ${kept} kept, ${Math.round((Date.now() - started) / 1000)} s`);
 }
 
-// One Cloudflare Pages site holds both maps, and takes 20,000 files.
-const files = (await readdir(join(ROOT, "charts"), { recursive: true })).filter((f) => f.endsWith(".webp")).length;
-if (files > 19_500) throw new Error(`${files} tiles: too many for one site`);
+// Each folder is one Cloudflare Pages site, which takes 20,000 files.
+for (const dir of ["charts", "charts-low"]) {
+  const files = existsSync(join(ROOT, dir)) ? (await readdir(join(ROOT, dir), { recursive: true })).filter((f) => f.endsWith(".webp")).length : 0;
+  if (files > 19_500) throw new Error(`${dir}: ${files} tiles, too many for one site`);
+}
