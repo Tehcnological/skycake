@@ -1,6 +1,6 @@
 // FAA airport diagrams (d-TPP, chart code APD) on the 3D view. The PDFs carry no georeference, but every diagram is
 // drawn to true north and prints latitude and longitude ticks along its frame with labels such as 33°26.5'N. Each
-// label is centered on its tick, so a straight fit of label position against value places the page on the map.
+// label sits by its tick, so a straight fit of tick position against value places the page on the map.
 // Built by scripts/build-area.ts; the browser only reads the result.
 import type { Bounds } from "./airspace.js";
 
@@ -11,7 +11,8 @@ export type Fit = { lat: Axis; lon: Axis; /** Worst label miss, feet. */ error: 
 
 /** 33°26.5'N, 112°02.0'W, 33°26'N: degrees north or east, negative south or west. */
 export function labelValue(text: string): { kind: "lat" | "lon"; value: number } | null {
-  const m = text.replace(/\s/g, "").match(/^(\d{1,3})°(\d{1,2}(?:\.\d+)?)['’]([NSEW])$/);
+  // Some print the degree sign as a drawing, so the text has only a space there: 38 15' N.
+  const m = text.trim().match(/^(\d{1,3})(?:\s*°\s*|\s+)(\d{1,2}(?:\.\d+)?)\s*['’]\s*([NSEW])$/);
   if (!m) return null;
   const v = Number(m[1]) + Number(m[2]) / 60;
   return { kind: m[3] === "N" || m[3] === "S" ? "lat" : "lon", value: m[3] === "S" || m[3] === "W" ? -v : v };
@@ -45,7 +46,8 @@ export function readOutlines(glyphs: Glyph[]): Label[] {
       if (Math.hypot(ax - bx, ay - by) <= 2 * Math.max(size(glyphs[i - 1]), size(glyphs[i]))) continue;
     }
     const run = glyphs.slice(start, i);
-    for (const m of run.map(char).join("").matchAll(/\d{1,3}°\d{1,2}(?:\.\d+)?'[NW]/g)) {
+    // A degree sign stroked as a circle is no filled outline, so 4236'N reads too. Minutes always have two digits.
+    for (const m of run.map(char).join("").matchAll(/\d{1,3}°\d{1,2}(?:\.\d+)?'[NW]|\d{4,5}(?:\.\d+)?'[NW]/g)) {
       const box = run.slice(m.index, m.index + m[0].length);
       // A 9 is a 6 turned over: the same outline with its hole at the top. Up is a quarter turn left of the reading direction.
       const [fx, fy] = center(box[0]), [lx, ly] = center(box[box.length - 1]);
@@ -54,7 +56,7 @@ export function readOutlines(glyphs: Glyph[]): Label[] {
         if (c !== "6" || !g.hole) return c;
         const [cx, cy] = center(g);
         return (g.hole[0] - cx) * (ly - fy) - (g.hole[1] - cy) * (lx - fx) > 0 ? "9" : "6";
-      }).join("");
+      }).join("").replace(/^(\d{2,3})(\d\d[.'])/, "$1°$2");
       const round = (v: number) => Math.round(v * 1e3) / 1e3;
       labels.push({
         x: round((Math.min(...box.map((g) => g.x0)) + Math.max(...box.map((g) => g.x1))) / 2),
@@ -65,6 +67,24 @@ export function readOutlines(glyphs: Glyph[]): Label[] {
     start = i;
   }
   return labels;
+}
+
+/** A straight stroke on the page, in points from the top left. */
+export type Stroke = { x0: number; y0: number; x1: number; y1: number };
+
+/**
+ * Labels moved onto their ticks. A label is centered on its tick except near a corner, where it is pushed up to 17
+ * points clear of the frame, so take the nearest line that ends on the frame. A label with no tick near stays put.
+ */
+export function snapLabels(labels: Label[], strokes: Stroke[], width: number, height: number): Label[] {
+  const near = (a: number, b: number) => Math.abs(a - b) < 1;
+  const down = strokes.filter((s) => near(s.x0, s.x1)), across = strokes.filter((s) => near(s.y0, s.y1));
+  const left = down.filter((s) => Math.abs(s.y1 - s.y0) > height * 0.6).map((s) => s.x0), top = across.filter((s) => Math.abs(s.x1 - s.x0) > width * 0.6).map((s) => s.y0);
+  const fx = [Math.min(...left), Math.max(...left)], fy = [Math.min(...top), Math.max(...top)];
+  const xs = down.filter((s) => !fx.some((x) => near(x, s.x0)) && fy.some((y) => near(y, s.y0) || near(y, s.y1))).map((s) => s.x0);
+  const ys = across.filter((s) => !fy.some((y) => near(y, s.y0)) && fx.some((x) => near(x, s.x0) || near(x, s.x1))).map((s) => s.y0);
+  const snap = (v: number, ticks: number[]) => ticks.filter((t) => Math.abs(t - v) <= 18).sort((a, b) => Math.abs(a - v) - Math.abs(b - v))[0] ?? v;
+  return labels.map((l) => ({ ...l, x: snap(l.x, xs), y: snap(l.y, ys) }));
 }
 
 function line(pts: { x: number; y: number; value: number }[], along: "x" | "y"): Axis {
