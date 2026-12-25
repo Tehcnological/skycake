@@ -9,6 +9,8 @@ Everything in `data/` is built by `scripts/build-area.ts` from public domain US 
 - FAA d-TPP airport diagrams, aeronav.faa.gov. Placed on the map from their own latitude and longitude ticks.
 - FAA d-TPP approach, departure and arrival charts, aeronav.faa.gov. Rendered from the PDFs to greyscale images at build time and shown unchanged apart from turning sideways pages upright.
 - USGS 3DEP 1 arc-second elevation tiles.
+- USGS GMTED2010 30 arc-second mean elevation (the USA and Alaska maps).
+- USGS state outlines from The National Map (where the USA and Alaska maps fade).
 - Two areas in no airspace layer, drawn from their FAA definitions: the 60 NM ring around the DCA VOR/DME (14 CFR 91.161), centred on the VOR as the CIFP places it, and the Disneyland TFR, FDC NOTAM 6/6925 (tfr.faa.gov).
 
 None of it is for navigation. Procedures are drawn from the coded legs with simple assumptions (300 ft per NM climbs, corners for turns, radar vectors as straight lines); they are not flown profiles.

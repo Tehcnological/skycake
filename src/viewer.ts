@@ -16,7 +16,8 @@ import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeome
 import { groundFt } from "./airclass.js";
 import { clipRing, deepest, feetText, hundreds, inRing, modeOf, shownIn, tappable as canTap, type AirspaceFile, type Area, type Bounds, type ChartName, type Kind, type Mode } from "./airspace.js";
 import type { Fix, Point, Procedure, Segment } from "./procedure.js";
-import { isTap, twoFingers, type Pt } from "./gesture.js";
+import { projectionOf } from "./projection.js";
+import { flick, isTap, twoFingers, type Pt } from "./gesture.js";
 import { fixHit, fixTags, liftOver, placeOrder, tagOpen } from "./roam.js";
 import { FIX_SVG } from "./symbols.js";
 import type { Camera, ProcedureRef, Resolved, Target } from "./scene.js";
@@ -63,6 +64,10 @@ export const STYLE: Record<Kind, Style> = {
 const PATH: Record<Segment, number> = { transition: 0xffffff, final: 0x22d36b, common: 0x22d36b, missed: 0xffc21a, vectors: 0xffffff };
 const AIRWAY = 0x00a7c4;
 const RAISE_SECONDS = 0.35;
+// In one pass: three's default for see-through surfaces draws each side apart and sets its shader up again every frame.
+const BOTH_SIDES = { side: THREE.DoubleSide, forceSinglePass: true } as const;
+// A touch drag glides on after the finger lifts, slowing by this time constant.
+const GLIDE_SECONDS = 0.24;
 export const START_SCALE = 1;
 
 // Vertical stripes for hatched walls.
@@ -178,13 +183,14 @@ export async function build(
     });
   };
   await step("terrain");
-  const lat0 = (b.s + b.n) / 2, lon0 = (b.w + b.e) / 2;
-  const k = Math.cos((lat0 * Math.PI) / 180);
-  const X = (lon: number) => (lon - lon0) * 60 * k;
-  const Z = (lat: number) => -(lat - lat0) * 60;
-  const latLon = (x: number, z: number): [lat: number, lon: number] => [lat0 - z / 60, lon0 + x / (60 * k)];
+  const { toMap, toLatLon } = projectionOf(data);
   const nm = (ft: number) => ft / FT_PER_NM;
-  const width = (b.e - b.w) * 60 * k, depth = (b.n - b.s) * 60;
+  const toLocal = ([lat, lon, ft]: Point) => {
+    const [x, z] = toMap(lat, lon);
+    return new THREE.Vector3(x, nm(ft), z);
+  };
+  const [[west, north], [east, south]] = [toMap(b.n, b.w), toMap(b.s, b.e)];
+  const width = east - west, depth = south - north;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   let still = reduced || a11y;
   let loose = a11y;
@@ -225,7 +231,7 @@ export async function build(
   const grid = await fetch(url).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null);
   const dem = grid && new Int16Array(grid);
   // Bilinear between the grid points, which are the ground mesh's vertices; the same sampling the quizzes use.
-  const groundAt = (x: number, z: number) => nm(groundFt(data, dem, ...latLon(x, z)));
+  const groundAt = (x: number, z: number) => nm(groundFt(data, dem, ...toLatLon(x, z)));
   const ground = new THREE.PlaneGeometry(width, depth, nx - 1, ny - 1);
   ground.rotateX(-Math.PI / 2);
   const pos = ground.attributes.position as THREE.BufferAttribute;
@@ -380,7 +386,10 @@ export async function build(
     }
   };
 
-  const span2 = ([p, q]: number[][]) => Math.hypot((q[1] - p[1]) * k, q[0] - p[0]);
+  const span2 = ([p, q]: [lat: number, lon: number][]) => {
+    const [[x0, z0], [x1, z1]] = [toMap(...p), toMap(...q)];
+    return Math.hypot(x1 - x0, z1 - z0);
+  };
   const fat = (color: number, linewidth: number, dashed: boolean, opacity = 1) =>
     new LineMaterial({ color, linewidth, transparent: true, opacity, dashed, dashSize: 0.5, gapSize: 0.35 });
   // Area rims and walls, drawn half again as wide in accessibility mode: each material with its normal width.
@@ -404,7 +413,7 @@ export async function build(
   // Every area stands in its own group, squashed into the ground while flat.
   const lives: Live[] = [];
   // Mode C veils that overlap draw as one: the part of an edge inside another veil hides while that veil shows.
-  const veils = data.areas.filter((a) => a.kind === "MODEC").map((a) => ({ a, rings: a.rings.map((ring) => ring.map(([lat, lon]) => [X(lon), Z(lat)])) }));
+  const veils = data.areas.filter((a) => a.kind === "MODEC").map((a) => ({ a, rings: a.rings.map((ring) => ring.map(([lat, lon]) => toMap(lat, lon))) }));
   const veiledBy = (a: Area, p: number[], n: number[]) => veils.find((o) => o.a !== a && o.rings.some((r) => inRing([(p[0] + n[0]) / 2, (p[1] + n[1]) / 2], r)))?.a;
   const inside: { line: LineSegments2; by: Area }[] = [];
   // Where an outline was cut at the map's edge, the cut is not part of it.
@@ -414,7 +423,7 @@ export async function build(
     const group = new THREE.Group();
     group.visible = false;
     world.add(group);
-    const rings = area.rings.map((ring) => ring.map(([lat, lon]) => [X(lon), Z(lat)]));
+    const rings = area.rings.map((ring) => ring.map(([lat, lon]) => toMap(lat, lon)));
     const live: Live = { area, group, rings, picks: [], t: 0, goal: 0, size: Infinity };
     // Tapping the chart picks the smallest area there.
     const xs = rings.flat().map((p) => p[0]), zs = rings.flat().map((p) => p[1]);
@@ -480,7 +489,7 @@ export async function build(
         const sheet = new THREE.ShapeGeometry(shape);
         sheet.rotateX(-Math.PI / 2);
         sheet.translate(0, nm(area.floor), 0);
-        const mesh = new THREE.Mesh(sheet, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, side: THREE.DoubleSide, ...oneLayer }));
+        const mesh = new THREE.Mesh(sheet, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer }));
         mesh.renderOrder = 2;
         group.add(mesh);
         const rim = r.flatMap((p, i) => {
@@ -493,7 +502,7 @@ export async function build(
       if (!s.walls) {
         const sheet = drape(r, nm(area.floor - data.ground));
         // One layer, as the fills: overlapping 700 ft areas at one height tint once and don't fight.
-        const mesh = new THREE.Mesh(sheet, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, side: THREE.DoubleSide, ...oneLayer }));
+        const mesh = new THREE.Mesh(sheet, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer }));
         mesh.renderOrder = 2;
         live.picks.push(mesh);
         group.add(mesh);
@@ -506,12 +515,12 @@ export async function build(
       geo.translate(0, nm(floor), 0);
       const layer = s.over ? {} : oneLayer;
       if (!s.over) {
-        const pre = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
+        const pre = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true, ...BOTH_SIDES, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
         pre.renderOrder = 1;
         group.add(pre);
       }
-      const roof = new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, side: THREE.DoubleSide, ...layer });
-      const wall = new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.wall, depthWrite: false, side: THREE.DoubleSide, ...layer, ...(s.line === "hatch" ? { map: hatch } : {}) });
+      const roof = new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...layer });
+      const wall = new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.wall, depthWrite: false, ...BOTH_SIDES, ...layer, ...(s.line === "hatch" ? { map: hatch } : {}) });
       const fill = new THREE.Mesh(geo, [roof, wall]);
       fill.renderOrder = s.over ? 3 : 2;
       live.picks.push(fill);
@@ -559,7 +568,7 @@ export async function build(
     // In accessibility mode the search box's airport list and In view reach them; the map is not dozens of tab stops.
     if (loose) node.tabIndex = -1;
     node.addEventListener("click", () => tapAirport(a.id));
-    addTag(node, new THREE.Vector3(X(a.lon), nm(a.elev), Z(a.lat)), 0, () => true, airportTags);
+    addTag(node, toLocal([a.lat, a.lon, a.elev]), 0, () => true, airportTags);
   }
   const tappable = lives.filter((l) => canTap(l.area.kind)).sort((a, c) => a.size - c.size);
 
@@ -577,7 +586,7 @@ export async function build(
     const home = longest.find((l) => !usedLegs.has(String(l.pts))) ?? longest[0];
     usedLegs.add(String(home.pts));
     for (const l of a.legs) {
-      const [[x0, z0], [x1, z1]] = l.pts.map(([lat, lon]) => [X(lon), Z(lat)]);
+      const [[x0, z0], [x1, z1]] = l.pts.map(([lat, lon]) => toMap(lat, lon));
       const up = (x: number, z: number) => (l.ft === null ? groundAt(x, z) + nm(100) : nm(l.ft));
       // A leg on the chart follows the ground; one at altitude is straight.
       const steps = l.ft === null ? Math.max(1, Math.ceil(Math.hypot(x1 - x0, z1 - z0))) : 1;
@@ -592,7 +601,7 @@ export async function build(
     }
   }
   for (const w of data.waypoints) {
-    const [x, z] = [X(w.lon), Z(w.lat)];
+    const [x, z] = toMap(w.lat, w.lon);
     if (w.ft !== null) stems.push(x, groundAt(x, z), z, x, nm(w.ft), z);
     addTag(el("div", "tag wp", w.name), new THREE.Vector3(x, w.ft === null ? groundAt(x, z) + nm(100) : nm(w.ft), z), 1, isIfr, airwayTags);
   }
@@ -656,8 +665,10 @@ export async function build(
   // Once someone moves the view it is theirs: no fly-in finishes, no resize refits it (a phone's toolbar hiding is a
   // resize), and they can't take it off the chart.
   let free = false;
+  // The map's glide after a touch drag, NM a second.
+  let glide: THREE.Vector3 | null = null;
   const takeOver = () => {
-    fly = null;
+    fly = glide = null;
     framed = null;
     free = true;
     host.dispatchEvent(new CustomEvent("skycake-moved", { bubbles: true }));
@@ -665,7 +676,9 @@ export async function build(
   controls.addEventListener("start", takeOver);
   const keepOnChart = () => {
     const { target } = controls;
-    const dx = THREE.MathUtils.clamp(target.x, -width / 2, width / 2) - target.x, dz = THREE.MathUtils.clamp(target.z, -depth / 2, depth / 2) - target.z;
+    // A little past the edge, more from far out, so a drag at the opening view isn't stopped short.
+    const past = 0.15 * camera.position.distanceTo(target), [hw, hd] = [width / 2 + past, depth / 2 + past];
+    const dx = THREE.MathUtils.clamp(target.x, -hw, hw) - target.x, dz = THREE.MathUtils.clamp(target.z, -hd, hd) - target.z;
     if (!dx && !dz) return;
     target.x += dx;
     target.z += dz;
@@ -680,7 +693,6 @@ export async function build(
   // A curtain drops from the path to the ground so its height reads from any angle.
   const route = new THREE.Group();
   world.add(route);
-  const toLocal = ([lat, lon, ft]: Point) => new THREE.Vector3(X(lon), nm(ft), Z(lat));
   const path = (pts: THREE.Vector3[], color: number, dashed: boolean, opacity: number): Line2[] => {
     if (pts.length < 2) return [];
     const positions = pts.flatMap((p) => [p.x, p.y, p.z]);
@@ -710,7 +722,7 @@ export async function build(
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
     geo.setIndex(index);
-    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide }));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, ...BOTH_SIDES }));
     route.add(mesh);
     return { mesh, quads };
   };
@@ -817,7 +829,7 @@ export async function build(
     craft.scale.setScalar(perNm * (flight.length === 1 ? 2 : 1.2));
     // Along the line, or north on a single point.
     const [a, b] = tNow < 1 ? [p, along(flight, tNow + 0.001)] : [along(flight, tNow - 0.001), p];
-    const [dx, dz] = [X(b[1]) - X(a[1]), Z(b[0]) - Z(a[0])];
+    const [[xa, za], [xb, zb]] = [toMap(a[0], a[1]), toMap(b[0], b[1])], [dx, dz] = [xb - xa, zb - za];
     craft.rotation.y = dx || dz ? Math.atan2(-dx, -dz) : 0;
     dirty = true;
   };
@@ -868,7 +880,8 @@ export async function build(
     const [lat, lon] = c.at;
     const fix = "fix" in c ? shownFixes.find(({ fix: f }) => f.name === c.fix && f.lat === lat && f.lon === lon)?.fix : undefined;
     const apt = "airport" in c ? data.airports.find((a) => a.id === c.airport) : undefined;
-    return new THREE.Vector3(X(lon), fix ? nm(fix.ft) : apt ? nm(apt.elev) : groundAt(X(lon), Z(lat)), Z(lat));
+    const [x, z] = toMap(lat, lon);
+    return new THREE.Vector3(x, fix ? nm(fix.ft) : apt ? nm(apt.elev) : groundAt(x, z), z);
   };
 
   // An airport diagram draped a little above the ground, or none. The same one again is left as it is.
@@ -890,7 +903,7 @@ export async function build(
     if (!map || ticket !== plateTicket) return map?.dispose();
     map.colorSpace = THREE.SRGBColorSpace;
     map.anisotropy = renderer.capabilities.getMaxAnisotropy();
-    const [x0, x1, z0, z1] = [X(d.bounds.w), X(d.bounds.e), Z(d.bounds.n), Z(d.bounds.s)];
+    const [[x0, z0], [x1, z1]] = [toMap(d.bounds.n, d.bounds.w), toMap(d.bounds.s, d.bounds.e)];
     // The image's top is north.
     const geo = new THREE.PlaneGeometry(x1 - x0, z1 - z0, 24, 24);
     geo.rotateX(-Math.PI / 2);
@@ -905,10 +918,13 @@ export async function build(
 
   // Where a scene's target is: an area's outline at its ceiling, a fix on a shown procedure, a procedure's paths, a
   // point on the ground.
-  const onGround = (lat: number, lon: number) => new THREE.Vector3(X(lon), groundAt(X(lon), Z(lat)), Z(lat));
+  const onGround = (lat: number, lon: number) => {
+    const [x, z] = toMap(lat, lon);
+    return new THREE.Vector3(x, groundAt(x, z), z);
+  };
   const targetSpots =(t: Target, procs: Procedure[]): THREE.Vector3[] => {
     if ("area" in t) return lives.filter((l) => l.area.id === t.area).flatMap(ringSpots);
-    if ("fix" in t) return procs.flatMap((p) => p.fixes).filter((f) => f.name === t.fix).slice(0, 1).map((f) => new THREE.Vector3(X(f.lon), nm(f.ft), Z(f.lat)));
+    if ("fix" in t) return procs.flatMap((p) => p.fixes).filter((f) => f.name === t.fix).slice(0, 1).map((f) => toLocal([f.lat, f.lon, f.ft]));
     if ("procedure" in t) return procs.filter((p) => p.airport === t.procedure.airport && p.name === t.procedure.name).flatMap((p) => p.paths.flatMap((x) => x.pts.map(toLocal)));
     if ("diagram" in t) {
       const d = data.airports.find((a) => a.id === t.diagram)?.diagram;
@@ -989,6 +1005,7 @@ export async function build(
   el3d.addEventListener("pointerover", usePointer);
   el3d.addEventListener("pointerdown", usePointer, { capture: true });
   el3d.addEventListener("wheel", (e) => {
+    glide = null;
     if (host.hasAttribute("data-pen")) e.preventDefault();
   }, { passive: false });
   el3d.addEventListener("pointermove", (e) => {
@@ -1020,6 +1037,8 @@ export async function build(
   };
   el3d.addEventListener("pointerdown", (e) => {
     downType = e.pointerType;
+    glide = null;
+    drag.clear();
     if (!fingers.size) {
       down = [e.clientX, e.clientY];
       downAt = performance.now();
@@ -1035,6 +1054,8 @@ export async function build(
     // Every finger's lift must reach the view, even over the tab bar, or it stays counted as down.
     el3d.setPointerCapture(e.pointerId);
   });
+  const UP = new THREE.Vector3(0, 1, 0);
+  const drag = flick();
   // The spot on the ground under a point on screen. Near the horizon a finger has none to hold.
   const groundUnder = ([x, y]: Pt): THREE.Vector3 | null => {
     ray.setFromCamera(new THREE.Vector2((x / el3d.clientWidth) * 2 - 1, -(y / el3d.clientHeight) * 2 + 1), camera);
@@ -1043,15 +1064,25 @@ export async function build(
     const t = (controls.target.y - origin.y) / d.y;
     return t > 0 && t <= controls.maxDistance ? origin.clone().addScaledVector(d, t) : null;
   };
-  // Keeps the ground under a finger as it moves.
-  const slide = (from: Pt, to: Pt) => {
+  // Keeps the ground under a finger as it moves. Toward the horizon a pixel spans miles, so there the map moves at most
+  // half again as fast as at the middle of the view; over the sky, where a finger has no ground, it moves at that speed too.
+  const slide = (from: Pt, to: Pt): THREE.Vector3 => {
     const [a, c] = [groundUnder(from), groundUnder(to)];
-    if (!a || !c) return;
-    const shift = a.clone().sub(c);
+    const [dx, dy] = [to[0] - from[0], to[1] - from[1]];
+    const off = camera.position.clone().sub(controls.target), dist = off.length();
+    const perPx = (2 * dist * Math.tan((camera.fov * Math.PI) / 360)) / el3d.clientHeight / Math.max(off.y / dist, 0.1);
+    const most = 1.5 * perPx * Math.hypot(dx, dy);
+    let shift: THREE.Vector3;
+    if (a && c) shift = a.sub(c);
+    else {
+      const side = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0).setY(0).normalize();
+      shift = side.clone().multiplyScalar(-dx).addScaledVector(UP.clone().cross(side), dy).setLength(most);
+    }
+    shift.clampLength(0, most);
     camera.position.add(shift);
     controls.target.add(shift);
+    return shift;
   };
-  const UP = new THREE.Vector3(0, 1, 0);
   const touchMoved = () => {
     label(null, 0, 0);
     keepOnChart();
@@ -1071,7 +1102,11 @@ export async function build(
     if (step.kind === "tilt") {
       view.orbit(0, (-step.dy / el3d.clientHeight) * Math.PI * 0.75);
     } else {
-      // About the spot under the fingers. Only one finger moves the map, so a misread tilt can't drag it.
+      // About the spot under the fingers, which a sure pinch takes with it.
+      if (step.from[0] !== step.mid[0] || step.from[1] !== step.mid[1]) {
+        slide(step.from, step.mid);
+        camera.updateMatrixWorld();
+      }
       const p = groundUnder(step.mid) ?? controls.target.clone();
       const off = camera.position.distanceTo(controls.target);
       const scale = THREE.MathUtils.clamp(off / step.zoom, controls.minDistance, controls.maxDistance) / off;
@@ -1090,10 +1125,12 @@ export async function build(
     }
     if (Math.hypot(e.clientX - down[0], e.clientY - down[1]) <= 3) return;
     takeOver();
-    slide(was, now);
+    const shift = slide(was, now);
+    drag.move(shift.x, shift.z, e.timeStamp);
     touchMoved();
   });
   el3d.addEventListener("pointercancel", (e) => {
+    drag.clear();
     fingers.delete(e.pointerId);
     regrip();
   });
@@ -1110,7 +1147,7 @@ export async function build(
     const l = pick(e);
     if (tapFn) {
       const fix = fixAt(e), p = fix ? null : groundHit();
-      if (fix || p) tapFn({ area: l?.area.id ?? null, at: fix ?? latLon(p!.x, p!.z) });
+      if (fix || p) tapFn({ area: l?.area.id ?? null, at: fix ?? toLatLon(p!.x, p!.z) });
       return tell(l, e);
     }
     // A tap on a fix opens its tag (a finger has no hover), and leaves the airspace under it alone; a tap anywhere else
@@ -1130,6 +1167,9 @@ export async function build(
   el3d.addEventListener("pointerup", (e) => {
     const touch = fingers.delete(e.pointerId);
     regrip();
+    const speed = touch && !fingers.size && !still ? drag.lift(e.timeStamp) : null;
+    if (speed) glide = new THREE.Vector3(speed[0], 0, speed[1]);
+    drag.clear();
     if (!fingers.size && e.pointerType !== "mouse" && (touch || e.button === 0)) pickAt(e, touch);
   });
   el3d.addEventListener("click", (e) => {
@@ -1217,6 +1257,7 @@ export async function build(
     },
     raisedAreas: () => lives.filter((l) => l.goal === 1).map((l) => l.area.id),
     apply: async (sc, procs, now = false, framing = [], time = 1) => {
+      glide = null;
       mode = modeOf(sc.chart);
       keepRaised = sc.keepRaised;
       airways.visible = mode === "ifr";
@@ -1239,7 +1280,7 @@ export async function build(
         // Flat or raised, a highlighted area gets a brighter outline on the ground.
         if (on) for (const r of l.rings) route.add(loop(r, new THREE.Color(STYLE[l.area.kind].color).lerp(new THREE.Color(0xffffff), 0.4), 2));
       }
-      for (const t of hl) if ("point" in t) route.add(loop(circle(X(t.point[1]), Z(t.point[0]), 0.25), 0xffffff, 2));
+      for (const t of hl) if ("point" in t) route.add(loop(circle(...toMap(...t.point), 0.25), 0xffffff, 2));
       for (const t of airportTags) t.el.classList.toggle("hl", hl.some((x) => "airport" in x && x.airport === t.el.textContent));
       // A procedure with draw grows path by path over the timeline; each fix tag shows once its point is drawn.
       const shows = new Map<Fix, number>();
@@ -1257,7 +1298,7 @@ export async function build(
           if (draw && lines.length) grows.push({ from, to, pts, run, lines, curtain: c.mesh, quads: c.quads });
           if (!draw) return;
           for (const f of a.fixes) {
-            const j = pts.findIndex((q) => Math.hypot(q.x - X(f.lon), q.z - Z(f.lat)) < 0.05);
+            const [x, z] = toMap(f.lat, f.lon), j = pts.findIndex((q) => Math.hypot(q.x - x, q.z - z) < 0.05);
             // The earliest any path reaches it: an off-route transition can list a fix the route reaches sooner.
             if (j >= 0) shows.set(f, Math.min(shows.get(f) ?? 1, from + (to - from) * (run[j] / (run[run.length - 1] || 1))));
           }
@@ -1271,7 +1312,7 @@ export async function build(
         const node = el("div", `tag fix ${cls}${lit ? " hl" : ""}`, el("b", "", f.name, ...(f.role ? [el("i", "", f.role)] : [])), ...(limits ? [el("span", "alt", limits)] : []));
         const faded = dim(lit || hlProcs.some((p) => p.fixes.some((x) => x.name === f.name))) < 1;
         if (faded) node.style.opacity = "0.3";
-        const from = shows.get(f) ?? 0, at = new THREE.Vector3(X(f.lon), nm(f.ft), Z(f.lat));
+        const from = shows.get(f) ?? 0, at = toLocal([f.lat, f.lon, f.ft]);
         const opens = () => tagOpen({ kind: f.kind, highlighted: lit, pointed: f === pointedFix || f === openedFix || f === focusedFix, question, cameraNm: camera.position.distanceTo(controls.target) });
         // Symbols claim their space before every tag but the airplane's; a fix's tag sits clear above its symbol.
         let sym: Tag | undefined;
@@ -1294,7 +1335,7 @@ export async function build(
       planeTag = null;
       if (flight?.length === 1) {
         // A parked airplane: a dashed line down to the ground and a ring there, so where it is reads at any angle.
-        const [lat, lon, ft] = flight[0], x = X(lon), z = Z(lat);
+        const [lat, lon, ft] = flight[0], [x, z] = toMap(lat, lon);
         path([new THREE.Vector3(x, nm(ft), z), new THREE.Vector3(x, groundAt(x, z), z)], 0xffffff, true, 0.9);
         route.add(loop(circle(x, z, 0.5), 0xffffff, 3));
       }
@@ -1312,7 +1353,7 @@ export async function build(
       } else if (typeof cam === "object" && "azimuth" in cam) {
         // Placed directly: looking toward the azimuth (degrees true), tilt degrees above the horizon, distance in NM.
         const [lat, lon] = cam.target;
-        const target = new THREE.Vector3(X(lon), groundAt(X(lon), Z(lat)) * world.scale.y, Z(lat));
+        const [x, z] = toMap(lat, lon), target = new THREE.Vector3(x, groundAt(x, z) * world.scale.y, z);
         const [az, t] = [(cam.azimuth * Math.PI) / 180, (cam.tilt * Math.PI) / 180];
         const p1 = target.clone().add(new THREE.Vector3(-Math.sin(az) * Math.cos(t), Math.sin(t), Math.cos(az) * Math.cos(t)).multiplyScalar(cam.distance));
         framed = null;
@@ -1353,7 +1394,7 @@ export async function build(
         azimuth: (THREE.MathUtils.radToDeg(Math.atan2(-off.x, off.z)) + 360) % 360,
         tilt: THREE.MathUtils.radToDeg(Math.asin(off.y / distance)),
         distance,
-        target: latLon(controls.target.x, controls.target.z),
+        target: toLatLon(controls.target.x, controls.target.z),
       };
     },
     tap: (fn) => {
@@ -1371,8 +1412,8 @@ export async function build(
       const at = (lat: number, lon: number): [lat: number, lon: number] => [lat, lon];
       return [
         ...areas.map((l) => ({ area: l.area.id, name: l.area.name, floor: feetText(l.area.floor, data.ground), ceiling: feetText(l.area.ceiling, data.ground) })),
-        ...shownFixes.filter(({ fix: f, tag, sym }) => (sym ?? tag).live() && seen(X(f.lon), nm(f.ft), Z(f.lat))).map(({ fix: f }) => ({ fix: f.name, name: f.name, at: at(f.lat, f.lon) })),
-        ...data.airports.filter((a) => a.procedures.length && seen(X(a.lon), nm(a.elev), Z(a.lat))).map((a) => ({ airport: a.id, name: a.name, at: at(a.lat, a.lon) })),
+        ...shownFixes.filter(({ fix: f, tag, sym }) => (sym ?? tag).live() && seen(...toLocal([f.lat, f.lon, f.ft]).toArray())).map(({ fix: f }) => ({ fix: f.name, name: f.name, at: at(f.lat, f.lon) })),
+        ...data.airports.filter((a) => a.procedures.length && seen(...toLocal([a.lat, a.lon, a.elev]).toArray())).map((a) => ({ airport: a.id, name: a.name, at: at(a.lat, a.lon) })),
       ];
     },
     focus: (c) => {
@@ -1387,7 +1428,7 @@ export async function build(
         // A fix is ringed at its altitude, an airport on the ground.
         const fix = "fix" in c ? shownFixes.find(({ fix: f }) => f.name === c.fix && f.lat === lat && f.lon === lon)?.fix : undefined;
         focusedFix = fix ?? null;
-        focusMark = loop(circle(X(lon), Z(lat), 0.4), 0xffffff, 3, fix && nm(fix.ft));
+        focusMark = loop(circle(...toMap(lat, lon), 0.4), 0xffffff, 3, fix && nm(fix.ft));
       }
       world.add(focusMark);
       dirty = true;
@@ -1460,6 +1501,14 @@ export async function build(
       controls.target.lerpVectors(fly.t0, fly.t1, e);
       dirty = true;
       if (fly.t === 1) fly = null;
+    }
+    if (glide) {
+      const left = Math.exp(-dt / GLIDE_SECONDS), shift = glide.clone().multiplyScalar(GLIDE_SECONDS * (1 - left));
+      camera.position.add(shift);
+      controls.target.add(shift);
+      glide.multiplyScalar(left);
+      if (glide.length() < 0.01 * camera.position.distanceTo(controls.target)) glide = null;
+      dirty = true;
     }
     // The propeller turns while the timeline moves (a walkthrough playing), not when paused or with reduced motion.
     if (prop && craft?.visible && !still && now - spunAt < 250) {

@@ -18,7 +18,7 @@ test("raise takes kinds and single areas; an unknown area, diagram or procedure 
   assert.ok(r.raised.has("d-chandler-municipal-airport-class-d") && r.raised.has("b-phoenix-class-b-sfc-90"));
   assert.ok(![...r.raised].some((id) => id.startsWith("e700-") || id.startsWith("r-")));
   assert.throws(() => resolve({ raise: [{ area: "nope" }] }, data), SceneError);
-  assert.throws(() => resolve({ diagram: "KLUF" }, data), SceneError);
+  assert.throws(() => resolve({ diagram: "P08" }, data), SceneError);
   assert.throws(() => resolve({ procedures: [{ airport: "KPHX", name: "NOPE 1" }] }, data), SceneError);
   assert.deepEqual(resolve({ procedures: [{ airport: "KPHX", name: "EAGUL6", draw: true }] }, data).procedures, [{ airport: "KPHX", name: "EAGUL6", draw: true }]);
 });
@@ -46,7 +46,7 @@ test("a first scene with a name the data no longer has falls back to free roam a
 
 test("camera targets are checked like every other name", () => {
   assert.throws(() => resolve({ camera: { frame: [{ area: "nope" }] } }, data), SceneError);
-  assert.throws(() => resolve({ camera: { frame: [{ diagram: "KLUF" }] } }, data), SceneError);
+  assert.throws(() => resolve({ camera: { frame: [{ diagram: "P08" }] } }, data), SceneError);
   assert.throws(() => resolve({ camera: { frame: [{ procedure: { airport: "KPHX", name: "NOPE 1" } }] } }, data), SceneError);
   assert.doesNotThrow(() => resolve({ camera: { frame: [{ area: "b-phoenix-class-b-sfc-90" }, { diagram: "KPHX" }, { point: [33.4, -112] }] } }, data));
   const said: string[] = [];
@@ -107,12 +107,12 @@ test("usable leaves out each field naming something missing, and keeps the rest"
     procedures: [{ airport: "KPHX", name: "EAGUL6" }],
     highlight: [{ fix: "GONE" }],
     camera: { frame: [{ fix: "BXK" }] },
-    diagram: "KLUF",
+    diagram: "P08",
     tags: false,
   };
   const out = usable(scene, data, (f) => f === "BXK", (m) => said.push(m));
   assert.deepEqual(out, { procedures: scene.procedures, camera: scene.camera, tags: false });
-  assert.deepEqual(said, ["no area nope; leaving out the scene's raise", "no fix GONE; leaving out the scene's highlight", "no diagram for KLUF; leaving out the scene's diagram"]);
+  assert.deepEqual(said, ["no area nope; leaving out the scene's raise", "no fix GONE; leaving out the scene's highlight", "no diagram for P08; leaving out the scene's diagram"]);
   assert.doesNotThrow(() => resolve(out, data));
 });
 

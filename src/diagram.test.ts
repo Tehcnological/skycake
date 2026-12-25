@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { boundsOf, fitLabels, frame, labelValue, latLon, northUp, readOutlines, type Glyph, type Label } from "./diagram.js";
+import { boundsOf, fitLabels, frame, labelValue, latLon, northUp, readOutlines, snapLabels, squareUp, turn, type Glyph, type Label } from "./diagram.js";
 import type { AirspaceFile } from "./airspace.js";
 import { nm } from "./cifp.js";
 
@@ -23,6 +23,10 @@ test("tick labels read as degrees; other text doesn't", () => {
   assert.deepEqual(labelValue("33°26.5'N"), { kind: "lat", value: 33 + 26.5 / 60 });
   assert.deepEqual(labelValue("112°02.0'W"), { kind: "lon", value: -(112 + 2 / 60) });
   assert.deepEqual(labelValue("33°26'N"), { kind: "lat", value: 33 + 26 / 60 });
+  assert.deepEqual(labelValue("38 15' N"), { kind: "lat", value: 38 + 15 / 60 }); // KSUU: the degree sign is a drawing
+  assert.deepEqual(labelValue("38°42'30\"N"), { kind: "lat", value: 38 + 42.5 / 60 });
+  assert.equal(labelValue("753°40'W"), null); // radio frequencies in the military font
+  assert.equal(labelValue("42°88'W"), null);
   assert.equal(labelValue("258°"), null);
   assert.equal(labelValue("0.1° W"), null);
 });
@@ -56,7 +60,7 @@ test("the frame is the outermost long dark lines", () => {
 });
 
 test("built diagrams: each file exists and its area holds its airport", () => {
-  const expected = { phoenix: ["KPHX", "KTUS", "KDVT", "KGYR", "KIWA"], miami: ["KMIA", "KFLL", "KOPF", "KHWO"] };
+  const expected = { phoenix: ["KPHX", "KSDL", "KLUF", "KTUS", "KDVT", "KGYR", "KIWA"], miami: ["KMIA", "KFLL", "KOPF", "KHWO"] };
   for (const [area, ids] of Object.entries(expected)) {
     const f: AirspaceFile = JSON.parse(readFileSync(new URL(`../data/${area}/area.json`, import.meta.url), "utf8"));
     const withDiagram = f.airports.filter((a) => a.diagram);
@@ -122,4 +126,51 @@ test("KATL: a page turned a quarter with two latitude labels still fits, latitud
   assert.ok(f);
   assert.equal(f.lat.along, "x");
   assert.equal(northUp(f), 90);
+});
+
+test("KSDL: a label pushed off its tick by the page corner is read at the tick", () => {
+  // d-TPP 2613, page points. 111°54'W is centered at 349.5 but its tick is at 357.3.
+  const labels: Label[] = [
+    { x: 330.2, y: 110.2, text: "33°38'N" }, { x: 330.2, y: 418.7, text: "33°37'N" },
+    { x: 100.2, y: 528, text: "111°55'W" }, { x: 349.5, y: 527.8, text: "111°54'W" },
+  ];
+  assert.equal(fitLabels(labels), null);
+  const s = (x0: number, y0: number, x1: number, y1: number) => ({ x0, y0, x1, y1 });
+  const strokes = [
+    s(18, 44.9, 369.3, 44.9), s(369.3, 44.9, 369.3, 549.3), s(369.3, 549.3, 18, 549.3), s(18, 549.3, 18, 44.9), // the frame
+    s(357.3, 520.5, 357.3, 44.9), s(99.2, 286.6, 99.2, 44.9), s(357.3, 110.2, 369.3, 110.2), s(357.3, 418.6, 369.3, 418.6),
+    s(343, 300, 343, 340), // a line near a label that doesn't reach the frame is no tick
+  ];
+  const f = fitLabels(snapLabels(labels, strokes, 387.36, 594))!;
+  assert.ok(f);
+  assert.ok(Math.abs(latLon(f, 357.3, 110.2)[0] - (33 + 38 / 60)) < 1e-4 && Math.abs(latLon(f, 357.3, 110.2)[1] + 111.9) < 1e-4);
+  // No strokes: labels stay where they are.
+  assert.deepEqual(snapLabels(labels, [], 387.36, 594), labels);
+});
+
+test("KENW: outlines with no degree sign still read, minutes being two digits", () => {
+  assert.equal(readOutlines(MIA.filter((g) => g.segs !== 32))[0].text, "80°17'W");
+});
+
+test("KDAA, KCEF: the military font reads, seconds too, its W from a 2's shape", () => {
+  const text = (shapes: [segs: number, subs: number][]) => readOutlines(shapes.map(([segs, subs], i) => ({ ...glyph(segs, subs, i * 4, i * 4 + (segs === 5 && i < 2 ? 1 : 3), 0, 5), hole: [i * 4 + 1.5, 1.5] }))).map((l) => l.text);
+  assert.deepEqual(text([[14, 1], [25, 3], [13, 2], [14, 1], [3, 1], [14, 1], [16, 2], [3, 1], [3, 1], [7, 1]]), ["38°43'30\"N"]);
+  assert.deepEqual(text([[5, 1], [5, 1], [9, 1], [9, 1], [13, 2], [3, 1], [9, 1]]), ["112°24'W"]);
+});
+
+test("a page printed at an angle turns square by its grid, not by a longer runway", () => {
+  const s = (x0: number, y0: number, x1: number, y1: number) => ({ x0, y0, x1, y1 });
+  // Two grid lines and one across them at 20 degrees; a longer line at 50; the frame, level.
+  const line = (x: number, y: number, deg: number, n: number) => { const [dx, dy] = turn(n, 0, deg); return s(x, y, x + dx, y + dy); };
+  const strokes = [line(50, 50, 20, 200), line(50, 150, 20, 200), line(200, 60, 110, 200), line(40, 40, 50, 300), s(18, 45, 369, 45), s(369, 45, 369, 549)];
+  assert.ok(Math.abs(squareUp(strokes) + 20) < 1e-6);
+  assert.equal(squareUp(strokes.slice(4)), 0);
+  const [x, y] = turn(3, 4, 90);
+  assert.ok(Math.abs(x + 4) < 1e-9 && Math.abs(y - 3) < 1e-9);
+});
+
+test("KBKF: a frame closed without its left side doesn't make the first grid line the frame", () => {
+  const s = (x0: number, y0: number, x1: number, y1: number) => ({ x0, y0, x1, y1 });
+  const strokes = [s(17.65, 42.37, 370.23, 42.37), s(370.23, 42.37, 370.23, 549.65), s(370.23, 549.65, 17.65, 549.65), s(75, 130.96, 74.79, 549.65)];
+  assert.equal(snapLabels([{ x: 79.1, y: 513.6, text: "104°46'W" }], strokes, 387.36, 594)[0].x, 75);
 });

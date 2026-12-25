@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>SkyCake ground test</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0c0c0c; overflow: hidden; }
+  canvas { display: block; touch-action: none; }
+  p { position: fixed; left: 8px; bottom: 8px; margin: 0; padding: 4px 8px; background: #0c0c0ccc; color: #ddd; font: 12px system-ui; pointer-events: none; }
+</style>
+<script type="importmap">{ "imports": { "three": "/node_modules/three/build/three.module.js" } }</script>
+<p></p>
+<script type="module">
+  // The ground of the USA and Alaska maps on its own: ?map=usa or ?map=alaska. npm run charts first. For checks: window.test.
+  import * as THREE from "three";
+  import { flick, twoFingers } from "../dist/gesture.js";
+  import { streamGround } from "../dist/ground.js";
+  import { ALASKA, USA } from "../dist/projection.js";
+  import { openTerrain } from "../dist/terrain.js";
+
+  const query = new URLSearchParams(location.search), map = query.get("map") === "alaska" ? "alaska" : "usa";
+  const projection = map === "usa" ? USA : ALASKA, base = `/maps/${map}/`;
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+  renderer.setClearColor(0x0c0c0c);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 3));
+  document.body.prepend(renderer.domElement);
+  const scene = new THREE.Scene(), world = new THREE.Group(), camera = new THREE.PerspectiveCamera(36, 1, 1, 9000);
+  world.scale.y = Number(query.get("height") ?? 3);
+  scene.add(world);
+  const [terrain, fade] = await Promise.all([openTerrain(base, map), fetch(`${base}fade.bin`).then(async (r) => new Uint8Array(await r.arrayBuffer()))]);
+  const ground = await streamGround({ renderer, world, projection, charts: query.get("charts") ?? `/charts/${map}/`, map, terrain, fade, changed: () => {} });
+
+  // The view: a point on the map, NM; the camera's distance from it, NM; tilt and azimuth, degrees.
+  const [x0, z0] = map === "usa" ? projection.toMap(37.6, -96) : projection.toMap(59.5, -163);
+  const view = { x: x0, z: z0, dist: 0, tilt: 75, az: 0 };
+  let farthest = 0;
+  const fit = () => {
+    renderer.setSize(innerWidth, innerHeight);
+    camera.aspect = innerWidth / innerHeight;
+    const [wide, high] = map === "usa" ? [2750, 1900] : [2500, 1600], t = 2 * Math.tan((18 * Math.PI) / 180), was = view.dist === farthest;
+    farthest = Math.max(wide / t / camera.aspect, high / t);
+    if (was || view.dist > farthest) view.dist = farthest;
+  };
+  fit();
+  addEventListener("resize", fit);
+  const place = () => {
+    const a = (view.az * Math.PI) / 180, t = (view.tilt * Math.PI) / 180, [lat, lon] = projection.toLatLon(view.x, view.z), y = (terrain.at(lat, lon) / 6076.12) * world.scale.y;
+    camera.position.set(view.x - Math.sin(a) * Math.cos(t) * view.dist, y + Math.sin(t) * view.dist, view.z + Math.cos(a) * Math.cos(t) * view.dist);
+    camera.near = view.dist * 0.02;
+    camera.far = view.dist * 2 + 4000;
+    camera.lookAt(view.x, y, view.z);
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+  };
+  const ray = new THREE.Raycaster(), canvas = renderer.domElement;
+  const under = ([px, py]) => {
+    ray.setFromCamera(new THREE.Vector2((px / innerWidth) * 2 - 1, 1 - (py / innerHeight) * 2), camera);
+    const { origin: o, direction: d } = ray.ray;
+    return d.y > -0.02 ? null : o.clone().addScaledVector(d, -o.y / d.y);
+  };
+  const zoomTo = (d) => Math.min(farthest, Math.max(4, d));
+  const slide = (from, to) => {
+    place();
+    const a = under(from), b = under(to);
+    if (!a || !b) return [0, 0];
+    const most = ((3 * view.dist * Math.tan((18 * Math.PI) / 180)) / innerHeight / Math.max(Math.sin((view.tilt * Math.PI) / 180), 0.1)) * Math.hypot(to[0] - from[0], to[1] - from[1]);
+    const s = a.sub(b).clampLength(0, most);
+    view.x += s.x;
+    view.z += s.z;
+    return [s.x, s.z];
+  };
+  const touches = new Map(), drag = flick();
+  let two = null, moved = false, glide = null;
+  const grip = () => (two = touches.size === 2 ? twoFingers(...touches.values()) : null);
+  const pinch = () => {
+    moved = false;
+    const s = two?.(...touches.values());
+    if (!s) return;
+    if (s.kind === "tilt") return void (view.tilt = Math.min(89, Math.max(12, view.tilt + (s.dy / innerHeight) * 135)));
+    slide(s.from, s.mid);
+    place();
+    const p = under(s.mid), f = zoomTo(view.dist / s.zoom) / view.dist;
+    if (p) {
+      const q = new THREE.Vector3(view.x - p.x, 0, view.z - p.z).multiplyScalar(f).applyAxisAngle(new THREE.Vector3(0, 1, 0), s.twist);
+      view.x = p.x + q.x;
+      view.z = p.z + q.z;
+    }
+    view.dist *= f;
+    view.az -= (s.twist * 180) / Math.PI;
+  };
+  canvas.addEventListener("pointerdown", (e) => {
+    canvas.setPointerCapture(e.pointerId);
+    glide = null;
+    drag.clear();
+    touches.set(e.pointerId, [e.clientX, e.clientY]);
+    grip();
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    const was = touches.get(e.pointerId), now = [e.clientX, e.clientY];
+    if (!was) return;
+    touches.set(e.pointerId, now);
+    if (touches.size > 1) return void (moved = true);
+    if (e.buttons === 2 || e.ctrlKey) {
+      view.az += (now[0] - was[0]) * 0.3;
+      view.tilt = Math.min(89, Math.max(12, view.tilt + (now[1] - was[1]) * 0.3));
+    } else drag.move(...slide(was, now), e.timeStamp);
+  });
+  for (const type of ["pointerup", "pointercancel"]) canvas.addEventListener(type, (e) => {
+    touches.delete(e.pointerId);
+    grip();
+    if (type === "pointerup" && !touches.size) glide = drag.lift(e.timeStamp);
+    drag.clear();
+  });
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    view.dist = zoomTo(view.dist * Math.exp(e.deltaY * 0.001));
+  }, { passive: false });
+
+  const times = [], note = document.querySelector("p");
+  let last = performance.now(), at = [view.x, view.z], busy = true, frames = 0, held = false;
+  const frame = () => {
+    place();
+    busy = ground.update(camera, [view.x - at[0], view.z - at[1]]);
+    at = [view.x, view.z];
+    renderer.render(scene, camera);
+  };
+  renderer.setAnimationLoop(() => {
+    const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000);
+    times.push(now - last);
+    if (times.length > 600) times.shift();
+    last = now;
+    if (held) return;
+    if (moved) pinch();
+    if (glide) {
+      const k = Math.exp(-dt / 0.24);
+      view.x += glide[0] * 0.24 * (1 - k);
+      view.z += glide[1] * 0.24 * (1 - k);
+      glide = glide.map((v) => v * k);
+      if (Math.hypot(...glide) < 0.01 * view.dist) glide = null;
+    }
+    frame();
+    if (++frames % 60 === 0) {
+      const recent = times.slice(-120).sort((a, b) => a - b);
+      if (recent.length === 120 && recent[60] > 24 && renderer.getPixelRatio() > 2) renderer.setPixelRatio(2);
+      note.textContent = `Not for navigation. ${Math.round(1000 / recent[recent.length >> 1])} fps, ${ground.levels().size} tiles, test 1`;
+    }
+  });
+  const pause = (ms) => new Promise((go) => setTimeout(go, ms));
+  window.test = {
+    view, times, ground, projection, renderer, terrain,
+    look(lat, lon, dist, tilt = 60, az = 0) { [view.x, view.z] = projection.toMap(lat, lon); Object.assign(view, { dist, tilt, az }); },
+    whole() { Object.assign(view, { x: x0, z: z0, dist: farthest, tilt: 75, az: 0 }); },
+    /** Stops the page's own frames, so a check draws each itself. */
+    hold(on) { held = on; }, frame, busy: () => busy,
+    async idle(ms = 20000) { for (const end = performance.now() + ms; performance.now() < end; ) { await pause(150); if (!busy) { await pause(150); if (!busy) return true; } } return false; },
+  };
+</script>

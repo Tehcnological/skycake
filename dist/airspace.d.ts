@@ -57,7 +57,8 @@ export declare const shownIn: (m: Mode, k: Kind) => boolean;
 export type AirspaceFile = {
     edition: string;
     cycle?: string;
-    bounds: Bounds;
+    bounds: Bounds; /** The map it is drawn on; left out, a flat grid over the bounds. */
+    projection?: "usa" | "alaska";
     ground: number;
     charts: Charts;
     dem: Dem;
