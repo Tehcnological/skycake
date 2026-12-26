@@ -2,6 +2,7 @@
 // chart only when the element comes into sight. Styles are in style.css, which the site loads.
 import { KINDS, chartsOf, groundOf, type AirspaceFile, type Area, type ChartName, type Kind, type Mode } from "./airspace.js";
 import type { ProcType, Procedure } from "./procedure.js";
+import { tipSpot } from "./roam.js";
 import { firstScene, type Scene } from "./scene.js";
 import type { QuestionType } from "./generate.js";
 import type { Quiz, QuizResult } from "./quiz.js";
@@ -362,7 +363,14 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
       if (!a) return;
       tip.textContent = "";
       tip.append(Object.assign(document.createElement("span"), { className: "name", textContent: a.name }), a.kind === "E700" ? h("span", {}, L.floor700) : fraction(a, groundOf(a, data)));
-      tip.style.transform = `translate(${Math.min(x + 12, view.clientWidth - tip.offsetWidth - 8)}px, ${Math.max(y - tip.offsetHeight - 8, 8)}px)`;
+      // Clear of the fixes and airports around the pointer.
+      const o = view.getBoundingClientRect();
+      const taken = [...view.querySelectorAll<HTMLElement>(".tag.fix, .tag.sym, .tag.apt")].filter((t) => t.style.visibility === "visible").map((t) => {
+        const r = t.getBoundingClientRect();
+        return [r.left - o.left, r.top - o.top, r.right - o.left, r.bottom - o.top];
+      });
+      const [left, top] = tipSpot([x, y], [tip.offsetWidth, tip.offsetHeight], [view.clientWidth, view.clientHeight], taken);
+      tip.style.transform = `translate(${left}px, ${top}px)`;
     };
     const v = await build(
       view,

@@ -67,3 +67,8 @@ export declare function fixHit(p: [x: number, y: number], fixes: {
  * its name at its place, since runway fixes (RW03) share names across airports.
  */
 export declare function fixTags(procedures: Procedure[]): Fix[];
+/**
+ * Where a label of a size goes by the pointer: above and right of it, or the first other side where it covers none of the
+ * boxes in taken ([left, top, right, bottom]), or the side where it covers least. Kept inside the view.
+ */
+export declare function tipSpot([x, y]: number[], [w, h]: number[], [vw, vh]: number[], taken: number[][]): [left: number, top: number];

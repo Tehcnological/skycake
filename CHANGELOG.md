@@ -5,6 +5,8 @@ Notable changes. Sites install skycake from GitHub, so a version here is the `ve
 ## Unreleased
 
 - The ADIZ is no longer drawn; data that still holds it is fine.
+- Where two types of airspace share an edge, its color no longer flips as the view moves.
+- An area's label stays clear of fix and airport tags, and over a fix only the fix's tag shows.
 - Mouse: a drag keeps the ground under the pointer at any tilt and stops when the button is let go; the wheel zooms about three times as fast, about the spot under the pointer. An area's label goes as soon as the view moves, and the camera never goes under the ground.
 - Search finds airports by id or name as well as procedures, and moves the view to the one picked.
 - New area: Hawaii, Niihau to Hilo, 17 in all. The sectional's Honolulu inset stands in for a TAC.

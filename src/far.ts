@@ -19,8 +19,8 @@ export function thin(ring: number[][], least = DETAIL): number[][] {
 }
 
 /** over: seen through, so it lies over the other airspace instead of taking its pixels. */
-export type FarStyle = { color: number; roof: number; wall: number; walls: boolean; over: boolean };
-export type FarLayer = { group: THREE.Group; /** Draws the areas for which on is true. */ show(on: (a: Area) => boolean): void; /** Draws one area, or stops. */ one(a: Area, on: boolean): void };
+export type FarStyle = { color: number; roof: number; wall: number; walls: boolean; over: boolean; /** Added to its place in the drawing order, under 0.5. */ turn: number };
+export type FarLayer = { group: THREE.Group; /** Draws the areas for which on is true. */ show(on: (a: Area) => boolean): void; /** Draws one area, or stops. */ one(a: Area, on: boolean): void; /** Its outlines. */ rims: THREE.LineSegments };
 
 /**
  * One type's areas. rings: on the map, NM. floor and ceiling: heights of an area at a point, NM; walls only where the type has
@@ -61,8 +61,10 @@ export function farLayer(areas: { area: Area; rings: number[][][] }[], s: FarSty
   // As areas standing in full (src/viewer.ts): the nearest surface is found first, then it alone draws, one layer a pixel.
   const layer = s.over ? {} : { stencilWrite: true, stencilFunc: THREE.NotEqualStencilFunc, stencilRef: 1, stencilZPass: THREE.ReplaceStencilOp };
   const near = (index: THREE.BufferAttribute) => mesh(index, new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }), 1);
-  const fill = (index: THREE.BufferAttribute, opacity: number) => mesh(index, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity, depthWrite: false, depthTest: s.walls, side: THREE.DoubleSide, ...layer }), s.over ? 3 : s.walls ? 2 : 2.5);
-  const rims = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", position).setIndex(indexes[2].index), new THREE.LineBasicMaterial({ color: s.color, transparent: true, opacity: 0.8, depthTest: s.walls }));
+  const fill = (index: THREE.BufferAttribute, opacity: number) => mesh(index, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity, depthWrite: false, depthTest: s.walls, side: THREE.DoubleSide, ...layer }), (s.over ? 3 : s.walls ? 2 : 2.5) + s.turn);
+  const rims = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", position).setIndex(indexes[2].index), new THREE.LineBasicMaterial({ color: s.color, transparent: true, opacity: 0.8, depthTest: s.walls, depthWrite: false }));
+  // Types that share an edge would take turns showing if their outlines hid each other: the last drawn shows.
+  rims.renderOrder = s.turn;
   const fills = [...(roofs.length ? [fill(indexes[0].index, s.roof)] : []), ...(sides.length ? [fill(indexes[1].index, s.wall)] : [])];
   for (const o of [...(s.walls && !s.over ? [near(indexes[0].index), near(indexes[1].index)] : []), ...fills, rims]) {
     dress(o.material as THREE.Material);
@@ -88,6 +90,7 @@ export function farLayer(areas: { area: Area; rings: number[][][] }[], s: FarSty
   };
   return {
     group,
+    rims,
     show(on) {
       for (const p of parts) set(p, on(p.area));
     },

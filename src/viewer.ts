@@ -542,6 +542,11 @@ export async function build(
       }
     };
     shape(live, s, surface, group, rings, area);
+    // Two types often share an edge (a restricted area in a MOA). At one depth their outlines would take turns as the view
+    // moves, so each type's sits a hair nearer than the last's.
+    group.traverse((o) => {
+      if (o instanceof LineSegments2) Object.assign(o.material, { polygonOffset: true, polygonOffsetUnits: -16 - 1600 * turn(area.kind) });
+    });
     if (country && live.dim < 1) {
       group.traverse((o) => {
         const mesh = o as THREE.Mesh, own = (m: THREE.Material) => {
@@ -557,6 +562,8 @@ export async function build(
     settled = false;
     if (shelfTags.length > tagsBefore && country) shelfTags.sort((a, c) => a.pri - c.pri);
   };
+  /** On a map areas come and go as the view moves. Types draw in a fixed order, so where they share a wall its color stays. */
+  const turn = (k: Kind) => Object.keys(STYLE).indexOf(k) / 100;
   const shape = (live: Live, s: (typeof STYLE)[Kind], surface: number, group: THREE.Group, rings: number[][][], area: Area) => {
     if (area.kind === "MODEC") {
       const parts = new Map<Area | undefined, number[]>();
@@ -640,7 +647,7 @@ export async function build(
       const roof = paint(`${area.kind} roof`, () => new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...layer }));
       const wall = paint(`${area.kind} wall`, () => new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.wall, depthWrite: false, ...BOTH_SIDES, ...layer, ...(s.line === "hatch" ? { map: hatch } : {}) }));
       const fill = new THREE.Mesh(geo, [roof, wall]);
-      fill.renderOrder = s.over ? 3 : 2;
+      fill.renderOrder = (s.over ? 3 : 2) + (country ? turn(area.kind) : 0);
       live.picks.push(fill);
       group.add(fill);
       // Rims top and bottom, then ribs on corners and every 2.5 NM along the wall.
@@ -819,7 +826,7 @@ export async function build(
     const from = (l: Live) => !l.clear && (l.goal === 1 || l.t > 0) && inMode(l);
     for (const kind of new Set(lives.filter((l) => !far.has(l.area.kind) && from(l)).map((l) => l.area.kind))) {
       const s = STYLE[kind], flat = kind === "DC60", lines = flat || kind === "MODEC";
-      const layer = farLayer(lives.filter((l) => l.area.kind === kind).map((l) => ({ area: l.area, rings: l.rings })), { color: s.color, roof: lines ? 0 : s.roof, wall: lines ? 0 : s.wall, walls: s.walls && !lines, over: !!s.over },
+      const layer = farLayer(lives.filter((l) => l.area.kind === kind).map((l) => ({ area: l.area, rings: l.rings })), { color: s.color, roof: lines ? 0 : s.roof, wall: lines ? 0 : s.wall, walls: s.walls && !lines, over: !!s.over, turn: turn(kind) },
         (a) => nm(Math.max(a.floor, a.ground ?? 0)),
         (a, x, z) => (flat ? groundAt(x, z) + nm(100) : kind === "EFLOOR" ? nm(a.floor) : s.walls ? nm(a.ceiling) : groundAt(x, z) + nm(a.floor - (a.ground ?? 0))), dress);
       far.set(kind, layer);
@@ -1246,8 +1253,9 @@ export async function build(
   el3d.addEventListener("pointermove", (e) => {
     usePointer(e);
     if (e.pointerType === "mouse" && !e.buttons) {
-      tell(pick(e), e);
+      // As with a tap, a fix under the pointer comes first, and its tag isn't covered.
       const f = fixUnder(e);
+      tell(f ? null : pick(e), e);
       if (f !== pointedFix) [pointedFix, dirty] = [f, true];
     }
   });
@@ -1277,8 +1285,6 @@ export async function build(
     if (!fingers.size) {
       down = [e.clientX, e.clientY];
       downAt = performance.now();
-      let moved = false;
-      heights.clear();
     }
     if (e.pointerType !== "touch") {
       most = 1;
@@ -1844,6 +1850,8 @@ export async function build(
       for (const [kind, f] of far) {
         const t = heights.get(kind) ?? 0;
         f.group.scale.y = Math.max(t * (2 - t), 0.001);
+        // Standing in full the 700 ft tint has no outline: with one here, outlines would come and go as areas trade places.
+        if (kind === "E700") f.rims.visible = d > FULL_WITHIN;
       }
     }
     const moving = !camera.matrixWorld.equals(seenFrom);

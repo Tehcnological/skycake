@@ -175,15 +175,15 @@ async function startScreen(manifest: Manifest) {
   );
   const brand = el("div", { className: "brand" }, brandWord, el("span", { className: "brand-sub", textContent: "viewer" }));
   const list = el("ul");
-  // The whole-country maps first, then Hawaii, then the rest.
+  // The whole-country maps first, each across the page, then the areas by name.
   for (const [id, a] of Object.entries(manifest.maps ?? {})) {
-    const li = el("li", { className: a.through < today ? "old" : "" }, el("div", { className: "info" }, el("b", { id: `name-${id}`, textContent: TEXT.names[id] ?? id }), el("span", { textContent: note(a, today) })));
+    const li = el("li", { className: a.through < today ? "wide old" : "wide" }, el("div", { className: "info" }, el("b", { id: `name-${id}`, textContent: TEXT.names[id] ?? id }), el("span", { textContent: note(a, today) })));
     li.prepend(el("img", { className: "chart-preview", src: `preview-${encodeURIComponent(id)}.webp`, alt: "" }));
     li.append(el("div", { className: "actions" }, el("a", { id: `go-${id}`, className: "go", href: `?area=${encodeURIComponent(id)}`, textContent: TEXT.open(TEXT.names[id] ?? id) }), el("span", { className: "live", textContent: TEXT.live })));
     list.append(li);
   }
   // One card per area: its name and date, Open area, and its offline copy's button.
-  for (const [id, a] of Object.entries(manifest.areas).sort(([p], [q]) => Number(q === "hawaii") - Number(p === "hawaii"))) {
+  for (const [id, a] of Object.entries(manifest.areas)) {
     const old = a.through < today;
     const noteEl = el("span", { textContent: note(a, today, await savedThrough(id, a)) });
     const li = el("li", { className: old ? "old" : "" }, el("div", { className: "info" }, el("b", { id: `name-${id}`, textContent: TEXT.names[id] ?? id }), noteEl));

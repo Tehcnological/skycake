@@ -8,12 +8,14 @@ export type FarStyle = {
     roof: number;
     wall: number;
     walls: boolean;
-    over: boolean;
+    over: boolean; /** Added to its place in the drawing order, under 0.5. */
+    turn: number;
 };
 export type FarLayer = {
     group: THREE.Group; /** Draws the areas for which on is true. */
     show(on: (a: Area) => boolean): void; /** Draws one area, or stops. */
-    one(a: Area, on: boolean): void;
+    one(a: Area, on: boolean): void; /** Its outlines. */
+    rims: THREE.LineSegments;
 };
 /**
  * One type's areas. rings: on the map, NM. floor and ceiling: heights of an area at a point, NM; walls only where the type has

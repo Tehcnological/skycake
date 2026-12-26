@@ -1,6 +1,7 @@
 // What a site embeds: mount() builds the view inside any element. The area's data loads at once; three.js and the
 // chart only when the element comes into sight. Styles are in style.css, which the site loads.
 import { KINDS, chartsOf, groundOf } from "./airspace.js";
+import { tipSpot } from "./roam.js";
 import { firstScene } from "./scene.js";
 import { STEPS, browserStorage, initial, store } from "./a11y.js";
 export const LABELS = {
@@ -196,7 +197,14 @@ export async function mount(host, o) {
                 return;
             tip.textContent = "";
             tip.append(Object.assign(document.createElement("span"), { className: "name", textContent: a.name }), a.kind === "E700" ? h("span", {}, L.floor700) : fraction(a, groundOf(a, data)));
-            tip.style.transform = `translate(${Math.min(x + 12, view.clientWidth - tip.offsetWidth - 8)}px, ${Math.max(y - tip.offsetHeight - 8, 8)}px)`;
+            // Clear of the fixes and airports around the pointer.
+            const o = view.getBoundingClientRect();
+            const taken = [...view.querySelectorAll(".tag.fix, .tag.sym, .tag.apt")].filter((t) => t.style.visibility === "visible").map((t) => {
+                const r = t.getBoundingClientRect();
+                return [r.left - o.left, r.top - o.top, r.right - o.left, r.bottom - o.top];
+            });
+            const [left, top] = tipSpot([x, y], [tip.offsetWidth, tip.offsetHeight], [view.clientWidth, view.clientHeight], taken);
+            tip.style.transform = `translate(${left}px, ${top}px)`;
         };
         const v = await build(view, data, show, (kind, on) => fig.dispatchEvent(new CustomEvent("skycake-raised", { detail: { kind, on } })), (airport) => fig.dispatchEvent(new CustomEvent("skycake-airport", { detail: { airport } })), a11y.on);
         // Keyboard: arrows turn the view, Shift and arrows move it, + and - zoom, only while the view has focus.

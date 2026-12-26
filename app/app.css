@@ -142,6 +142,8 @@ body:has(#app > .areas) { min-height: 100svh; background-image: url(contours-pag
 :root[data-a11y] .areas .tutorial-link { min-height: 48px; border: 1px solid var(--edge); font-size: 16px; }
 #app .areas ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; }
 #app .areas li { gap: 0; padding: 0; border-radius: 0; }
+#app .areas li.wide { grid-column: 1 / -1; }
+#app .areas li.wide .chart-preview { height: clamp(110px, 18vw, 150px); }
 .chart-preview { display: block; width: 100%; height: clamp(78px, 10vw, 108px); object-fit: cover; border-radius: 0; }
 .areas .info { padding: 12px 14px 10px; }
 .areas li .actions { padding: 0 14px 14px; }
