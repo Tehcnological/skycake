@@ -103,11 +103,29 @@ function smooth(a: Float32Array, w: number, h: number): Float32Array {
   return a;
 }
 
+// Three box blurs each way, about reach NM out.
+function blur(on: ArrayLike<number>, reach: number, w: number, h: number, nm: Float32Array): Float32Array {
+  let a = Float32Array.from(on);
+  for (let pass = 0; pass < 3; pass++) for (const down of [false, true]) {
+    const o = new Float32Array(w * h), [lines, length] = down ? [w, h] : [h, w], at = (line: number, i: number) => (down ? i * w + line : line * w + i);
+    for (let line = 0; line < lines; line++) {
+      const sums = new Float64Array(length + 1);
+      for (let i = 0; i < length; i++) sums[i + 1] = sums[i] + a[at(line, i)];
+      for (let i = 0; i < length; i++) {
+        const r = Math.max(1, Math.round(reach / nm[down ? i : line])), from = Math.max(0, i - r), to = Math.min(length, i + r + 1);
+        o[at(line, i)] = (sums[to] - sums[from]) / (to - from);
+      }
+    }
+    a = o;
+  }
+  return a;
+}
+
 /**
  * The fade picture. Strength: full to 12 NM off land, gone by 70, smoothed; in the Gulf measured from the chart's end instead.
  * Markings: whole on land, easing out over the last 8 NM of chart. land (ours), chart (0: white paper), gulf, ground
- * (any country's, or a lake above the sea): a byte a cell. nm: a cell's size by row. After those pairs, a byte a cell: how the
- * map goes dark toward ground no chart shows (Canada, Mexico, Cuba), over the last 45 NM of chart, or as few as 18 on our own land.
+ * (any country's, or a lake above the sea): a byte a cell. nm: a cell's size by row. After those pairs, another
+ * two: how the ground goes dark toward land no chart shows (Canada, Mexico, Cuba), seen from afar and up close.
  */
 export function fadeOf(land: Uint8Array, chart: Uint8Array, gulf: Uint8Array, w: number, h: number, nm: Float32Array, ground: Uint8Array = new Uint8Array(w * h)): Uint8Array {
   // Past the chart: white reached from the map's edge, so salt flats stay; a cell wider, so none of it shows.
@@ -130,28 +148,40 @@ export function fadeOf(land: Uint8Array, chart: Uint8Array, gulf: Uint8Array, w:
     for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) if (x + a >= 0 && x + a < w && y + b >= 0 && y + b < h) past[k + b * w + a] = 1;
   }
   const inGulf = gulf.map((v, k) => +(v && !past[k]));
+  // The Gulf and as far past the charts' end as the rounding reaches.
+  const gulfward = distance(inGulf, w, h, nm).map((d) => +(d < 90));
   const toLand = distance(land, w, h, nm), toEnd = distance(past, w, h, nm);
-  const strength = smooth(distance(land.map((v, k) => +(v || inGulf[k])), w, h, nm).map((d) => ease((70 - d) / 58)), w, h);
+  // The charts end square in the Gulf: rounded, plain water filling the corners.
+  const round = blur(land.map((v, k) => +(v || inGulf[k])), 60, w, h, nm);
+  const strength = smooth(distance(land.map((v, k) => +(v || (gulfward[k] && round[k] > 0.5))), w, h, nm).map((d) => ease((70 - d) / 58)), w, h);
   // Small ground by our own land is ours: an islet or a cape's tip past the chart's end (Maine, Bristol Bay). It darkens nothing.
-  const dark = past.map((v, k) => +(v && ground[k])), seen = new Uint8Array(w * h);
-  for (let k = 0; k < w * h; k++) if (dark[k] && !seen[k]) {
-    const piece = [k];
-    let near = 1e9;
-    seen[k] = 1;
-    for (let i = 0; i < piece.length; i++) {
-      const q = piece[i], x = q % w;
-      near = Math.min(near, toLand[q]);
-      for (const n of [x ? q - 1 : -1, x < w - 1 ? q + 1 : -1, q - w, q + w]) if (n >= 0 && n < w * h && dark[n] && !seen[n]) seen[n] = 1, piece.push(n);
+  const pieces = (on: Uint8Array) => {
+    const seen = new Uint8Array(w * h);
+    for (let k = 0; k < w * h; k++) if (on[k] && !seen[k]) {
+      const piece = [k];
+      let near = 1e9;
+      seen[k] = 1;
+      for (let i = 0; i < piece.length; i++) {
+        const q = piece[i], x = q % w;
+        near = Math.min(near, toLand[q]);
+        for (const n of [x ? q - 1 : -1, x < w - 1 ? q + 1 : -1, q - w, q + w]) if (n >= 0 && n < w * h && on[n] && !seen[n]) seen[n] = 1, piece.push(n);
+      }
+      if (piece.length < 60 && near < 8) for (const q of piece) on[q] = 0;
     }
-    if (piece.length < 60 && near < 8) for (const q of piece) dark[q] = 0;
-  }
-  const toDark = distance(dark, w, h, nm);
-  const beyond = distance(past.map((v) => +!v), w, h, nm);
+    return on;
+  };
+  const dark = pieces(past.map((v, k) => +(v && ground[k]))), foreign = pieces(ground.map((v, k) => +(v && !land[k])));
+  const toDark = distance(dark, w, h, nm), beyond = distance(past.map((v) => +!v), w, h, nm);
+  // From afar the edge is our border's own line, not the charts' square ends: other countries' land is gone 30 NM out, and the
+  // corners of what the charts leave dark are rounded. The water off their coasts goes with it.
+  const abroad = blur(foreign, 20, w, h, nm), corners = blur(dark, 45, w, h, nm);
+  const afar = Float32Array.from(toDark, (d, k) => (1 - Math.min(1, abroad[k] * 2) * ease((toLand[k] + 6) / 34)) * ease((0.5 - corners[k]) / 0.4) * ease(d / 26));
   // Past the chart, sooner: a strait between dark shores would show as a lit streak.
-  const lit = toDark.map((d, k) => ease(d / (Math.min(45, 18 + toLand[k] * 1.5) + beyond[k] * 5)));
-  const o = new Uint8Array(w * h * 3);
+  const close = toDark.map((d, k) => ease(d / (12 + beyond[k] * 5)));
+  const o = new Uint8Array(w * h * 4);
   for (let k = 0; k < w * h; k++) {
-    o[w * h * 2 + k] = Math.round(lit[k] * 255);
+    o[(w * h + k) * 2] = Math.round(afar[k] * 255);
+    o[(w * h + k) * 2 + 1] = Math.round(close[k] * 255);
     o[k * 2] = land[k] ? 255 : Math.round(strength[k] * 255);
     o[k * 2 + 1] = land[k] ? 255 : past[k] ? 0 : Math.round(ease(toEnd[k] / Math.min(8, toEnd[k] + toLand[k] * 1.5 + 1e-6)) * 255);
   }

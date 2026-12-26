@@ -80,7 +80,7 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
   fadeMap.unpackAlignment = 1;
   fadeMap.minFilter = fadeMap.magFilter = THREE.LinearFilter;
   fadeMap.needsUpdate = true;
-  const darkMap = new THREE.DataTexture(fade.slice(w * h * 2), w, h, THREE.RedFormat);
+  const darkMap = new THREE.DataTexture(fade.slice(w * h * 2), w, h, THREE.RGFormat);
   darkMap.unpackAlignment = 1;
   darkMap.minFilter = darkMap.magFilter = THREE.LinearFilter;
   darkMap.needsUpdate = true;
@@ -157,12 +157,12 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
           e = min(e, 1.0 - e);
           if (min(e.x, e.y) > 0.01) transformed.y -= uSink * (half2.y < 0.5 ? (half2.x < 0.5 ? uSunk.x : uSunk.y) : (half2.x < 0.5 ? uSunk.z : uSunk.w));`);
       // Land past the chart's end would be plain white: it goes dark as the chart ends. Water keeps its color. Both go dark toward
-      // land no chart shows: from afar gradually, up close in the last few miles, so a chart by the border can be read.
+      // land no chart shows: from afar along our border, up close in the last few miles, so a chart by the border can be read.
       s.fragmentShader = s.fragmentShader
         .replace("#include <common>", "#include <common>\nuniform sampler2D uFade, uDark;\nvarying vec2 vFade;\nvarying float vFar;")
         .replace("#include <map_fragment>", "vec4 chart = texture2D(map, vMapUv);")
         .replace("#include <color_fragment>", "diffuseColor.rgb = mix(vColor.rgb, chart.rgb, chart.a * texture2D(uFade, vFade).g);")
-        .replace("#include <colorspace_fragment>", `#include <colorspace_fragment>\nvec2 ends = texture2D(uFade, vFade).rg;\ngl_FragColor.rgb = mix(${page}, gl_FragColor.rgb, ends.r * min(1.0, texture2D(uDark, vFade).r * mix(8.0, 1.0, smoothstep(60.0, 300.0, vFar))) * mix(1.0, ends.g, clamp((vColor.r - 0.7) / 0.25, 0.0, 1.0)));`);
+        .replace("#include <colorspace_fragment>", `#include <colorspace_fragment>\nvec2 ends = texture2D(uFade, vFade).rg;\ngl_FragColor.rgb = mix(${page}, gl_FragColor.rgb, ends.r * mix(texture2D(uDark, vFade).g, texture2D(uDark, vFade).r, smoothstep(80.0, 500.0, vFar)) * mix(1.0, ends.g, clamp((vColor.r - 0.7) / 0.25, 0.0, 1.0)));`);
     };
     return m;
   };
@@ -322,6 +322,8 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
     update(camera, moving) {
       frame++;
       const begun = performance.now();
+      // What changed in this frame must be drawn in it: the last tile to arrive, the last step of one fading in.
+      let changed = arrived.length > 0;
       for (let i = 0; i < UPLOADS && arrived.length && performance.now() - begun < UPLOAD_MS; i++) finish(arrived.shift()!);
       const { draw, load: wanted } = pick(camera, 0, 0), now = performance.now(), step = Math.min(0.1, (now - last) / 1000) / FADE_IN;
       last = now;
@@ -330,7 +332,9 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
       for (const d of draw) {
         const t = held(d.tile);
         on.add(t);
+        const was = t.shown;
         t.shown = d.over ? Math.min(1, t.shown + step) : 1;
+        if (t.shown !== was) changed = true;
         if (t.shown < 1) fading = true;
         t.sunk.value.set(...(d.sunk.map(Number) as [number, number, number, number]));
         const mesh = t.mesh!, face = t.face!;
@@ -377,7 +381,7 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
         idle.sort((a, b) => a.used - b.used);
         for (const t of idle.slice(0, Math.max(0, n - HELD))) drop(t);
       }
-      return fading || waiting || downloads > 0 || arrived.length > 0;
+      return changed || fading || waiting || downloads > 0 || arrived.length > 0;
     },
     setChart(name) {
       if (name === worn || !o.charts[name]) return;

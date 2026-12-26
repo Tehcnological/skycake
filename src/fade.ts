@@ -1,6 +1,6 @@
 // How the USA and Alaska maps end: a small picture per map, two bytes a cell, built by scripts/build-charts.ts. The first is
-// how strongly the map shows, 0 to 255; the second whether the FAA's chart shows or plain paper and water does. After them all, a
-// byte a cell for the ground alone: dark toward land no chart shows.
+// how strongly the map shows, 0 to 255; the second whether the FAA's chart shows or plain paper and water does. After them all,
+// two more a cell for the ground alone, dark toward land no chart shows: seen from afar, and up close.
 import type { Tile } from "./tiles.js";
 
 export type Streamed = "usa" | "alaska";

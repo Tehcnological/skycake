@@ -39,12 +39,13 @@ test("markings: whole on land beside the chart's end, easing out over sea", () =
 });
 
 test("the ground goes dark toward land no chart shows, and only there", () => {
-  const land = grid((x) => x < 40), chart = grid((x) => x < 70), dark = (o: Uint8Array, x: number) => o[W * H * 2 + row * W + x];
+  const land = grid((x) => x < 40), chart = grid((x) => x < 70), dark = (o: Uint8Array, x: number, close = 0) => o[(W * H + row * W + x) * 2 + close];
   const o = fadeOf(land, chart, none, W, H, NM, grid((x) => x > 80 || x < 40));
   assert.equal(dark(o, 85), 0);
   assert.ok(dark(o, 70) > 0 && dark(o, 70) < 255);
   for (let x = 41; x < W; x++) assert.ok(dark(o, x) <= dark(o, x - 1));
-  assert.equal(dark(o, 39), 255); // far from it
+  assert.equal(dark(o, 30), 255); // far from it
+  assert.ok(dark(o, 75, 1) > dark(o, 75)); // up close, only the last few miles
   assert.equal(dark(fadeOf(land, chart, none, W, H, NM), 85), 255); // open sea past the chart
   const isle = fadeOf(land, grid((x) => x < 41), none, W, H, NM, grid((x, y) => x > 41 && x < 44 && Math.abs(y - row) < 2));
   assert.equal(dark(isle, 43), 255); // our own islet, off the chart
