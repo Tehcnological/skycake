@@ -80,6 +80,10 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
   fadeMap.unpackAlignment = 1;
   fadeMap.minFilter = fadeMap.magFilter = THREE.LinearFilter;
   fadeMap.needsUpdate = true;
+  const darkMap = new THREE.DataTexture(fade.slice(w * h * 2), w, h, THREE.RedFormat);
+  darkMap.unpackAlignment = 1;
+  darkMap.minFilter = darkMap.magFilter = THREE.LinearFilter;
+  darkMap.needsUpdate = true;
   const none = new THREE.DataTexture(new Uint8Array(4), 1, 1); // no chart: clear
   none.needsUpdate = true;
 
@@ -142,21 +146,23 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
     const across = 128 / 2 ** t.tile.z; // the tile's width in the fade picture's zoom 7 tiles
     const at = new THREE.Vector4(((t.tile.x * across - x0) * 32) / w, ((t.tile.y * across - y0) * 32) / h, (across * 32) / w, (across * 32) / h);
     m.onBeforeCompile = (s) => {
-      Object.assign(s.uniforms, { uSunk: t.sunk, uSink: { value: skirt(t.tile.z) }, uFade: { value: fadeMap }, uFadeAt: { value: at } });
+      Object.assign(s.uniforms, { uSunk: t.sunk, uSink: { value: skirt(t.tile.z) }, uFade: { value: fadeMap }, uDark: { value: darkMap }, uFadeAt: { value: at } });
       // Quarters covered in full by finer tiles sink below them, their edges staying put, so no hole opens.
       s.vertexShader = s.vertexShader
-        .replace("#include <common>", "#include <common>\nuniform vec4 uSunk;\nuniform float uSink;\nuniform vec4 uFadeAt;\nvarying vec2 vFade;")
+        .replace("#include <common>", "#include <common>\nuniform vec4 uSunk;\nuniform float uSink;\nuniform vec4 uFadeAt;\nvarying vec2 vFade;\nvarying float vFar;")
+        .replace("#include <project_vertex>", "#include <project_vertex>\nvFar = length(mvPosition.xyz);")
         .replace("#include <begin_vertex>", `#include <begin_vertex>
           vec2 q = vec2(uv.x, 1.0 - uv.y), e = fract(q * 2.0), half2 = step(0.5, q);
           vFade = uFadeAt.xy + q * uFadeAt.zw;
           e = min(e, 1.0 - e);
           if (min(e.x, e.y) > 0.01) transformed.y -= uSink * (half2.y < 0.5 ? (half2.x < 0.5 ? uSunk.x : uSunk.y) : (half2.x < 0.5 ? uSunk.z : uSunk.w));`);
-      // Land past the chart's end would be plain white: it goes dark as the chart ends. Water keeps its color.
+      // Land past the chart's end would be plain white: it goes dark as the chart ends. Water keeps its color. Both go dark toward
+      // land no chart shows: from afar gradually, up close in the last few miles, so a chart by the border can be read.
       s.fragmentShader = s.fragmentShader
-        .replace("#include <common>", "#include <common>\nuniform sampler2D uFade;\nvarying vec2 vFade;")
+        .replace("#include <common>", "#include <common>\nuniform sampler2D uFade, uDark;\nvarying vec2 vFade;\nvarying float vFar;")
         .replace("#include <map_fragment>", "vec4 chart = texture2D(map, vMapUv);")
         .replace("#include <color_fragment>", "diffuseColor.rgb = mix(vColor.rgb, chart.rgb, chart.a * texture2D(uFade, vFade).g);")
-        .replace("#include <colorspace_fragment>", `#include <colorspace_fragment>\nvec2 ends = texture2D(uFade, vFade).rg;\ngl_FragColor.rgb = mix(${page}, gl_FragColor.rgb, ends.r * mix(1.0, ends.g, clamp((vColor.r - 0.7) / 0.25, 0.0, 1.0)));`);
+        .replace("#include <colorspace_fragment>", `#include <colorspace_fragment>\nvec2 ends = texture2D(uFade, vFade).rg;\ngl_FragColor.rgb = mix(${page}, gl_FragColor.rgb, ends.r * min(1.0, texture2D(uDark, vFade).r * mix(8.0, 1.0, smoothstep(60.0, 300.0, vFar))) * mix(1.0, ends.g, clamp((vColor.r - 0.7) / 0.25, 0.0, 1.0)));`);
     };
     return m;
   };
@@ -394,6 +400,7 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
       }
       for (const a of arrived) a.image?.close();
       fadeMap.dispose();
+      darkMap.dispose();
       none.dispose();
     },
   };

@@ -105,10 +105,11 @@ function smooth(a: Float32Array, w: number, h: number): Float32Array {
 
 /**
  * The fade picture. Strength: full to 12 NM off land, gone by 70, smoothed; in the Gulf measured from the chart's end instead.
- * Markings: whole on land, easing out over the last 8 NM of chart. land, chart (0: white paper), gulf: a
- * byte a cell. nm: a cell's size by row.
+ * Markings: whole on land, easing out over the last 8 NM of chart. land (ours), chart (0: white paper), gulf, ground
+ * (any country's, or a lake above the sea): a byte a cell. nm: a cell's size by row. After those pairs, a byte a cell: how the
+ * map goes dark toward ground no chart shows (Canada, Mexico, Cuba), over the last 45 NM of chart, or as few as 18 on our own land.
  */
-export function fadeOf(land: Uint8Array, chart: Uint8Array, gulf: Uint8Array, w: number, h: number, nm: Float32Array): Uint8Array {
+export function fadeOf(land: Uint8Array, chart: Uint8Array, gulf: Uint8Array, w: number, h: number, nm: Float32Array, ground: Uint8Array = new Uint8Array(w * h)): Uint8Array {
   // Past the chart: white reached from the map's edge, so salt flats stay; a cell wider, so none of it shows.
   const out = new Uint8Array(w * h), todo: number[] = [];
   const push = (x: number, y: number) => {
@@ -131,8 +132,26 @@ export function fadeOf(land: Uint8Array, chart: Uint8Array, gulf: Uint8Array, w:
   const inGulf = gulf.map((v, k) => +(v && !past[k]));
   const toLand = distance(land, w, h, nm), toEnd = distance(past, w, h, nm);
   const strength = smooth(distance(land.map((v, k) => +(v || inGulf[k])), w, h, nm).map((d) => ease((70 - d) / 58)), w, h);
-  const o = new Uint8Array(w * h * 2);
+  // Small ground by our own land is ours: an islet or a cape's tip past the chart's end (Maine, Bristol Bay). It darkens nothing.
+  const dark = past.map((v, k) => +(v && ground[k])), seen = new Uint8Array(w * h);
+  for (let k = 0; k < w * h; k++) if (dark[k] && !seen[k]) {
+    const piece = [k];
+    let near = 1e9;
+    seen[k] = 1;
+    for (let i = 0; i < piece.length; i++) {
+      const q = piece[i], x = q % w;
+      near = Math.min(near, toLand[q]);
+      for (const n of [x ? q - 1 : -1, x < w - 1 ? q + 1 : -1, q - w, q + w]) if (n >= 0 && n < w * h && dark[n] && !seen[n]) seen[n] = 1, piece.push(n);
+    }
+    if (piece.length < 60 && near < 8) for (const q of piece) dark[q] = 0;
+  }
+  const toDark = distance(dark, w, h, nm);
+  const beyond = distance(past.map((v) => +!v), w, h, nm);
+  // Past the chart, sooner: a strait between dark shores would show as a lit streak.
+  const lit = toDark.map((d, k) => ease(d / (Math.min(45, 18 + toLand[k] * 1.5) + beyond[k] * 5)));
+  const o = new Uint8Array(w * h * 3);
   for (let k = 0; k < w * h; k++) {
+    o[w * h * 2 + k] = Math.round(lit[k] * 255);
     o[k * 2] = land[k] ? 255 : Math.round(strength[k] * 255);
     o[k * 2 + 1] = land[k] ? 255 : past[k] ? 0 : Math.round(ease(toEnd[k] / Math.min(8, toEnd[k] + toLand[k] * 1.5 + 1e-6)) * 255);
   }

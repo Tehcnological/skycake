@@ -38,6 +38,18 @@ test("markings: whole on land beside the chart's end, easing out over sea", () =
   assert.equal(markings(sea, 64), 255); // 10 NM in
 });
 
+test("the ground goes dark toward land no chart shows, and only there", () => {
+  const land = grid((x) => x < 40), chart = grid((x) => x < 70), dark = (o: Uint8Array, x: number) => o[W * H * 2 + row * W + x];
+  const o = fadeOf(land, chart, none, W, H, NM, grid((x) => x > 80 || x < 40));
+  assert.equal(dark(o, 85), 0);
+  assert.ok(dark(o, 70) > 0 && dark(o, 70) < 255);
+  for (let x = 41; x < W; x++) assert.ok(dark(o, x) <= dark(o, x - 1));
+  assert.equal(dark(o, 39), 255); // far from it
+  assert.equal(dark(fadeOf(land, chart, none, W, H, NM), 85), 255); // open sea past the chart
+  const isle = fadeOf(land, grid((x) => x < 41), none, W, H, NM, grid((x, y) => x > 41 && x < 44 && Math.abs(y - row) < 2));
+  assert.equal(dark(isle, 43), 255); // our own islet, off the chart
+});
+
 test("white inland is paper of the chart, white from the map's edge is not", () => {
   // Salt flats: a hole in the chart that no edge reaches.
   const o = fadeOf(grid((x) => x < 100), grid((x, y) => x < 100 && !(x > 20 && x < 30 && y > 20 && y < 40)), none, W, H, NM);
