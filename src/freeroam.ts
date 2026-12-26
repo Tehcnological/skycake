@@ -1,7 +1,7 @@
 // Free roam's controls, over the 3D view. Desktop: floating panels in the corners (Airspace top left, search top
 // right, view buttons bottom right). Phone: a tab bar along the bottom, menus as sheets above it. One DOM for both;
 // style.css decides what shows. Every change goes through roam.ts and reaches the viewer as a scene.
-import { KINDS, chartsIn, feetText, groundOf, modeOf, pickChart, shownIn, type AirspaceFile, type ChartName, type Kind, type Mode } from "./airspace.js";
+import { KINDS, chartsIn, drawn, feetText, groundOf, modeOf, pickChart, shownIn, type AirspaceFile, type ChartName, type Kind, type Mode } from "./airspace.js";
 import type { Procedure } from "./procedure.js";
 import { add, pickAirport, raiseNow, remove, sceneOf, start, toggleDiagram, type Roam } from "./roam.js";
 import { SceneError, framedOnly, resolve, type ProcedureRef, type Scene } from "./scene.js";
@@ -96,7 +96,7 @@ export function freeRoam(c: Context): Promise<void> {
   const startIfr = !c.first.chart && (c.first.procedures ?? []).some((p) => typeOf(p) === "IAP") ? chartsIn(data.charts, "ifr")[0] : undefined;
   let chart = startIfr ?? pickChart(data.charts, c.first.chart);
   const lastIn: Partial<Record<Mode, ChartName>> = { [modeOf(chart)]: chart };
-  const present = KINDS.filter((k) => data.areas.some((a) => a.kind === k));
+  const present = KINDS.filter((k) => drawn(k) && data.areas.some((a) => a.kind === k));
 
   // Airspace: a button and its list (desktop top left; phone: a sheet from the Airspace tab).
   // Ids for aria-controls, unique to this mount: two viewers can share a page.

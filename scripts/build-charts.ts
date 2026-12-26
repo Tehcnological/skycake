@@ -18,7 +18,7 @@ import { box, key, kids, latAt, type Tile } from "../src/tiles.js";
 import { unzipSync } from "fflate";
 import { chartMask, fadeOf } from "./charts.js";
 import { editionAt } from "./check-charts.js";
-import { states } from "./gaps.js";
+import { states } from "./states.js";
 import { sheet, toPixels } from "./sheet.js";
 
 const ROOT = join(import.meta.dirname, "..");

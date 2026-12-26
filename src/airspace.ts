@@ -4,11 +4,13 @@ import type { Airway, Waypoint } from "./airway.js";
 import type { Airport } from "./procedure.js";
 
 /** One toggle each. Order is the legend order. */
-export const KINDS = ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "DC60"] as const;
+export const KINDS = ["B", "C", "D", "E", "E700", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "DC60"] as const;
 export type Kind = (typeof KINDS)[number];
-/** Drawn as a sheet (E700: 700 ft above the ground; EFLOOR: Class E from 14,500 ft) or a line (Mode C veils,
+/** Not drawn: the chart under it shows where Class E starts at 700 ft. Kept for the class of a place (airclass.ts). */
+export const drawn = (k: Kind) => k !== "E700";
+/** Drawn as a line (Mode C veils,
  * the 60 NM ring around the DCA VOR/DME), not a volume: nothing to tap. */
-export const tappable = (k: Kind) => !["E700", "EFLOOR", "MODEC", "DC60"].includes(k);
+export const tappable = (k: Kind) => !["E700", "MODEC", "DC60"].includes(k);
 export type Ring = [lat: number, lon: number][];
 /** id: stable across data rebuilds while the FAA record stays the same (areaIds), so content can name one area. */
 export type Area = { id: string; kind: Kind; name: string; floor: number; ceiling: number; /** The surface under it, on a map too wide for one height; left out, the file's. */ ground?: number; rings: Ring[] };
@@ -43,7 +45,6 @@ export function classKind(cls: string | null, localType: string | null, lowerVal
   if (localType === "MODE C") return "MODEC";
   if (localType === "CLASS_E2" || localType === "CLASS_E3" || localType === "CLASS_E4") return "E";
   if (localType === "CLASS_E5" && lowerCode === "SFC" && lowerVal === 700) return "E700";
-  if (["CLASS_E5", "CLASS_E6", "CLASS_E"].includes(localType ?? "") && lowerVal === 14500) return "EFLOOR";
   return null;
 }
 
@@ -56,7 +57,7 @@ export function suaKind(typeCode: string | null): Kind | null {
  * Class E, permanent national defense TFRs and national security areas. The ADIZ is left out. */
 export function boundaryKind(typeCode: string | null, localType: string | null, lowerVal = NaN): Kind | null {
   if (typeCode === "TRSA") return "TRSA";
-  if (localType === "CLASS_E7") return lowerVal === 700 ? "E700" : lowerVal === 14500 ? "EFLOOR" : null;
+  if (localType === "CLASS_E7") return lowerVal === 700 ? "E700" : null;
   if (localType === "NDA_TFR") return "TFR";
   if (typeCode === "NSA") return "NSA";
   if (typeCode !== "SATA") return null;

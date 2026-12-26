@@ -1,8 +1,10 @@
 /** One toggle each. Order is the legend order. */
-export const KINDS = ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "DC60"];
-/** Drawn as a sheet (E700: 700 ft above the ground; EFLOOR: Class E from 14,500 ft) or a line (Mode C veils,
+export const KINDS = ["B", "C", "D", "E", "E700", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "DC60"];
+/** Not drawn: the chart under it shows where Class E starts at 700 ft. Kept for the class of a place (airclass.ts). */
+export const drawn = (k) => k !== "E700";
+/** Drawn as a line (Mode C veils,
  * the 60 NM ring around the DCA VOR/DME), not a volume: nothing to tap. */
-export const tappable = (k) => !["E700", "EFLOOR", "MODEC", "DC60"].includes(k);
+export const tappable = (k) => !["E700", "MODEC", "DC60"].includes(k);
 /** An area's charts in the chart button's order. The area chart only covers its own map, so it needs the low around it. */
 export const chartsOf = (c) => [...(c.tac ? ["tac"] : []), "sectional", ...(c.low && c.area ? ["area"] : []), ...(c.low ? ["low"] : [])];
 /** The chart asked for if the area has it, else its first. */
@@ -24,8 +26,6 @@ export function classKind(cls, localType, lowerVal, lowerCode) {
         return "E";
     if (localType === "CLASS_E5" && lowerCode === "SFC" && lowerVal === 700)
         return "E700";
-    if (["CLASS_E5", "CLASS_E6", "CLASS_E"].includes(localType ?? "") && lowerVal === 14500)
-        return "EFLOOR";
     return null;
 }
 /** Special use airspace type code to a kind. */
@@ -38,7 +38,7 @@ export function boundaryKind(typeCode, localType, lowerVal = NaN) {
     if (typeCode === "TRSA")
         return "TRSA";
     if (localType === "CLASS_E7")
-        return lowerVal === 700 ? "E700" : lowerVal === 14500 ? "EFLOOR" : null;
+        return lowerVal === 700 ? "E700" : null;
     if (localType === "NDA_TFR")
         return "TFR";
     if (typeCode === "NSA")

@@ -1,9 +1,11 @@
 import type { Airway, Waypoint } from "./airway.js";
 import type { Airport } from "./procedure.js";
 /** One toggle each. Order is the legend order. */
-export declare const KINDS: readonly ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "DC60"];
+export declare const KINDS: readonly ["B", "C", "D", "E", "E700", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "DC60"];
 export type Kind = (typeof KINDS)[number];
-/** Drawn as a sheet (E700: 700 ft above the ground; EFLOOR: Class E from 14,500 ft) or a line (Mode C veils,
+/** Not drawn: the chart under it shows where Class E starts at 700 ft. Kept for the class of a place (airclass.ts). */
+export declare const drawn: (k: Kind) => k is "B" | "R" | "P" | "D" | "W" | "E" | "A" | "C" | "MODEC" | "TRSA" | "SFRA" | "SATR" | "MOA" | "TFR" | "NSA" | "DC60";
+/** Drawn as a line (Mode C veils,
  * the 60 NM ring around the DCA VOR/DME), not a volume: nothing to tap. */
 export declare const tappable: (k: Kind) => boolean;
 export type Ring = [lat: number, lon: number][];

@@ -14,7 +14,7 @@ import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { groundFt } from "./airclass.js";
-import { clipRing, deepest, feetText, groundOf, hundreds, inRing, modeOf, shownIn, tappable as canTap, type AirspaceFile, type Area, type Bounds, type ChartName, type Kind, type Mode } from "./airspace.js";
+import { clipRing, deepest, drawn, feetText, groundOf, hundreds, inRing, modeOf, shownIn, tappable as canTap, type AirspaceFile, type Area, type Bounds, type ChartName, type Kind, type Mode } from "./airspace.js";
 import type { Airport, Fix, Point, Procedure, Segment } from "./procedure.js";
 import { EXTENT } from "./fade.js";
 import { farLayer, thin, type FarLayer } from "./far.js";
@@ -48,7 +48,6 @@ export const STYLE: Record<Kind, Style> = {
   D: { color: BLUE, wall: 0.34, roof: 0.2, line: "dashed", walls: true },
   E: { color: MAGENTA, wall: 0.28, roof: 0.14, line: "dashed", walls: true },
   E700: { color: MAGENTA, wall: 0, roof: 0.1, line: "none", walls: false },
-  EFLOOR: { color: BLUE, wall: 0, roof: 0.07, line: "solid", walls: false },
   MODEC: { color: MAGENTA, wall: 0, roof: 0, line: "solid", walls: false },
   TRSA: { color: GRAY, wall: 0.36, roof: 0.2, line: "solid", walls: true },
   SFRA: { color: ORANGE, wall: 0.16, roof: 0.06, line: "solid", walls: true, over: true },
@@ -490,7 +489,7 @@ export async function build(
   // Where an outline was cut at the map's edge, the cut is not part of it.
   const onEdge = (p: number[], n: number[]) => country ? [p, n].every((q) => Math.abs(toLatLon(q[0], q[1])[1] + 180) < 1e-4) : [[0, width / 2], [1, depth / 2]].some(([i, h]) => Math.abs(Math.abs(p[i]) - h) < 1e-3 && Math.abs(n[i] - p[i]) < 1e-3);
   const ringsOf = (a: Area) => a.rings.map((ring) => ring.map(([lat, lon]) => toMap(lat, lon)));
-  for (const area of data.areas) {
+  for (const area of data.areas) if (drawn(area.kind)) {
     const group = new THREE.Group();
     group.visible = false;
     const box: Live["box"] = [Infinity, -Infinity, Infinity, -Infinity];
@@ -610,21 +609,6 @@ export async function build(
     const floor = area.floor <= surface ? -1000 : area.floor;
     for (const r of rings) {
       const outline = new THREE.Shape(r.map((p) => new THREE.Vector2(p[0], -p[1])));
-      if (area.kind === "EFLOOR") {
-        // Flat at its floor, with a rim.
-        const sheet = new THREE.ShapeGeometry(outline);
-        sheet.rotateX(-Math.PI / 2);
-        sheet.translate(0, nm(area.floor), 0);
-        const mesh = new THREE.Mesh(sheet, paint(`${area.kind} sheet`, () => new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer })));
-        mesh.renderOrder = country ? 2.5 : 2;
-        group.add(mesh);
-        const rim = r.flatMap((p, i) => {
-          const n = r[(i + 1) % r.length];
-          return onEdge(p, n) ? [] : [p[0], nm(area.floor), p[1], n[0], nm(area.floor), n[1]];
-        });
-        if (rim.length) group.add(new LineSegments2(new LineSegmentsGeometry().setPositions(rim), paint(`${area.kind} rim`, () => wide(fat(s.color, 1, false, 0.7)))));
-        continue;
-      }
       if (!s.walls) {
         const sheet = drape(r, nm(area.floor - surface));
         // One layer, as the fills: overlapping 700 ft areas at one height tint once and don't fight.
@@ -755,9 +739,6 @@ export async function build(
   const AIRWAYS_WITHIN = 500; // past this they fade, and are gone by half again as far and a little
   let airwaysAt = 1;
   const FULL_WITHIN = 290; // the camera's distance past which none are, NM
-  // A Class E sheet lies near the ground, whose shape changes with each chart tile that arrives: past this distance the ground
-  // no longer cuts into it, or patches of it would flash. Closer, hills hide what is behind them. NM
-  const SHEETS_CUT_WITHIN = 25;
   const TAGS = 90; // airports, and airways and fixes, with tags at once
   const far = new Map<Kind, FarLayer>();
   const frustum = new THREE.Frustum(), viewMatrix = new THREE.Matrix4(), ball = new THREE.Sphere();
@@ -829,7 +810,7 @@ export async function build(
       const s = STYLE[kind], flat = kind === "DC60", lines = flat || kind === "MODEC";
       const layer = farLayer(lives.filter((l) => l.area.kind === kind).map((l) => ({ area: l.area, rings: l.rings })), { color: s.color, roof: lines ? 0 : s.roof, wall: lines ? 0 : s.wall, walls: s.walls && !lines, over: !!s.over, turn: turn(kind) },
         (a) => nm(Math.max(a.floor, a.ground ?? 0)),
-        (a, x, z) => (flat ? groundAt(x, z) + nm(100) : kind === "EFLOOR" ? nm(a.floor) : s.walls ? nm(a.ceiling) : groundAt(x, z) + nm(a.floor - (a.ground ?? 0))));
+        (a, x, z) => (flat ? groundAt(x, z) + nm(100) : s.walls ? nm(a.ceiling) : groundAt(x, z) + nm(a.floor - (a.ground ?? 0))));
       far.set(kind, layer);
       world.add(layer.group);
     }
@@ -1835,13 +1816,6 @@ export async function build(
       if (streamed.update(camera, [controls.target.x - lastAt[0], controls.target.z - lastAt[1]])) dirty = true;
       lastAt = [controls.target.x, controls.target.z];
       if (survey(now)) dirty = true;
-      for (const kind of ["E700", "EFLOOR"]) {
-        const m = shared.get(`${kind} sheet`), cut = d < SHEETS_CUT_WITHIN;
-        if (m && m.depthTest !== cut) {
-          m.depthTest = cut;
-          dirty = true;
-        }
-      }
       // From far off the airways would hide the chart under them.
       const thin = 1 - THREE.MathUtils.smoothstep(d, AIRWAYS_WITHIN, 1.6 * AIRWAYS_WITHIN);
       if (thin !== airwaysAt) {
@@ -1853,8 +1827,6 @@ export async function build(
       for (const [kind, f] of far) {
         const t = heights.get(kind) ?? 0;
         f.group.scale.y = Math.max(t * (2 - t), 0.001);
-        // Standing in full the 700 ft tint has no outline: with one here, outlines would come and go as areas trade places.
-        if (kind === "E700") f.rims.visible = d > FULL_WITHIN;
       }
     }
     const moving = !camera.matrixWorld.equals(seenFrom);
