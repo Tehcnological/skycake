@@ -18,7 +18,7 @@ import { box, key, kids, latAt, type Tile } from "../src/tiles.js";
 import { unzipSync } from "fflate";
 import { chartMask, fadeOf } from "./charts.js";
 import { states } from "./gaps.js";
-import { sheet } from "./sheet.js";
+import { sheet, toPixels } from "./sheet.js";
 
 const ROOT = join(import.meta.dirname, "..");
 const FAA = (low: boolean) => `https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services/${low ? "IFR_AreaLow" : "VFR_Sectional"}/MapServer/tile`;
@@ -123,17 +123,22 @@ const STRIPS = [
   { name: "Ketchikan", s: 55.95, w: -139, n: 56.002, e: -130 },
 ];
 const strips = new Map<string, ReturnType<typeof sheet>>();
+/** A file of the edition's, downloaded once. */
+async function cached(name: string, url: string): Promise<Buffer> {
+  const file = join(ROOT, ".cache", "charts", edition, name);
+  if (!existsSync(file)) {
+    const got = await get(url);
+    if (!got) throw new Error(`no ${url}`);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, got);
+  }
+  return readFile(file);
+}
 const stripAt = (s: (typeof STRIPS)[number]) => {
   const id = `${s.name} ${s.s} ${s.w}`;
   if (!strips.has(id)) strips.set(id, (async () => {
-    const file = join(ROOT, ".cache", "charts", edition, `${s.name}.zip`), [y, m, d] = edition.split("-");
-    if (!existsSync(file)) {
-      const zip = await get(`https://aeronav.faa.gov/visual/${m}-${d}-${y}/sectional-files/${s.name}.zip`);
-      if (!zip) throw new Error(`no ${s.name} sectional`);
-      await mkdir(dirname(file), { recursive: true });
-      await writeFile(file, zip);
-    }
-    return sheet(Object.values(unzipSync(await readFile(file), { filter: (f) => f.name.endsWith("SEC.tif") }))[0], s);
+    const [y, m, d] = edition.split("-"), zip = await cached(`${s.name}.zip`, `https://aeronav.faa.gov/visual/${m}-${d}-${y}/sectional-files/${s.name}.zip`);
+    return sheet(Object.values(unzipSync(zip, { filter: (f) => f.name.endsWith("SEC.tif") }))[0], s);
   })());
   return strips.get(id)!;
 };
@@ -159,6 +164,61 @@ const faa = async (t: Tile, low: boolean) => {
 };
 
 type Pixels = Buffer; // SIZE x SIZE, RGBA
+
+// The FAA joins its IFR low charts into tiles for the lower 48 only: Alaska's come from its own sheets, the first that holds a place.
+// Each sheet's map inside its frame, less the area charts printed in its corners, in pixels. Read off the 2026-12-24 edition.
+type Ring = [x: number, y: number][];
+// name: the sheet's own name, printed at sea, whose black goes.
+const LOW_SHEETS: { zip: string; tif: string; map: Ring; name?: [x0: number, y0: number, x1: number, y1: number] }[] = [
+  { zip: "enr_akl03", tif: "ENR_AKL03.tif", map: [[7494, 274], [21786, 274], [21786, 7726], [6094, 7726], [6094, 4094], [7494, 4094]] },
+  { zip: "enr_akl04", tif: "ENR_AKL04.tif", map: [[10114, 274], [21782, 274], [21782, 7722], [6530, 7722], [6530, 7270], [8960, 3820], [10114, 3820]] },
+  { zip: "enr_akl01", tif: "ENR_AKL01.tif", map: [[2214, 282], [21780, 282], [21780, 4206], [15176, 4206], [15176, 7726], [12270, 7726], [12270, 4010], [7734, 4010], [7734, 7726], [2214, 7726]] },
+  { zip: "enr_akl02", tif: "ENR_AKL02E.tif", map: [[91, 107], [4536, 107], [4536, 7573], [91, 7573]], name: [4330, 6720, 4470, 7370] },
+  { zip: "enr_akl02", tif: "ENR_AKL02C.tif", map: [[91, 108], [4534, 108], [4534, 7573], [91, 7573]], name: [4360, 6460, 4490, 7390] },
+  { zip: "enr_akl02", tif: "ENR_AKL02W.tif", map: [[1412, 120], [4552, 120], [4552, 7566], [106, 7566], [106, 4028], [1412, 4028]], name: [3870, 6700, 4020, 7390] },
+];
+const inside = (ring: Ring, x: number, y: number) => {
+  let is = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [ax, ay] = ring[i], [bx, by] = ring[j];
+    if (ay > y !== by > y && x < ((bx - ax) * (y - ay)) / (by - ay) + ax) is = !is;
+  }
+  return is;
+};
+const lowSheets = () => Promise.all(LOW_SHEETS.map(async ({ zip, tif, map, name }) => {
+  const [y, m, d] = edition.split("-"), file = Object.values(unzipSync(await cached(`${zip}.zip`, `https://aeronav.faa.gov/enroute/${m}-${d}-${y}/${zip}.zip`), { filter: (f) => f.name === tif }))[0];
+  if (!file) throw new Error(`no ${tif}`);
+  const { data, info } = await sharp(file, { limitInputPixels: false }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  if (name) for (let y = name[1]; y < name[3]; y++) for (let x = name[0]; x < name[2]; x++) {
+    const k = (y * info.width + x) * 3, [r, g, b] = data.subarray(k, k + 3);
+    if (Math.max(r, g, b) - Math.min(r, g, b) < 24) data.fill(255, k, k + 3);
+  }
+  return { at: await toPixels(file), map, data, w: info.width };
+}));
+/** One of Alaska's finest IFR low tiles: clear where no sheet shows. */
+function lowTile(t: Tile, sheets: Awaited<ReturnType<typeof lowSheets>>): Pixels | null {
+  const px = Buffer.alloc(SIZE * SIZE * 4), n = 2 ** t.z, STEP = 32, across = SIZE / STEP + 1;
+  let any = false;
+  for (const s of sheets) {
+    // Where the sheet has it, worked out every 32 pixels and evenly between.
+    const spots = Array.from({ length: across * across }, (_, k) => s.at(((t.x + (k % across) * (STEP / SIZE)) / n) * 360 - 180, latAt(t.y + Math.floor(k / across) * (STEP / SIZE), t.z)));
+    const xs = spots.map((p) => p[0]), ys = spots.map((p) => p[1]);
+    if (Math.min(...xs) > Math.max(...s.map.map((p) => p[0])) || Math.max(...xs) < Math.min(...s.map.map((p) => p[0])) || Math.min(...ys) > Math.max(...s.map.map((p) => p[1])) || Math.max(...ys) < Math.min(...s.map.map((p) => p[1]))) continue;
+    for (let j = 0; j < SIZE; j++) for (let i = 0; i < SIZE; i++) {
+      const o = (j * SIZE + i) * 4;
+      if (px[o + 3]) continue;
+      const u = (i + 0.5) / STEP, v = (j + 0.5) / STEP, a = Math.floor(u), b = Math.floor(v), k = b * across + a, fu = u - a, fv = v - b;
+      const mix = (of: number[]) => (of[k] * (1 - fu) + of[k + 1] * fu) * (1 - fv) + (of[k + across] * (1 - fu) + of[k + across + 1] * fu) * fv;
+      const x = mix(xs) - 0.5, y = mix(ys) - 0.5;
+      if (!inside(s.map, x, y)) continue;
+      const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0, q = (y0 * s.w + x0) * 3, r = q + s.w * 3;
+      for (let c = 0; c < 3; c++) px[o + c] = Math.round((s.data[q + c] * (1 - fx) + s.data[q + 3 + c] * fx) * (1 - fy) + (s.data[r + c] * (1 - fx) + s.data[r + 3 + c] * fx) * fy);
+      px[o + 3] = 255;
+      any = true;
+    }
+  }
+  return any ? px : null;
+}
 const raw = { width: SIZE, height: SIZE, channels: 4 as const };
 /** Tiles side by side in a square, across of them along each side, shrunk to one. */
 async function shrink(parts: { input: Buffer; raw?: typeof raw; i: number; j: number }[], across: number, size: number): Promise<Pixels> {
@@ -244,7 +304,7 @@ for (const arg of process.argv.slice(2)) {
     continue;
   }
   if (!(map in WINDOW)) throw new Error(`no map ${map}: usa or alaska`);
-  const { x0, x1, y0, y1, finest } = WINDOW[map], { w, h } = fadeSize(map), OUT = join(ROOT, low ? "charts-low" : "charts", map), stamp = await changed(low);
+  const { x0, x1, y0, y1, finest } = WINDOW[map], { w, h } = fadeSize(map), OUT = join(ROOT, low ? "charts-low" : "charts", map), joined = !low || map === "usa", stamp = joined ? await changed(low) : edition, sheets = joined ? [] : await lowSheets();
   const started = Date.now();
   if (existsSync(join(OUT, "edition")) && (await readFile(join(OUT, "edition"), "utf8")) !== stamp) await rm(OUT, { recursive: true });
   await mkdir(OUT, { recursive: true });
@@ -291,12 +351,13 @@ for (const arg of process.argv.slice(2)) {
   const charted = (t: Tile): boolean => (t.z >= 8 ? held.has(key({ z: 8, x: t.x >> (t.z - 8), y: t.y >> (t.z - 8) })) : kids(t).some(charted));
   // fresh: written in this run, so the coarser tile over it must be too.
   const make = async (t: Tile): Promise<{ px: Pixels; fresh: boolean } | null> => {
-    if (!onMap(fade, map, t, true) || !charted(t)) return null;
+    if (!onMap(fade, map, t, joined) || !charted(t)) return null;
     const file = join(OUT, `${key(t)}.webp`);
     let px: Pixels, fresh = !existsSync(file);
     if (t.z === finest) {
       const got = await leaf(async () => {
         if (existsSync(file)) return kept++, sharp(file).ensureAlpha().raw().toBuffer();
+        if (!joined) return cpu(async () => lowTile(t, sheets));
         const n = 2 ** (source(low) - t.z), parts = await Promise.all(Array.from({ length: n * n }, async (_, k) => ({ input: await faa({ z: source(low), x: t.x * n + (k % n), y: t.y * n + Math.floor(k / n) }, low), i: k % n, j: Math.floor(k / n) })));
         const there = parts.filter((p): p is typeof p & { input: Buffer } => !!p.input);
         return there.length ? cpu(() => shrink(there, n, 256)) : null;
@@ -338,7 +399,7 @@ for (const arg of process.argv.slice(2)) {
     made++;
   })));
 
-  if ((await changed(low)) !== stamp) throw new Error("the FAA's tiles changed during the build: run it again");
+  if (joined && (await changed(low)) !== stamp) throw new Error("the FAA's tiles changed during the build: run it again");
   // Left from a run before the fade changed.
   for (const f of await readdir(OUT, { recursive: true })) if (f.endsWith(".part") || (f.endsWith(".webp") && !wanted.has(f.replaceAll("\\", "/").slice(0, -5)))) await rm(join(OUT, f));
   const tiles = [...wanted].sort();

@@ -71,6 +71,9 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
   const { x0, y0, finest } = WINDOW[map];
   // The names of the map's own tiles, asked for again with the next tile if they don't come.
   let worn: Worn = "sectional";
+  // Alaska's IFR low tiles are clear where no sheet shows, over white as their paper, and end elsewhere than the sectionals
+  // the fade picture knows.
+  const whole = { value: 0 };
   const own = new Map<Worn, Promise<Set<string>>>();
   const names = (of: Worn) => {
     if (!own.has(of)) own.set(of, listed(of));
@@ -171,7 +174,7 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
     const across = 128 / 2 ** t.tile.z; // the tile's width in the fade picture's zoom 7 tiles
     const at = new THREE.Vector4(((t.tile.x * across - x0) * 32) / w, ((t.tile.y * across - y0) * 32) / h, (across * 32) / w, (across * 32) / h);
     m.onBeforeCompile = (s) => {
-      Object.assign(s.uniforms, { uSunk: t.sunk, uSink: { value: skirt(t.tile.z) }, uFade: { value: fadeMap }, uFadeAt: { value: at }, uWindow: { value: new THREE.Vector4(w / CELLS, h / CELLS, x0, y0) }, ...around });
+      Object.assign(s.uniforms, { uSunk: t.sunk, uSink: { value: skirt(t.tile.z) }, uFade: { value: fadeMap }, uFadeAt: { value: at }, uWindow: { value: new THREE.Vector4(w / CELLS, h / CELLS, x0, y0) }, uWhole: whole, ...around });
       // Quarters covered in full by finer tiles sink below them, their edges staying put, so no hole opens.
       s.vertexShader = s.vertexShader
         .replace("#include <common>", "#include <common>\nuniform vec4 uSunk;\nuniform float uSink;\nuniform vec4 uFadeAt;\nvarying vec2 vFade;")
@@ -182,11 +185,12 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
           if (min(e.x, e.y) > 0.01) transformed.y -= uSink * (half2.y < 0.5 ? (half2.x < 0.5 ? uSunk.x : uSunk.y) : (half2.x < 0.5 ? uSunk.z : uSunk.w));`);
       // The chart, or plain land and water where the FAA has none, dimmed a little past our border, over the dark world.
       s.fragmentShader = s.fragmentShader
-        .replace("#include <common>", `#include <common>\n${AROUND}uniform sampler2D uFade;\nuniform vec4 uWindow;\nvarying vec2 vFade;`)
+        .replace("#include <common>", `#include <common>\n${AROUND}uniform sampler2D uFade;\nuniform vec4 uWindow;\nuniform float uWhole;\nvarying vec2 vFade;`)
         .replace("#include <map_fragment>", `vec4 chart = texture2D(map, vMapUv);
           vec2 ends = texture2D(uFade, vFade).rg, spot = vFade * uWindow.xy + uWindow.zw;
+          ends.g = max(ends.g, uWhole);
           float land = landAt(spot);`)
-        .replace("#include <color_fragment>", "diffuseColor.rgb = mix(mix(vec3(0.672, 0.799, 0.930), vec3(0.75), land), chart.rgb, chart.a * ends.g);")
+        .replace("#include <color_fragment>", "diffuseColor.rgb = mix(mix(mix(vec3(0.672, 0.799, 0.930), vec3(0.75), land), vec3(1.0), uWhole), chart.rgb, chart.a * ends.g);")
         .replace("#include <colorspace_fragment>", `#include <colorspace_fragment>
           gl_FragColor.rgb = mix(around(spot, land), gl_FragColor.rgb * mix(1.0, 0.66, land * max(smoothstep(0.0, 0.1, 1.0 - ends.r), 1.0 - ends.g)), ends.r);`);
     };
@@ -225,6 +229,15 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
     // Past the finest, our own only where the FAA's needed mending (scripts/build-charts.ts).
     if ((await names(from)).has(key({ z, x, y }))) return at(from);
     if (z <= finest) return null;
+    if (from === "low" && map === "alaska") {
+      // The FAA has no tiles of these, and the sheets show no more than our finest does: a part of that, larger.
+      const up = 2 ** (z - finest), over = { z: finest, x: Math.floor(x / up), y: Math.floor(y / up) };
+      const sheet = (await names(from)).has(key(over)) && (await picture(`${o.charts.low}${key(over)}.webp`, signal, true));
+      if (!sheet) return null;
+      const side = SIZE / up, part = await createImageBitmap(sheet, (x - over.x * up) * side, (up - 1 - (y - over.y * up)) * side, side, side, { resizeWidth: SIZE, resizeHeight: SIZE, resizeQuality: "high" });
+      sheet.close();
+      return part;
+    }
     if (!onMap(fade, map, { z, x, y }, true)) return null;
     const { name, zoom } = SERVICE[from], n = 2 ** (zoom - z), side = SIZE / n, world2 = 2 ** zoom;
     const canvas = new OffscreenCanvas(SIZE, SIZE), g = canvas.getContext("2d")!;
@@ -412,6 +425,7 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
     setChart(name) {
       if (name === worn || !o.charts[name]) return;
       worn = name;
+      whole.value = +(name === "low" && map === "alaska");
       for (const t of tiles.values()) {
         t.loading?.abort();
         // Asked for again as if its chart had never come.
