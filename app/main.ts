@@ -17,7 +17,6 @@ const TEXT = {
   names: { usa: "usa", alaska: "alaska", atlanta: "atlanta", boston: "boston", chicago: "chicago", "dallas-fort-worth": "dallas-fort worth", denver: "denver", "grand-forks": "grand forks", hawaii: "hawaii", houston: "houston", "las-vegas": "las vegas", "los-angeles": "los angeles", miami: "miami", "new-york": "new york", phoenix: "phoenix", "san-diego": "san diego", "san-francisco": "san francisco", seattle: "seattle", washington: "washington" } as Record<string, string>,
   through: (d: string) => `current through ${d}`,
   expired: (d: string) => `out of date since ${d}`,
-  live: "needs connection",
   olderCopy: "saved copy is from an older cycle",
   download: (mb: number) => `save offline · ${mb} MB`,
   update: (mb: number) => `update ${mb} MB`,
@@ -179,7 +178,7 @@ async function startScreen(manifest: Manifest) {
   for (const [id, a] of Object.entries(manifest.maps ?? {})) {
     const li = el("li", { className: a.through < today ? "wide old" : "wide" }, el("div", { className: "info" }, el("b", { id: `name-${id}`, textContent: TEXT.names[id] ?? id }), el("span", { textContent: note(a, today) })));
     li.prepend(el("img", { className: "chart-preview", src: `preview-${encodeURIComponent(id)}.webp`, alt: "" }));
-    li.append(el("div", { className: "actions" }, el("a", { id: `go-${id}`, className: "go", href: `?area=${encodeURIComponent(id)}`, textContent: TEXT.open(TEXT.names[id] ?? id) }), el("span", { className: "live", textContent: TEXT.live })));
+    li.append(el("div", { className: "actions" }, el("a", { id: `go-${id}`, className: "go", href: `?area=${encodeURIComponent(id)}`, textContent: TEXT.open(TEXT.names[id] ?? id) })));
     list.append(li);
   }
   // One card per area: its name and date, Open area, and its offline copy's button.
