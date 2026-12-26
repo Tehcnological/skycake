@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { createCanvas } from "@napi-rs/canvas";
 import sharp from "sharp";
 import { CELLS, WINDOW, cellAt, fadeSize, onMap, roots, type Streamed } from "../src/fade.js";
+import { UNCHARTED } from "../src/insets.js";
 import { box, key, kids, latAt, type Tile } from "../src/tiles.js";
 import { unzipSync } from "fflate";
 import { chartMask, fadeOf } from "./charts.js";
@@ -253,6 +254,10 @@ for (const arg of process.argv.slice(2)) {
     return +(lon > -98 && lon < -81.2 && lat > (lon < -90 ? 25.9 : 23.5) && lat < 30.8);
   });
   const fade = low ? new Uint8Array(await readFile(join(ROOT, "maps", map, "fade.bin"))) : fadeOf(land, chart, gulf, w, h, Float32Array.from(lats, (lat) => (21600 / 128 / CELLS) * Math.cos((lat * Math.PI) / 180)));
+  if (!low && map === "alaska") for (const b of UNCHARTED) {
+    const [x0, y0] = cellAt(map, b.n, b.w), [x1, y1] = cellAt(map, b.s, b.e);
+    for (let y = Math.round(y0); y < y1; y++) for (let x = Math.round(x0); x < x1; x++) fade[(y * w + x) * 2 + 1] = 255;
+  }
   await mkdir(join(ROOT, "maps", map), { recursive: true });
   if (!low) await writeFile(join(ROOT, "maps", map, "fade.bin"), fade);
 

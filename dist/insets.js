@@ -12,9 +12,14 @@ export const INSETS = {
         [[58.67, -140.93], [58.73, -138.97], [57.98, -138.88], [57.92, -140.82]], // Juneau
         [[57.8, -140.38], [57.87, -137.32], [56.13, -137.25], [56.05, -140.14]], // Juneau high density traffic area
         [[55.9, -137.35], [55.94, -135.56], [54.53, -135.52], [54.5, -137.25]], // Ketchikan
+        // Not insets but paper round islands no chart shows in place: St. Paul and St. George, the west of St. Matthew.
+        [[57.5, -171.2], [57.5, -168.9], [56.3, -168.9], [56.3, -171.2]],
+        [[60.95, -173.9], [60.95, -173], [60.1, -173], [60.1, -173.9]],
         [[68.25, -172.5], [68.25, -169.33], [67.08, -169.05], [67.01, -172.5]], // off Point Hope
     ],
 };
+/** Alaska's islands that no chart shows in place: kept lit, as plain land and water. */
+export const UNCHARTED = [{ s: 56.45, w: -170.9, n: 57.35, e: -169.2 }, { s: 60.25, w: -173.6, n: 60.8, e: -173 }];
 /** The insets that touch a box. */
 export const insetsIn = (map, b) => INSETS[map].filter((ring) => {
     const lats = ring.map((c) => c[0]), lons = ring.map((c) => c[1]);
