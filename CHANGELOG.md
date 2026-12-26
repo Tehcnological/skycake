@@ -6,7 +6,7 @@ Notable changes. Sites install skycake from GitHub, so a version here is the `ve
 
 - The final approach fix shows as a Maltese cross, except while a question is open.
 - The ADIZ is no longer drawn; data that still holds it is fine.
-- Class E by its floor (700 ft, 14,500 ft and others) is no longer drawn: the chart shows it. Surface Class E stays, and the class of a place still counts the 700 ft areas. A scene that raises `EFLOOR` is now an error.
+- Class E by its floor (700 ft, 14,500 ft and others) is no longer drawn: the chart shows it. Surface Class E stays, and the class of a place still counts the 700 ft areas. A scene that raises `EFLOOR` or `E700` shows nothing for it.
 - Two maps of the whole USA and Alaska, streamed: sectional, TAC and IFR low, airspace, airports, airways, procedures, plates and diagrams. They need a connection.
 - Where two types of airspace share an edge, its color no longer flips as the view moves.
 - An area's label stays clear of fix and airport tags, and over a fix only the fix's tag shows.
