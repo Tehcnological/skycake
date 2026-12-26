@@ -366,6 +366,8 @@ html.skycake-full, html.skycake-full body { overflow: hidden; overscroll-behavio
 /* Highlighted fixes and airports; the airplane's altitude. */
 .skycake .view .tag.hl { border-color: #fff; box-shadow: 0 0 0 2px #fff, 0 0 12px rgb(255 255 255 / 0.6); }
 .skycake .view .tag.plane { z-index: 2; padding: 2px 6px; border: 1.5px solid #fff; border-radius: 5px; background: #14171cf0; color: #fff; font-weight: 700; }
+/* The final approach fix is a Maltese cross in place of its own symbol, except while a question is open. */
+.skycake .view:not(.sc-no-hints) .sym svg:has(+ .faf), .skycake .view.sc-no-hints .sym .faf { display: none; }
 /* While a question is open: names only: no altitudes, and no FAF or MAP on a fix. */
 .skycake .view.sc-no-hints .tip, .skycake .view.sc-no-hints .fix .alt, .skycake .view.sc-no-hints .fix i { display: none; }
 /* Airways' names and their fixes' names, in IFR. */

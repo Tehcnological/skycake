@@ -4,6 +4,7 @@ Notable changes. Sites install skycake from GitHub, so a version here is the `ve
 
 ## Unreleased
 
+- The final approach fix shows as a Maltese cross, except while a question is open.
 - The ADIZ is no longer drawn; data that still holds it is fine.
 - Where two types of airspace share an edge, its color no longer flips as the view moves.
 - An area's label stays clear of fix and airport tags, and over a fix only the fix's tag shows.

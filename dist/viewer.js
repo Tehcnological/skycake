@@ -22,7 +22,7 @@ import { projectionOf } from "./projection.js";
 import { openTerrain } from "./terrain.js";
 import { flick, isTap, twoFingers } from "./gesture.js";
 import { fixHit, fixTags, liftOver, placeOrder, tagOpen } from "./roam.js";
-import { FIX_SVG } from "./symbols.js";
+import { FAF_SVG, FIX_SVG } from "./symbols.js";
 import { along, flightLine, flightShares } from "./fly.js";
 import { PLANE_GLB } from "./plane.js";
 const FT_PER_NM = 6076;
@@ -1628,7 +1628,8 @@ a11y = false) {
                 let sym;
                 if (f.kind) {
                     const mark = el("div", `tag sym ${cls}${lit ? " hl" : ""}`);
-                    mark.innerHTML = FIX_SVG[f.kind];
+                    // While a question is open the final approach fix shows as any other (style.css), so the cross can't answer it.
+                    mark.innerHTML = FIX_SVG[f.kind] + (f.role === "FAF" ? FAF_SVG : "");
                     if (faded)
                         mark.style.opacity = "0.3";
                     sym = addTag(mark, at, -1, () => tNow >= from, approachTags, { centered: true });
