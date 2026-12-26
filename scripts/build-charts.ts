@@ -7,19 +7,21 @@
 // Tiles go to charts/<map>/<zoom>/<x>/<y>.webp (IFR: charts-low/), 512 pixels, never committed: the chart site serves them. The fade goes to
 // maps/<map>/fade.bin. The FAA's tile service joins the sectionals; only its zoom 12 is clean (the coarser ones are shrunk
 // by dropping pixels), so every tile here is averaged down from it. A run that stops picks up where it was; a new 56-day
-// edition starts over. Zoom 11 is not built: the viewer makes it from four zoom 12 tiles.
+// edition starts over. Finer ones are built only where STRIPS mends the FAA's: the viewer makes the rest from its zoom 12 tiles.
 import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createCanvas } from "@napi-rs/canvas";
 import sharp from "sharp";
 import { CELLS, WINDOW, cellAt, fadeSize, onMap, roots, type Streamed } from "../src/fade.js";
-import { key, kids, latAt, type Tile } from "../src/tiles.js";
+import { box, key, kids, latAt, type Tile } from "../src/tiles.js";
+import { unzipSync } from "fflate";
 import { chartMask, fadeOf } from "./charts.js";
+import { states } from "./gaps.js";
+import { sheet } from "./sheet.js";
 
 const ROOT = join(import.meta.dirname, "..");
 const FAA = (low: boolean) => `https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services/${low ? "IFR_AreaLow" : "VFR_Sectional"}/MapServer/tile`;
-const STATES = `https://carto.nationalmap.gov/arcgis/rest/services/govunits/MapServer/21/query?${new URLSearchParams({ where: "1=1", outFields: "", returnGeometry: "true", outSR: "4326", maxAllowableOffset: "0.03", geometryPrecision: "3", f: "json" })}`;
 const DAY = 86_400_000;
 const edition = new Date(Date.UTC(2026, 9, 29) + Math.floor((Date.now() - Date.UTC(2026, 9, 29)) / (56 * DAY)) * 56 * DAY).toISOString().slice(0, 10);
 const SIZE = 512;
@@ -65,7 +67,66 @@ const get = (url: string) => net(async () => {
     }
   }
 });
-const faa = ({ z, x, y }: Tile, low: boolean) => get(`${FAA(low)}/${z}/${y}/${((x % 2 ** z) + 2 ** z) % 2 ** z}`);
+const raw12 = ({ z, x, y }: Tile, low: boolean) => get(`${FAA(low)}/${z}/${y}/${((x % 2 ** z) + 2 ** z) % 2 ** z}`);
+
+// Where the FAA's joined sectionals show the margin of one chart over the next chart south or east, a mileage scale or a white line:
+// that chart's own picture goes there instead. Read off the 2026-12-24 edition.
+const STRIPS = [
+  { name: "Cheyenne", s: 44.34, w: -108.75, n: 44.5, e: -101 },
+  { name: "Omaha", s: 44.34, w: -101, n: 44.5, e: -92.8 },
+  { name: "Phoenix", s: 35.6, w: -115, n: 35.64, e: -112.2 },
+  { name: "Los_Angeles", s: 35.55, w: -118.1, n: 35.645, e: -115 },
+  { name: "Miami", s: 27.95, w: -83.2, n: 28.01, e: -78.3 },
+  { name: "El_Paso", s: 31.94, w: -109, n: 32.01, e: -103 },
+  { name: "Albuquerque", s: 32, w: -109, n: 36, e: -108.7 },
+  { name: "El_Paso", s: 31.2, w: -109, n: 32, e: -108.7 },
+  { name: "San_Antonio", s: 28, w: -102.7, n: 32, e: -102.35 },
+  { name: "Wichita", s: 36, w: -104, n: 40, e: -103.7 },
+  { name: "Kansas_City", s: 36, w: -97, n: 40, e: -96.65 },
+  { name: "Detroit", s: 40, w: -85, n: 44, e: -84.6 },
+  { name: "Charlotte", s: 32, w: -81, n: 36, e: -80.7 },
+  { name: "Washington", s: 36, w: -78, n: 40, e: -77.65 },
+  { name: "Chicago", s: 43.94, w: -93, n: 44.01, e: -85 },
+  { name: "Kodiak", s: 59.94, w: -160, n: 60.01, e: -152 },
+  { name: "Seward", s: 59.94, w: -152, n: 60.01, e: -141 },
+  { name: "Nome", s: 67.95, w: -170, n: 68.01, e: -158 },
+  { name: "Fairbanks", s: 67.95, w: -158, n: 68.01, e: -141 },
+];
+const strips = new Map<string, ReturnType<typeof sheet>>();
+const stripAt = (s: (typeof STRIPS)[number]) => {
+  const id = `${s.name} ${s.s} ${s.w}`;
+  if (!strips.has(id)) strips.set(id, (async () => {
+    const file = join(ROOT, ".cache", "charts", edition, `${s.name}.zip`), [y, m, d] = edition.split("-");
+    if (!existsSync(file)) {
+      const zip = await get(`https://aeronav.faa.gov/visual/${m}-${d}-${y}/sectional-files/${s.name}.zip`);
+      if (!zip) throw new Error(`no ${s.name} sectional`);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, zip);
+    }
+    return sheet(Object.values(unzipSync(await readFile(file), { filter: (f) => f.name.endsWith("SEC.tif") }))[0], s);
+  })());
+  return strips.get(id)!;
+};
+const inStrip = (t: Tile) => {
+  const b = box(t);
+  return STRIPS.filter((s) => b.s < s.n && b.n > s.s && b.w < s.e && b.e > s.w);
+};
+/** The FAA's tile, with its strips mended. */
+const faa = async (t: Tile, low: boolean) => {
+  const got = await raw12(t, low), over = low || t.z !== 12 || !got ? [] : inStrip(t);
+  if (!over.length) return got;
+  const side = 256, px = await sharp(got!).ensureAlpha().raw().toBuffer(), n = 2 ** t.z;
+  for (const s of over) {
+    const at = (await stripAt(s))!;
+    for (let j = 0; j < side; j++) for (let i = 0, lat = latAt(t.y + (j + 0.5) / side, t.z); i < side; i++) {
+      const color = at(((t.x + (i + 0.5) / side) / n) * 360 - 180, lat);
+      // Never its paper over the other's chart.
+      const k = (j * side + i) * 4;
+      if (color && (Math.min(...color) < 250 || Math.min(px[k], px[k + 1], px[k + 2]) >= 250)) px.set([...color, 255], k);
+    }
+  }
+  return sharp(px, { raw: { width: side, height: side, channels: 4 } }).png().toBuffer();
+};
 
 type Pixels = Buffer; // SIZE x SIZE, RGBA
 const raw = { width: SIZE, height: SIZE, channels: 4 as const };
@@ -92,7 +153,7 @@ async function tacs(map: Streamed) {
     for (let i = 0; i < w.length; i++) w[i] = +(Math.min(px[i * 3], px[i * 3 + 1], px[i * 3 + 2]) >= PAPER);
     if (w.some((v) => !v)) white.set(`${t.x}/${t.y}`, w);
   }));
-  const mask = chartMask(white, SIDE);
+  const mask = chartMask(white, SIDE, 300_000); // the smallest TAC is 700,000
   for (const [k, m] of mask) if (!m.some((v) => v)) mask.delete(k);
   console.log(`${map}: ${mask.size} zoom 10 tiles hold TAC, ${Math.round((Date.now() - started) / 1000)} s`);
   await rm(OUT, { recursive: true, force: true });
@@ -144,9 +205,7 @@ async function tacs(map: Streamed) {
   console.log(`${map}: ${made.length} TAC tiles, ${Math.round((Date.now() - started) / 1000)} s`);
 }
 
-const outlines = (await (await fetch(STATES)).json()) as { features: { geometry?: { rings: number[][][] } }[]; exceededTransferLimit?: boolean };
-if (outlines.features.length < 56 || outlines.exceededTransferLimit) throw new Error("the USGS state outlines came back short"); // states, DC and territories
-const states = outlines.features.flatMap((f) => f.geometry?.rings ?? []);
+const outlines = await states(0.03);
 
 for (const arg of process.argv.slice(2)) {
   const [map, chartName] = arg.split(":") as [Streamed, string?], low = chartName === "low";
@@ -164,7 +223,7 @@ for (const arg of process.argv.slice(2)) {
   // Land, from the state outlines. Those past the date line are drawn again a turn to the west.
   const canvas = createCanvas(w, h), g = canvas.getContext("2d");
   g.beginPath();
-  for (const turn of [0, -360]) for (const ring of states) {
+  for (const turn of [0, -360]) for (const ring of outlines) {
     ring.forEach(([lon, lat], i) => g[i ? "lineTo" : "moveTo"](...cellAt(map, lat, lon + turn)));
     g.closePath();
   }
@@ -190,7 +249,8 @@ for (const arg of process.argv.slice(2)) {
   const lats = Array.from({ length: h }, (_, y) => latAt(y0 + (y + 0.5) / CELLS, 7));
   const gulf = Uint8Array.from({ length: w * h }, (_, k) => {
     const lat = lats[Math.floor(k / w)], lon = ((x0 + ((k % w) + 0.5) / CELLS) / 128) * 360 - 180;
-    return +(lon > -98 && lon < -81.2 && lat > 23.5 && lat < 30.8);
+    // Off Texas only down to the border: the chart runs on far south of it.
+    return +(lon > -98 && lon < -81.2 && lat > (lon < -90 ? 25.9 : 23.5) && lat < 30.8);
   });
   const fade = low ? new Uint8Array(await readFile(join(ROOT, "maps", map, "fade.bin"))) : fadeOf(land, chart, gulf, w, h, Float32Array.from(lats, (lat) => (21600 / 128 / CELLS) * Math.cos((lat * Math.PI) / 180)));
   await mkdir(join(ROOT, "maps", map), { recursive: true });
@@ -232,6 +292,22 @@ for (const arg of process.argv.slice(2)) {
   };
   for (const t of roots(map)) await make(t);
 
+  // Past the finest the viewer makes its tiles from the FAA's own, so where strips are mended it takes these.
+  if (!low) for (let deep = finest; deep < 11; deep++) await Promise.all([...wanted].filter((k) => k.startsWith(`${deep}/`)).flatMap((k) => {
+    const [z, x, y] = k.split("/").map(Number);
+    return kids({ z, x, y }).filter((t) => inStrip(t).length);
+  }).map((t) => leaf(async () => {
+    const file = join(OUT, `${key(t)}.webp`);
+    wanted.add(key(t));
+    if (existsSync(file)) return;
+    const across = 2 ** (12 - t.z), parts = await Promise.all(Array.from({ length: across * across }, async (_, n) => ({ input: await faa({ z: 12, x: t.x * across + (n % across), y: t.y * across + Math.floor(n / across) }, false), i: n % across, j: Math.floor(n / across) })));
+    const px = await shrink(parts.flatMap((p) => (p.input ? [{ ...p, input: p.input }] : [])), across, 256);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(`${file}.part`, await sharp(px, { raw }).webp({ quality: 82, smartSubsample: true }).toBuffer());
+    await rename(`${file}.part`, file);
+    made++;
+  })));
+
   if ((await changed(low)) !== stamp) throw new Error("the FAA's tiles changed during the build: run it again");
   // Left from a run before the fade changed.
   for (const f of await readdir(OUT, { recursive: true })) if (f.endsWith(".part") || (f.endsWith(".webp") && !wanted.has(f.replaceAll("\\", "/").slice(0, -5)))) await rm(join(OUT, f));
@@ -240,8 +316,8 @@ for (const arg of process.argv.slice(2)) {
   console.log(`${map}: ${tiles.length} tiles, ${made} made, ${kept} kept, ${Math.round((Date.now() - started) / 1000)} s`);
 }
 
-// Each folder is one Cloudflare Pages site, which takes 20,000 files.
-for (const dir of ["charts", "charts-low", "charts-tac"]) {
+// Each folder is one Cloudflare Pages site, which takes 20,000 files; Alaska's sectionals have their own.
+for (const dir of ["charts/usa", "charts/alaska", "charts-low", "charts-tac"]) {
   const files = existsSync(join(ROOT, dir)) ? (await readdir(join(ROOT, dir), { recursive: true })).filter((f) => f.endsWith(".webp")).length : 0;
   if (files > 19_500) throw new Error(`${dir}: ${files} tiles, too many for one site`);
 }

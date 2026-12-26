@@ -3,9 +3,10 @@
 /**
  * Where charts lie on tiles of plain paper: a byte a pixel, 1 on a chart. Paper is white reached from a tile's neighbor that is all
  * paper, so white inside a chart stays the chart's; a pixel more is taken off its edge, where paper bleeds in. white: by tile,
- * 1 where a pixel is as white as paper. A tile not in it is all paper.
+ * 1 where a pixel is as white as paper. A tile not in it is all paper. least: a piece of fewer pixels is print on the paper round
+ * a chart (Portland's TAC came with its whole legend), not chart, and goes too.
  */
-export function chartMask(white: Map<string, Uint8Array>, size: number): Map<string, Uint8Array> {
+export function chartMask(white: Map<string, Uint8Array>, size: number, least = 0): Map<string, Uint8Array> {
   const paper = new Map([...white.keys()].map((k) => [k, new Uint8Array(size * size)])), todo: [x: number, y: number][] = [];
   const at = (m: Map<string, Uint8Array>, x: number, y: number) => {
     const tx = Math.floor(x / size), ty = Math.floor(y / size), tile = m.get(`${tx}/${ty}`);
@@ -34,13 +35,37 @@ export function chartMask(white: Map<string, Uint8Array>, size: number): Map<str
     const p = at(paper, x, y);
     return !p || p.tile[p.i];
   };
-  return new Map([...white.keys()].map((k) => {
+  const mask = new Map([...white.keys()].map((k): [string, Uint8Array] => {
     const [tx, ty] = k.split("/").map(Number);
     return [k, Uint8Array.from({ length: size * size }, (_, i) => {
       const x = tx * size + (i % size), y = ty * size + Math.floor(i / size);
       return +!(isPaper(x, y) || isPaper(x + 1, y) || isPaper(x - 1, y) || isPaper(x, y + 1) || isPaper(x, y - 1));
     })];
   }));
+  if (!least) return mask;
+  // The pieces: each pixel points toward the first of its piece, joined to the one left of it and the one above, tiles' edges included.
+  const n = size * size, tiles = [...mask], base = new Map(tiles.map(([k], i) => [k, i * n]));
+  const to = new Int32Array(tiles.length * n).map((_, i) => i), count = new Int32Array(to.length);
+  const first = (i: number) => {
+    while (to[i] !== i) i = to[i] = to[to[i]];
+    return i;
+  };
+  const join = (a: number, b: number) => {
+    const [p, q] = [first(a), first(b)];
+    to[Math.max(p, q)] = Math.min(p, q);
+  };
+  for (const [k, m] of tiles) {
+    const [tx, ty] = k.split("/").map(Number), b = base.get(k)!, left = `${tx - 1}/${ty}`, above = `${tx}/${ty - 1}`, ml = mask.get(left), ma = mask.get(above);
+    for (let i = 0; i < n; i++) if (m[i]) {
+      if (i % size) m[i - 1] && join(b + i, b + i - 1);
+      else if (ml?.[i + size - 1]) join(b + i, base.get(left)! + i + size - 1);
+      if (i >= size) m[i - size] && join(b + i, b + i - size);
+      else if (ma?.[n - size + i]) join(b + i, base.get(above)! + n - size + i);
+    }
+  }
+  for (const [k, m] of tiles) for (let i = 0, b = base.get(k)!; i < n; i++) if (m[i]) count[first(b + i)]++;
+  for (const [k, m] of tiles) for (let i = 0, b = base.get(k)!; i < n; i++) if (m[i] && count[first(b + i)] < least) m[i] = 0;
+  return mask;
 }
 
 // Distance to the nearest marked cell, NM: two passes over eight neighbors and the knight's moves. nm: a cell's size, by row.
@@ -80,7 +105,7 @@ function smooth(a: Float32Array, w: number, h: number): Float32Array {
 
 /**
  * The fade picture. Strength: full to 12 NM off land, gone by 70, smoothed; in the Gulf measured from the chart's end instead.
- * Markings: whole on land, easing out over the last 30 NM of chart, 10 in the Gulf. land, chart (0: white paper), gulf: a
+ * Markings: whole on land, easing out over the last 8 NM of chart. land, chart (0: white paper), gulf: a
  * byte a cell. nm: a cell's size by row.
  */
 export function fadeOf(land: Uint8Array, chart: Uint8Array, gulf: Uint8Array, w: number, h: number, nm: Float32Array): Uint8Array {
@@ -109,7 +134,7 @@ export function fadeOf(land: Uint8Array, chart: Uint8Array, gulf: Uint8Array, w:
   const o = new Uint8Array(w * h * 2);
   for (let k = 0; k < w * h; k++) {
     o[k * 2] = land[k] ? 255 : Math.round(strength[k] * 255);
-    o[k * 2 + 1] = past[k] ? 0 : Math.round(ease(toEnd[k] / Math.min(inGulf[k] ? 10 : 30, toEnd[k] + toLand[k] * 1.5 + 1e-6)) * 255);
+    o[k * 2 + 1] = land[k] ? 255 : past[k] ? 0 : Math.round(ease(toEnd[k] / Math.min(8, toEnd[k] + toLand[k] * 1.5 + 1e-6)) * 255);
   }
   return o;
 }

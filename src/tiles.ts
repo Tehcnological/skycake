@@ -27,9 +27,10 @@ export type Slot = { ready: boolean; blank: boolean; shown: number; seen: boolea
 
 /**
  * sunk: the quarters, in kids' order, that finer tiles cover in full; they drop below the finer ground so it can't be poked
- * through. depth: writes depth. over: lies on a coarser tile, so it may fade in; otherwise it shows at once.
+ * through. fading: the quarters a finer tile is fading in over; there it writes no depth, and the finer tile does. over: lies on a coarser tile, so it may fade in; otherwise it shows at once.
  */
-export type Draw = { tile: Tile; sunk: [boolean, boolean, boolean, boolean]; depth: boolean; over: boolean };
+type Quarters = [boolean, boolean, boolean, boolean];
+export type Draw = { tile: Tile; sunk: Quarters; fading: Quarters; over: boolean };
 
 export type Load = { tile: Tile; /** Lower loads first. */ pri: number };
 
@@ -47,7 +48,7 @@ export function choose(
   const load: Load[] = [];
   // Drawn at full strength from the first frame, whatever it lies on: finer tiles stand on it or it replaces them.
   const solid = new Set<Draw>();
-  const plain = (tile: Tile): Draw => ({ tile, sunk: [false, false, false, false], depth: true, over: false });
+  const plain = (tile: Tile): Draw => ({ tile, sunk: [false, false, false, false], fading: [false, false, false, false], over: false });
 
   // The finer tiles that showed last frame, up to three zooms down.
   const finer = (t: Tile, deep = 3): Tile[] =>
@@ -77,8 +78,9 @@ export function choose(
         return false;
       }
       for (const d of under) d.over = !solid.has(d);
-      // Where a finer tile is still fading in, this one's rougher ground must not hide it.
-      const self: Draw = { tile: t, sunk: parts.map((p) => p.full) as Draw["sunk"], depth: !parts.some((p) => !p.full && p.draws.length), over: false };
+      // Where a finer tile is still fading in, this one's rougher ground must not hide it. Only there: where it hid nothing,
+      // airspace under the ground would show for as long as the fade.
+      const self: Draw = { tile: t, sunk: parts.map((p) => p.full) as Quarters, fading: parts.map((p) => !p.full && p.draws[0]?.tile.z === t.z + 1) as Quarters, over: false };
       solid.add(self);
       out.push(self, ...under);
       return true;

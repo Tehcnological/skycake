@@ -19,15 +19,17 @@ test("FAA records map to chart kinds; default 1,200 ft Class E and Class A are l
   assert.equal(boundaryKind("SATA", "SFRA"), "SFRA");
   assert.equal(boundaryKind("SATA", "SPEC_AT_RULES"), "SATR");
   assert.equal(boundaryKind("ARTCC", "ARTCC_L"), null);
-  assert.equal(boundaryKind("CLASS", "CLASS_E7"), "EFLOOR");
+  assert.equal(boundaryKind("CLASS", "CLASS_E7", 14500), "EFLOOR");
+  assert.equal(boundaryKind("CLASS", "CLASS_E7", 700), "E700");
+  assert.equal(boundaryKind("CLASS", "CLASS_E7", 5500), null);
   assert.equal(boundaryKind("CLASS", "CLASS_A_OFFSHORE"), null);
   assert.equal(boundaryKind("DEF", "NDA_TFR"), "TFR");
   assert.equal(boundaryKind("NSA", "NAT_SEC_AREA"), "NSA");
   assert.equal(boundaryKind("ADIZ", "ADIZ"), null);
-  // Class E from a floor other than 700 or 1,200 AGL is charted; the 14,500 MSL floor everywhere is not.
-  assert.equal(classKind("E", "CLASS_E5", 9500, "MSL"), "EFLOOR");
+  // Class E shows from 700 and 14,500 ft only.
+  assert.equal(classKind("E", "CLASS_E5", 9500, "MSL"), null);
   assert.equal(classKind("E", "CLASS_E5", 1200, "SFC"), null);
-  assert.equal(classKind("E", "CLASS_E", 14500, "MSL"), null);
+  assert.equal(classKind("E", "CLASS_E", 14500, "MSL"), "EFLOOR");
 });
 
 test("altitudes: SFC is above the ground, FL is hundreds", () => {

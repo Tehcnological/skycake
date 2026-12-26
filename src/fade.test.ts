@@ -34,9 +34,8 @@ test("markings: whole on land beside the chart's end, easing out over sea", () =
   assert.equal(markings(fadeOf(land, grid((x) => x < 41), none, W, H, NM), 38), 255);
   const sea = fadeOf(land, grid((x) => x < 70), none, W, H, NM);
   assert.equal(markings(sea, 70), 0);
-  assert.ok(markings(sea, 62) > 0 && markings(sea, 62) < 255); // 14 NM in
-  assert.equal(markings(sea, 52), 255); // 34 NM in
-  assert.equal(markings(fadeOf(land, grid((x) => x < 70), grid(() => true), W, H, NM), 63), 255); // 12 NM in, in the Gulf
+  assert.ok(markings(sea, 67) > 0 && markings(sea, 67) < 255); // 4 NM in
+  assert.equal(markings(sea, 64), 255); // 10 NM in
 });
 
 test("white inland is paper of the chart, white from the map's edge is not", () => {
@@ -78,4 +77,17 @@ test("a TAC's edge: paper reached from outside goes, white inside the chart stay
   assert.equal(at(5, 8), 1);
   assert.equal(at(26, 8), 1);
   assert.equal(at(27, 8), 0);
+});
+
+test("a TAC's edge: small print on the paper goes, across tiles too", () => {
+  // The chart as above, and a line of print 6 by 4 across the join, under it.
+  const S = 16, ink = (x: number, y: number) => (x >= 4 && x < 28 && y >= 1 && y < 8) || (x >= 13 && x < 19 && y >= 11 && y < 15);
+  const tile = (tx: number) => Uint8Array.from({ length: S * S }, (_, i) => +!ink(tx * S + (i % S), Math.floor(i / S)));
+  const white = new Map([["0/0", tile(0)], ["1/0", tile(1)]]), at = (m: Map<string, Uint8Array>, x: number, y: number) => m.get(`${Math.floor(x / S)}/0`)![y * S + (x % S)];
+  const all = chartMask(white, S), kept = chartMask(white, S, 20);
+  for (const x of [15, 16]) {
+    assert.equal(at(all, x, 12), 1);
+    assert.equal(at(kept, x, 12), 0);
+    assert.equal(at(kept, x, 4), 1);
+  }
 });

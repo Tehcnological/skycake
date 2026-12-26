@@ -2,7 +2,7 @@
 # (the help pages load a11y.js), except chart tiles for the USA and Alaska, from its own chart sites and the FAA's map host; images and the airplane model may come from data: or blob:
 # URLs, and no other site may frame it.
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' data: blob: https://skycake-charts.pages.dev https://skycake-tac.pages.dev https://skycake-ifr.pages.dev https://tiles.arcgis.com; font-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' data: blob: https://skycake-charts.pages.dev https://skycake-alaska.pages.dev https://skycake-tac.pages.dev https://skycake-ifr.pages.dev https://tiles.arcgis.com; font-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer

@@ -609,7 +609,7 @@ export async function build(
     for (const r of rings) {
       const outline = new THREE.Shape(r.map((p) => new THREE.Vector2(p[0], -p[1])));
       if (area.kind === "EFLOOR") {
-        // Flat at its floor (9,500 MSL, 2,000 MSL offshore), with a rim.
+        // Flat at its floor, with a rim.
         const sheet = new THREE.ShapeGeometry(outline);
         sheet.rotateX(-Math.PI / 2);
         sheet.translate(0, nm(area.floor), 0);

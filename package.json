@@ -52,6 +52,7 @@
     "fflate": "0.8.3",
     "geotiff": "2.1.3",
     "pdfjs-dist": "6.4.299",
+    "polygon-clipping": "0.15.7",
     "proj4": "2.12.1",
     "sharp": "0.35.5",
     "simplify-js": "1.2.4",

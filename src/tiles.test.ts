@@ -41,10 +41,10 @@ test("parent stays under a missing kid", () => {
   assert.deepEqual(r.loads, names(se));
 });
 
-test("parent keeps depth unless a kid is fading", () => {
-  assert.equal(run({ 4: 700 }, all(root, nw, ne, sw)).of(root)!.depth, true);
+test("a parent gives up depth only in the quarter where a kid is fading", () => {
+  assert.deepEqual(run({ 4: 700 }, all(root, nw, ne, sw)).of(root)!.fading, [false, false, false, false]);
   const r = run({ 4: 700 }, { ...all(root, nw, ne, sw, se), [key(se)]: { shown: 0.4 } });
-  assert.equal(r.of(root)!.depth, false);
+  assert.deepEqual(r.of(root)!.fading, [false, false, false, true]);
   assert.deepEqual(r.of(root)!.sunk, [true, true, true, false]);
   assert.equal(r.of(se)!.over, true);
 });
@@ -68,7 +68,7 @@ test("keeps finer tiles until the coarser one is there", () => {
   const [a, b] = kids(sw);
   const r = run({}, { [key(nw)]: { seen: true }, [key(ne)]: { seen: true }, [key(a)]: { seen: true }, [key(b)]: { seen: false } });
   assert.deepEqual(r.drawn, names(nw, ne, a));
-  assert.ok(r.draw.every((d) => !d.over && d.depth && !d.sunk.includes(true)));
+  assert.ok(r.draw.every((d) => !d.over && !d.fading.includes(true) && !d.sunk.includes(true)));
   assert.deepEqual(r.loads, names(root));
 });
 

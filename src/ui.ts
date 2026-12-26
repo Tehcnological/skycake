@@ -145,7 +145,7 @@ export type Labels = {
 };
 
 export const LABELS: Labels = {
-  kinds: { B: "Class B", C: "Class C", D: "Class D", E: "Class E", E700: "E 700 ft", EFLOOR: "E other floors", MODEC: "Mode C", TRSA: "TRSA", SFRA: "SFRA", SATR: "SATR", R: "Restricted", P: "Prohibited", W: "Warning", MOA: "MOA", A: "Alert", TFR: "TFR", NSA: "NSA", DC60: "91.161 area" },
+  kinds: { B: "Class B", C: "Class C", D: "Class D", E: "Class E", E700: "E 700 ft", EFLOOR: "E 14,500 ft", MODEC: "Mode C", TRSA: "TRSA", SFRA: "SFRA", SATR: "SATR", R: "Restricted", P: "Prohibited", W: "Warning", MOA: "MOA", A: "Alert", TFR: "TFR", NSA: "NSA", DC60: "91.161 area" },
   groups: { IAP: "approaches", STAR: "arrivals", SID: "departures" },
   airspace: "airspace",
   search: "airport or procedure",
@@ -335,8 +335,8 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
       if (!r.ok) throw new Error(`skycake: ${r.status} for ${url("area.json")}`);
       return r.json();
     });
-    // Data built for an older engine can hold types this one doesn't draw (the ADIZ).
-    data.areas = data.areas.filter((x) => KINDS.includes(x.kind));
+    // Data built for an older engine can hold areas this one doesn't draw (the ADIZ, Class E from other floors).
+    data.areas = data.areas.filter((x) => KINDS.includes(x.kind) && (x.kind !== "EFLOOR" || x.floor === 14500));
     // The viewer takes absolute URLs.
     data.charts = { sectional: url(data.charts.sectional), ...(data.charts.tac && { tac: { ...data.charts.tac, url: url(data.charts.tac.url) } }), ...(data.charts.low && { low: url(data.charts.low) }), ...(data.charts.area && { area: { ...data.charts.area, url: url(data.charts.area.url) } }) };
     data.dem = { ...data.dem, url: url(data.dem.url) };

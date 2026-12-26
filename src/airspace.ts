@@ -6,7 +6,7 @@ import type { Airport } from "./procedure.js";
 /** One toggle each. Order is the legend order. */
 export const KINDS = ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "DC60"] as const;
 export type Kind = (typeof KINDS)[number];
-/** Drawn as a sheet (E700: 700 ft above the ground; EFLOOR: Class E from any other floor) or a line (Mode C veils,
+/** Drawn as a sheet (E700: 700 ft above the ground; EFLOOR: Class E from 14,500 ft) or a line (Mode C veils,
  * the 60 NM ring around the DCA VOR/DME), not a volume: nothing to tap. */
 export const tappable = (k: Kind) => !["E700", "EFLOOR", "MODEC", "DC60"].includes(k);
 export type Ring = [lat: number, lon: number][];
@@ -36,14 +36,14 @@ export type AirspaceFile = { edition: string; cycle?: string; bounds: Bounds; /*
 /** Class E reaches 17,999 MSL; the view stops walls here so the chart stays readable. */
 export const TOP = 18000;
 
-/** NASR class airspace record to a kind. Class E with a 1,200 ft floor is everywhere and not drawn, as on the chart. */
+/** NASR class airspace record to a kind. Class E shows from 700 and 14,500 ft only. 1,200 is nearly everywhere, and the
+ * other floors (9,500 MSL in the mountains) lie inside it and say nothing. */
 export function classKind(cls: string | null, localType: string | null, lowerVal: number, lowerCode: string | null): Kind | null {
   if (cls === "B" || cls === "C" || cls === "D") return cls;
   if (localType === "MODE C") return "MODEC";
   if (localType === "CLASS_E2" || localType === "CLASS_E3" || localType === "CLASS_E4") return "E";
   if (localType === "CLASS_E5" && lowerCode === "SFC" && lowerVal === 700) return "E700";
-  // Any other floor (9,500 MSL in the mountains) is charted; 1,200 AGL is the default and 14,500 MSL everywhere.
-  if (["CLASS_E5", "CLASS_E6", "CLASS_E"].includes(localType ?? "") && !(lowerCode === "SFC" && lowerVal === 1200) && lowerVal > 0 && lowerVal < 14500) return "EFLOOR";
+  if (["CLASS_E5", "CLASS_E6", "CLASS_E"].includes(localType ?? "") && lowerVal === 14500) return "EFLOOR";
   return null;
 }
 
@@ -54,9 +54,9 @@ export function suaKind(typeCode: string | null): Kind | null {
 
 /** Boundary airspace record (TYPE_CODE, LOCAL_TYPE) to a kind: TRSAs, SFRAs, special air traffic rule areas, offshore
  * Class E, permanent national defense TFRs and national security areas. The ADIZ is left out. */
-export function boundaryKind(typeCode: string | null, localType: string | null): Kind | null {
+export function boundaryKind(typeCode: string | null, localType: string | null, lowerVal = NaN): Kind | null {
   if (typeCode === "TRSA") return "TRSA";
-  if (localType === "CLASS_E7") return "EFLOOR";
+  if (localType === "CLASS_E7") return lowerVal === 700 ? "E700" : lowerVal === 14500 ? "EFLOOR" : null;
   if (localType === "NDA_TFR") return "TFR";
   if (typeCode === "NSA") return "NSA";
   if (typeCode !== "SATA") return null;

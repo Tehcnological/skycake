@@ -6,6 +6,7 @@ Notable changes. Sites install skycake from GitHub, so a version here is the `ve
 
 - The final approach fix shows as a Maltese cross, except while a question is open.
 - The ADIZ is no longer drawn; data that still holds it is fine.
+- Class E shows from 700 ft and 14,500 ft only. The FAA's areas with other floors (9,500 ft in the mountains, 5,500 offshore) are gone.
 - Where two types of airspace share an edge, its color no longer flips as the view moves.
 - An area's label stays clear of fix and airport tags, and over a fix only the fix's tag shows.
 - Mouse: a drag keeps the ground under the pointer at any tilt and stops when the button is let go; the wheel zooms about three times as fast, about the spot under the pointer. An area's label goes as soon as the view moves, and the camera never goes under the ground.
