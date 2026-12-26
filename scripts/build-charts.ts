@@ -14,8 +14,6 @@ import { dirname, join } from "node:path";
 import { createCanvas } from "@napi-rs/canvas";
 import sharp from "sharp";
 import { CELLS, WINDOW, cellAt, fadeSize, onMap, roots, type Streamed } from "../src/fade.js";
-import { UNCHARTED } from "../src/insets.js";
-import { FAR, FAR_PER_DEGREE } from "../src/terrain.js";
 import { box, key, kids, latAt, type Tile } from "../src/tiles.js";
 import { unzipSync } from "fflate";
 import { chartMask, fadeOf } from "./charts.js";
@@ -237,18 +235,6 @@ async function tacs(map: Streamed) {
   console.log(`${map}: ${made.length} TAC tiles, ${Math.round((Date.now() - started) / 1000)} s`);
 }
 
-/** Where the map's coarse heights have ground above the sea, by cell of the fade picture; not Alaska's islands that no chart shows, which stay lit. */
-function farGround(map: Streamed, file: Uint8Array): Uint8Array {
-  const { x0, y0 } = WINDOW[map], { w, h } = fadeSize(map), edge = FAR[map], cols = (edge.e - edge.w) * FAR_PER_DEGREE + 1, rows = (edge.n - edge.s) * FAR_PER_DEGREE + 1;
-  const ft = new Int16Array(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength));
-  return Uint8Array.from({ length: w * h }, (_, k) => {
-    const lon = (x0 + ((k % w) + 0.5) / CELLS) * (360 / 128) - 180, lat = latAt(y0 + (Math.floor(k / w) + 0.5) / CELLS, 7);
-    if (map === "alaska" && UNCHARTED.some((b) => lat > b.s && lat < b.n && lon > b.w && lon < b.e)) return 0;
-    const x = Math.round((lon - edge.w) * FAR_PER_DEGREE), y = Math.round((edge.n - lat) * FAR_PER_DEGREE);
-    return +(x >= 0 && y >= 0 && x < cols && y < rows && ft[y * cols + x] > 1);
-  });
-}
-
 const outlines = await states(0.03);
 
 for (const arg of process.argv.slice(2)) {
@@ -296,11 +282,7 @@ for (const arg of process.argv.slice(2)) {
     // Off Texas only down to the border: the chart runs on far south of it.
     return +(lon > -98 && lon < -81.2 && lat > (lon < -90 ? 25.9 : 23.5) && lat < 30.8);
   });
-  const fade = low ? new Uint8Array(await readFile(join(ROOT, "maps", map, "fade.bin"))) : fadeOf(land, chart, gulf, w, h, Float32Array.from(lats, (lat) => (21600 / 128 / CELLS) * Math.cos((lat * Math.PI) / 180)), farGround(map, await readFile(join(ROOT, "maps", map, "far.bin"))));
-  if (!low && map === "alaska") for (const b of UNCHARTED) {
-    const [x0, y0] = cellAt(map, b.n, b.w), [x1, y1] = cellAt(map, b.s, b.e);
-    for (let y = Math.round(y0); y < y1; y++) for (let x = Math.round(x0); x < x1; x++) fade[(y * w + x) * 2 + 1] = 255;
-  }
+  const fade = low ? new Uint8Array(await readFile(join(ROOT, "maps", map, "fade.bin"))) : fadeOf(land, chart, gulf, w, h, Float32Array.from(lats, (lat) => (21600 / 128 / CELLS) * Math.cos((lat * Math.PI) / 180)));
   await mkdir(join(ROOT, "maps", map), { recursive: true });
   if (!low) await writeFile(join(ROOT, "maps", map, "fade.bin"), fade);
 

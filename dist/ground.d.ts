@@ -20,8 +20,6 @@ export type Ground = {
     update(camera: THREE.PerspectiveCamera, moving: [x: number, z: number]): boolean;
     /** Changes the chart. What is drawn stays until its replacement arrives. */
     setChart(name: Worn): void;
-    /** How strongly the map shows at a place, 0 to 1. */
-    strength(lat: number, lon: number): number;
     /** The tiles drawn last frame and their opacity, for checks. */
     levels(): Map<string, number>;
     dispose(): void;
@@ -39,6 +37,7 @@ export declare function streamGround(o: {
     map: Streamed;
     terrain: Terrain;
     fade: Uint8Array;
+    coast: ImageBitmap;
     changed: () => void;
 }): Promise<Ground>;
 export {};

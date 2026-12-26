@@ -19,14 +19,9 @@ export type FarLayer = {
 };
 /**
  * One type's areas. rings: on the map, NM. floor and ceiling: heights of an area at a point, NM; walls only where the type has
- * them. dress: finishes each material (the map's edge fade).
+ * them.
  */
 export declare function farLayer(areas: {
     area: Area;
     rings: number[][][];
-}[], s: FarStyle, floor: (a: Area, x: number, z: number) => number, ceiling: (a: Area, x: number, z: number) => number, dress: (m: THREE.Material) => void): FarLayer;
-/**
- * Makes materials fade out with the map at its coasts and borders. strength: how much of the map shows at a spot, 0 to 1.
- * Works on three's basic materials and its wide lines.
- */
-export declare function edgeFade(middle: [x: number, z: number], size: [w: number, d: number], strength: (x: number, z: number) => number): (m: THREE.Material) => void;
+}[], s: FarStyle, floor: (a: Area, x: number, z: number) => number, ceiling: (a: Area, x: number, z: number) => number): FarLayer;

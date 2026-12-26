@@ -19,8 +19,6 @@ export const INSETS = {
         [[68.25, -172.5], [68.25, -169.33], [67.08, -169.05], [67.01, -172.5]], // off Point Hope
     ],
 };
-/** Alaska's islands that no chart shows in place: kept lit, as plain land and water. */
-export const UNCHARTED = [{ s: 56.45, w: -170.9, n: 57.35, e: -169.2 }, { s: 60.25, w: -173.6, n: 60.8, e: -173 }];
 /** The insets that touch a box. */
 export const insetsIn = (map, b) => INSETS[map].filter((ring) => {
     const lats = ring.map((c) => c[0]), lons = ring.map((c) => c[1]);

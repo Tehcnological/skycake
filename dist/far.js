@@ -18,9 +18,9 @@ export function thin(ring, least = DETAIL) {
 }
 /**
  * One type's areas. rings: on the map, NM. floor and ceiling: heights of an area at a point, NM; walls only where the type has
- * them. dress: finishes each material (the map's edge fade).
+ * them.
  */
-export function farLayer(areas, s, floor, ceiling, dress) {
+export function farLayer(areas, s, floor, ceiling) {
     const at = [], roofs = [], sides = [], lines = [];
     /** Where each area's corners lie in the three indexes, and whether it is drawn. */
     const parts = [];
@@ -67,7 +67,6 @@ export function farLayer(areas, s, floor, ceiling, dress) {
     rims.renderOrder = s.turn;
     const fills = [...(roofs.length ? [fill(indexes[0].index, s.roof)] : []), ...(sides.length ? [fill(indexes[1].index, s.wall)] : [])];
     for (const o of [...(s.walls && !s.over ? [near(indexes[0].index), near(indexes[1].index)] : []), ...fills, rims]) {
-        dress(o.material);
         o.frustumCulled = false;
         group.add(o);
     }
@@ -104,32 +103,5 @@ export function farLayer(areas, s, floor, ceiling, dress) {
             if (p)
                 set(p, on);
         },
-    };
-}
-/**
- * Makes materials fade out with the map at its coasts and borders. strength: how much of the map shows at a spot, 0 to 1.
- * Works on three's basic materials and its wide lines.
- */
-export function edgeFade(middle, size, strength) {
-    const w = 240, h = Math.round((w * size[1]) / size[0]), px = new Uint8Array(w * h);
-    const [x0, z0] = [middle[0] - size[0] / 2, middle[1] - size[1] / 2];
-    for (let j = 0; j < h; j++)
-        for (let i = 0; i < w; i++)
-            px[j * w + i] = Math.round(255 * strength(x0 + ((i + 0.5) / w) * size[0], z0 + ((j + 0.5) / h) * size[1]));
-    const map = new THREE.DataTexture(px, w, h, THREE.RedFormat);
-    map.unpackAlignment = 1;
-    map.minFilter = map.magFilter = THREE.LinearFilter;
-    map.needsUpdate = true;
-    const at = new THREE.Vector4(x0, z0, size[0], size[1]);
-    return (m) => {
-        const before = m.onBeforeCompile;
-        m.onBeforeCompile = (s, r) => {
-            before.call(m, s, r);
-            Object.assign(s.uniforms, { uEdge: { value: map }, uEdgeAt: { value: at } });
-            const wide = s.vertexShader.includes("instanceStart"), spot = wide ? "( position.y < 0.5 ) ? instanceStart : instanceEnd" : "position";
-            s.vertexShader = s.vertexShader.replace("void main() {", `uniform vec4 uEdgeAt;\nvarying vec2 vEdge;\nvoid main() {\nvEdge = ( ( modelMatrix * vec4( ${spot}, 1.0 ) ).xz - uEdgeAt.xy ) / uEdgeAt.zw;`);
-            s.fragmentShader = s.fragmentShader.replace("void main() {", "uniform sampler2D uEdge;\nvarying vec2 vEdge;\nvoid main() {").replace(/}\s*$/, "gl_FragColor.a *= texture2D( uEdge, vEdge ).r;\n}");
-        };
-        m.customProgramCacheKey = () => "edge";
     };
 }

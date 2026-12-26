@@ -2,7 +2,7 @@
 // the tiles; this loads and draws them. Past the coast and border the ground darkens to the page's color and stays solid:
 // see-through ground shows every overlap, so tiles being swapped would flash.
 import * as THREE from "three";
-import { WINDOW, onMap, fadeSize, roots, strengthAt, type Streamed } from "./fade.js";
+import { CELLS, WINDOW, WORLD, onMap, fadeSize, roots, type Streamed } from "./fade.js";
 import { insetsIn } from "./insets.js";
 import type { Projection } from "./projection.js";
 import type { Terrain } from "./terrain.js";
@@ -23,15 +23,24 @@ const UPLOADS = 3, UPLOAD_MS = 3; // tiles built in a frame, and the time after 
 const RETRY = 2000, STALLED = 20_000; // ms
 const HELD = 110, IDLE_LOAD = 20, IDLE_HELD = 60; // tiles; frames
 const AHEAD = 28; // frames a drag or glide is followed on, to load where it is going
-const WATER = new THREE.Color("rgb(214, 231, 247)"), PAPER = new THREE.Color(1, 1, 1);
+/** The dark world round the map. A place: in zoom 7 tiles. */
+const AROUND = `uniform sampler2D uCoast;
+uniform vec4 uRound;
+float landAt(vec2 at) {
+  float v = texture2D(uCoast, (at - uRound.xy) * uRound.zw).r, soft = clamp(fwidth(v), 0.004, 0.25);
+  return smoothstep(0.5 - soft, 0.5 + soft, v);
+}
+vec3 around(vec2 at, float land) {
+  vec2 q = (at - uRound.xy) * uRound.zw, e = min(q, 1.0 - q);
+  return mix(vec3(0.047), mix(vec3(0.05, 0.066, 0.088), vec3(0.13, 0.135, 0.145), land), smoothstep(0.0, 0.3, min(e.x, e.y)));
+}
+`;
 
 export type Ground = {
   /** Once a frame, before drawing. moving: how far the view slid since the last, NM. True while anything loads or fades in. */
   update(camera: THREE.PerspectiveCamera, moving: [x: number, z: number]): boolean;
   /** Changes the chart. What is drawn stays until its replacement arrives. */
   setChart(name: Worn): void;
-  /** How strongly the map shows at a place, 0 to 1. */
-  strength(lat: number, lon: number): number;
   /** The tiles drawn last frame and their opacity, for checks. */
   levels(): Map<string, number>;
   dispose(): void;
@@ -57,7 +66,7 @@ type Held = Slot & {
 };
 
 /** charts: the addresses of the map's own tiles, ending in a slash; the sectional shows first. changed: called when something arrived and a frame is due. */
-export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: THREE.Group; projection: Projection; charts: { sectional: string; low?: string; tac?: string }; map: Streamed; terrain: Terrain; fade: Uint8Array; changed: () => void }): Promise<Ground> {
+export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: THREE.Group; projection: Projection; charts: { sectional: string; low?: string; tac?: string }; map: Streamed; terrain: Terrain; fade: Uint8Array; coast: ImageBitmap; changed: () => void }): Promise<Ground> {
   const { renderer, world, projection, map, terrain, fade } = o;
   const { x0, y0, finest } = WINDOW[map];
   // The names of the map's own tiles, asked for again with the next tile if they don't come.
@@ -80,10 +89,29 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
   fadeMap.unpackAlignment = 1;
   fadeMap.minFilter = fadeMap.magFilter = THREE.LinearFilter;
   fadeMap.needsUpdate = true;
-  const darkMap = new THREE.DataTexture(fade.slice(w * h * 2), w, h, THREE.RGFormat);
-  darkMap.unpackAlignment = 1;
-  darkMap.minFilter = darkMap.magFilter = THREE.LinearFilter;
-  darkMap.needsUpdate = true;
+  // The world round the map: other countries and the oceans, dark. One sheet under the tiles, and what the tiles fade into.
+  const round = WORLD[map], coast = new THREE.Texture(o.coast);
+  coast.flipY = false;
+  coast.minFilter = THREE.LinearFilter;
+  coast.generateMipmaps = false;
+  coast.needsUpdate = true;
+  const around = { uCoast: { value: coast }, uRound: { value: new THREE.Vector4(round.x0, round.y0, 1 / (round.x1 - round.x0), 1 / (round.y1 - round.y0)) } };
+  const acrossSheet = 96, sheet = new THREE.PlaneGeometry(1, 1, acrossSheet, acrossSheet), spots = sheet.attributes.position as THREE.BufferAttribute, zoom7 = new Float32Array(spots.count * 2);
+  for (let i = 0; i < spots.count; i++) {
+    const x = round.x0 + ((i % (acrossSheet + 1)) / acrossSheet) * (round.x1 - round.x0), y = round.y0 + (Math.floor(i / (acrossSheet + 1)) / acrossSheet) * (round.y1 - round.y0);
+    const [mx, mz] = projection.toMap(latAt(y, 7), (x / 128) * 360 - 180);
+    spots.setXYZ(i, mx, 0, mz);
+    zoom7.set([x, y], i * 2);
+  }
+  sheet.setAttribute("zoom7", new THREE.BufferAttribute(zoom7, 2));
+  const beneath = new THREE.Mesh(sheet, new THREE.ShaderMaterial({
+    uniforms: around, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+    vertexShader: "attribute vec2 zoom7;\nvarying vec2 vAt;\nvoid main() {\nvAt = zoom7;\ngl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);\n}",
+    fragmentShader: `${AROUND}varying vec2 vAt;\nvoid main() {\ngl_FragColor = vec4(around(vAt, landAt(vAt)), 1.0);\n}`,
+  }));
+  beneath.renderOrder = -40; // before every tile
+  beneath.frustumCulled = false;
+  world.add(beneath);
   const none = new THREE.DataTexture(new Uint8Array(4), 1, 1); // no chart: clear
   none.needsUpdate = true;
 
@@ -122,7 +150,7 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
   const skirt = (z: number) => (21600 / 2 ** z) * 0.012;
   const shape = ({ tile: { z, x, y }, center: [cx, cz] }: Held) => {
     const cells = z < 6 ? 48 : z < 8 ? 24 : 20, side = cells + 3, n = 2 ** z;
-    const position = new Float32Array(side * side * 3), uv = new Float32Array(side * side * 2), color = new Float32Array(side * side * 3);
+    const position = new Float32Array(side * side * 3), uv = new Float32Array(side * side * 2);
     const lats = Array.from({ length: cells + 1 }, (_, j) => latAt(y + j / cells, z));
     let k = 0;
     for (let j = -1; j <= cells + 1; j++) for (let i = -1; i <= cells + 1; i++, k++) {
@@ -130,39 +158,37 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
       const lat = lats[cj], lon = ((x + ci / cells) / n) * 360 - 180, ft = terrain.at(lat, lon), [mx, mz] = projection.toMap(lat, lon);
       position.set([mx - cx, ft / FT_PER_NM - (ci !== i || cj !== j ? skirt(z) : 0), mz - cz], k * 3);
       uv.set([ci / cells, 1 - cj / cells], k * 2);
-      (ft > 1 ? PAPER : WATER).toArray(color, k * 3);
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.BufferAttribute(position, 3));
     g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
-    g.setAttribute("color", new THREE.BufferAttribute(color, 3));
     g.setIndex(indexOf(cells));
     return g;
   };
 
-  const page = "vec3(0.047)"; // #0c0c0c
   const material = (t: Held) => {
-    const m = new THREE.MeshBasicMaterial({ map: none, vertexColors: true, transparent: true });
+    const m = new THREE.MeshBasicMaterial({ map: none, transparent: true });
     const across = 128 / 2 ** t.tile.z; // the tile's width in the fade picture's zoom 7 tiles
     const at = new THREE.Vector4(((t.tile.x * across - x0) * 32) / w, ((t.tile.y * across - y0) * 32) / h, (across * 32) / w, (across * 32) / h);
     m.onBeforeCompile = (s) => {
-      Object.assign(s.uniforms, { uSunk: t.sunk, uSink: { value: skirt(t.tile.z) }, uFade: { value: fadeMap }, uDark: { value: darkMap }, uFadeAt: { value: at } });
+      Object.assign(s.uniforms, { uSunk: t.sunk, uSink: { value: skirt(t.tile.z) }, uFade: { value: fadeMap }, uFadeAt: { value: at }, uWindow: { value: new THREE.Vector4(w / CELLS, h / CELLS, x0, y0) }, ...around });
       // Quarters covered in full by finer tiles sink below them, their edges staying put, so no hole opens.
       s.vertexShader = s.vertexShader
-        .replace("#include <common>", "#include <common>\nuniform vec4 uSunk;\nuniform float uSink;\nuniform vec4 uFadeAt;\nvarying vec2 vFade;\nvarying float vFar;")
-        .replace("#include <project_vertex>", "#include <project_vertex>\nvFar = length(mvPosition.xyz);")
+        .replace("#include <common>", "#include <common>\nuniform vec4 uSunk;\nuniform float uSink;\nuniform vec4 uFadeAt;\nvarying vec2 vFade;")
         .replace("#include <begin_vertex>", `#include <begin_vertex>
           vec2 q = vec2(uv.x, 1.0 - uv.y), e = fract(q * 2.0), half2 = step(0.5, q);
           vFade = uFadeAt.xy + q * uFadeAt.zw;
           e = min(e, 1.0 - e);
           if (min(e.x, e.y) > 0.01) transformed.y -= uSink * (half2.y < 0.5 ? (half2.x < 0.5 ? uSunk.x : uSunk.y) : (half2.x < 0.5 ? uSunk.z : uSunk.w));`);
-      // Land past the chart's end would be plain white: it goes dark as the chart ends. Water keeps its color. Both go dark toward
-      // land no chart shows: from afar along our border, up close in the last few miles, so a chart by the border can be read.
+      // The chart, or plain land and water where the FAA has none, dimmed a little past our border, over the dark world.
       s.fragmentShader = s.fragmentShader
-        .replace("#include <common>", "#include <common>\nuniform sampler2D uFade, uDark;\nvarying vec2 vFade;\nvarying float vFar;")
-        .replace("#include <map_fragment>", "vec4 chart = texture2D(map, vMapUv);")
-        .replace("#include <color_fragment>", "diffuseColor.rgb = mix(vColor.rgb, chart.rgb, chart.a * texture2D(uFade, vFade).g);")
-        .replace("#include <colorspace_fragment>", `#include <colorspace_fragment>\nvec2 ends = texture2D(uFade, vFade).rg;\ngl_FragColor.rgb = mix(${page}, gl_FragColor.rgb, ends.r * mix(texture2D(uDark, vFade).g, texture2D(uDark, vFade).r, smoothstep(80.0, 500.0, vFar)) * mix(1.0, ends.g, clamp((vColor.r - 0.7) / 0.25, 0.0, 1.0)));`);
+        .replace("#include <common>", `#include <common>\n${AROUND}uniform sampler2D uFade;\nuniform vec4 uWindow;\nvarying vec2 vFade;`)
+        .replace("#include <map_fragment>", `vec4 chart = texture2D(map, vMapUv);
+          vec2 ends = texture2D(uFade, vFade).rg, spot = vFade * uWindow.xy + uWindow.zw;
+          float land = landAt(spot);`)
+        .replace("#include <color_fragment>", "diffuseColor.rgb = mix(mix(vec3(0.672, 0.799, 0.930), vec3(0.75), land), chart.rgb, chart.a * ends.g);")
+        .replace("#include <colorspace_fragment>", `#include <colorspace_fragment>
+          gl_FragColor.rgb = mix(around(spot, land), gl_FragColor.rgb * mix(1.0, 0.66, land * max(smoothstep(0.0, 0.1, 1.0 - ends.r), 1.0 - ends.g)), ends.r);`);
     };
     return m;
   };
@@ -393,7 +419,6 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
       }
       o.changed();
     },
-    strength: (lat, lon) => strengthAt(fade, map, lat, lon),
     levels: () => new Map([...tiles].filter(([, t]) => t.seen).map(([k, t]) => [k, t.shown])),
     dispose() {
       gone = true;
@@ -404,7 +429,10 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
       }
       for (const a of arrived) a.image?.close();
       fadeMap.dispose();
-      darkMap.dispose();
+      coast.dispose();
+      sheet.dispose();
+      beneath.material.dispose();
+      world.remove(beneath);
       none.dispose();
     },
   };

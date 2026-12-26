@@ -15,40 +15,38 @@ test("land is never darkened", () => {
   for (let k = 0; k < W * H; k++) if (land[k]) assert.equal(o[k * 2], 255);
 });
 
-test("strength is full near land, gone far off, and falls all the way between", () => {
+test("strength is full by land, gone 40 NM off, and falls all the way between", () => {
   const o = fadeOf(grid((x) => x < 40), grid(() => true), none, W, H, NM);
-  assert.ok(strength(o, 39 + 6) >= 250); // 12 NM off, less what smoothing takes
-  for (let x = 39 + 43; x < W; x++) assert.equal(strength(o, x), 0); // 86 NM and on
-  for (let x = 47; x < 81; x++) assert.ok(strength(o, x) <= strength(o, x - 1));
-  assert.ok(strength(o, 60) > 60 && strength(o, 60) < 200);
+  assert.ok(strength(o, 39 + 1) >= 235);
+  for (let x = 39 + 24; x < W; x++) assert.equal(strength(o, x), 0); // 48 NM and on
+  for (let x = 41; x < W; x++) assert.ok(strength(o, x) <= strength(o, x - 1));
 });
 
-test("the Gulf measures from the chart's end", () => {
-  const land = grid((x) => x < 40), chart = grid((x) => x < 95), o = fadeOf(land, chart, grid(() => true), W, H, NM);
-  assert.equal(strength(o, 39 + 50), 255); // 100 NM off land, still on the chart
-  assert.equal(strength(fadeOf(land, chart, none, W, H, NM), 39 + 50), 0);
+test("the edge is the same where the chart ends as where it goes on", () => {
+  const land = grid((x) => x < 40), at = (chart: Uint8Array) => fadeOf(land, chart, none, W, H, NM).filter((_, k) => k % 2 === 0);
+  assert.deepEqual(at(grid((x) => x < 42)), at(grid(() => true)));
 });
 
-test("markings: whole on land beside the chart's end, easing out over sea", () => {
+test("a strait between our shores is filled, open sea is not", () => {
+  const o = fadeOf(grid((x) => x < 30 || (x > 55 && x < 80)), grid(() => true), none, W, H, NM);
+  assert.ok(strength(o, 42) >= 235); // 25 NM from either
+  assert.equal(strength(o, 115), 0);
+});
+
+test("the Gulf shows to the chart's end", () => {
+  const land = grid((x) => x < 40), chart = grid((x) => x < 95);
+  assert.ok(strength(fadeOf(land, chart, grid(() => true), W, H, NM), 39 + 40) >= 235); // 80 NM off land
+  assert.equal(strength(fadeOf(land, chart, none, W, H, NM), 39 + 40), 0);
+});
+
+test("markings: only where there is chart, easing out over sea", () => {
   const land = grid((x) => x < 40);
-  assert.equal(markings(fadeOf(land, grid((x) => x < 41), none, W, H, NM), 38), 255);
+  assert.equal(markings(fadeOf(land, grid((x) => x < 40), none, W, H, NM), 39), 255); // our land, to the chart's last cell
+  assert.equal(markings(fadeOf(land, grid((x) => x < 30), none, W, H, NM), 35), 0); // our land that no chart shows
   const sea = fadeOf(land, grid((x) => x < 70), none, W, H, NM);
   assert.equal(markings(sea, 70), 0);
   assert.ok(markings(sea, 67) > 0 && markings(sea, 67) < 255); // 4 NM in
   assert.equal(markings(sea, 64), 255); // 10 NM in
-});
-
-test("the ground goes dark toward land no chart shows, and only there", () => {
-  const land = grid((x) => x < 40), chart = grid((x) => x < 70), dark = (o: Uint8Array, x: number, close = 0) => o[(W * H + row * W + x) * 2 + close];
-  const o = fadeOf(land, chart, none, W, H, NM, grid((x) => x > 80 || x < 40));
-  assert.equal(dark(o, 85), 0);
-  assert.ok(dark(o, 70) > 0 && dark(o, 70) < 255);
-  for (let x = 41; x < W; x++) assert.ok(dark(o, x) <= dark(o, x - 1));
-  assert.equal(dark(o, 30), 255); // far from it
-  assert.ok(dark(o, 75, 1) > dark(o, 75)); // up close, only the last few miles
-  assert.equal(dark(fadeOf(land, chart, none, W, H, NM), 85), 255); // open sea past the chart
-  const isle = fadeOf(land, grid((x) => x < 41), none, W, H, NM, grid((x, y) => x > 41 && x < 44 && Math.abs(y - row) < 2));
-  assert.equal(dark(isle, 43), 255); // our own islet, off the chart
 });
 
 test("white inland is paper of the chart, white from the map's edge is not", () => {

@@ -16,7 +16,7 @@ import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeome
 import { groundFt } from "./airclass.js";
 import { clipRing, deepest, feetText, groundOf, hundreds, inRing, modeOf, shownIn, tappable as canTap } from "./airspace.js";
 import { EXTENT } from "./fade.js";
-import { edgeFade, farLayer, thin } from "./far.js";
+import { farLayer, thin } from "./far.js";
 import { streamGround } from "./ground.js";
 import { projectionOf } from "./projection.js";
 import { openTerrain } from "./terrain.js";
@@ -269,10 +269,14 @@ a11y = false) {
             throw new Error(`skycake: ${r.status} for fade.bin`);
         return new Uint8Array(await r.arrayBuffer());
     };
-    const fadeBytes = terrain && (await fadeOf());
-    const streamed = terrain && fadeBytes && (await streamGround({ renderer, world, projection: projectionOf(data), charts: { sectional: data.charts.sectional, low: data.charts.low, tac: data.charts.tac?.url }, map: data.projection, terrain, fade: fadeBytes, changed: () => (dirty = true) }));
-    // Airspace ends where the map does.
-    const dress = streamed ? edgeFade(middle, [width, depth], (x, z) => streamed.strength(...toLatLon(x, z))) : () => { };
+    const coastOf = async () => {
+        const r = await fetch(new URL("world.webp", url));
+        if (!r.ok)
+            throw new Error(`skycake: ${r.status} for world.webp`);
+        return createImageBitmap(await r.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+    };
+    const [fadeBytes, coast] = terrain ? await Promise.all([fadeOf(), coastOf()]) : [null, null];
+    const streamed = terrain && fadeBytes && coast && (await streamGround({ renderer, world, projection: projectionOf(data), charts: { sectional: data.charts.sectional, low: data.charts.low, tac: data.charts.tac?.url }, map: data.projection, terrain, fade: fadeBytes, coast, changed: () => (dirty = true) }));
     await step("airspace");
     const span = (lo, hi, a, b) => [(lo - a) / (b - a), (hi - a) / (b - a)];
     const rectOf = (m) => {
@@ -448,7 +452,6 @@ a11y = false) {
             return make();
         if (!shared.has(name)) {
             const m = make();
-            dress(m);
             shared.set(name, m);
         }
         return shared.get(name);
@@ -709,8 +712,6 @@ a11y = false) {
     }
     if (stems.length)
         airways.add(new LineSegments2(new LineSegmentsGeometry().setPositions(stems), fat(AIRWAY, 1.2, false, 0.8)));
-    airways.traverse((o) => { for (const m of [o.material ?? []].flat())
-        dress(m); });
     // ---- A whole-country map. The raised areas nearest the view stand in full; the rest draw from one simplified mesh a type.
     const FULL = 80, KEEP = 110; // areas in full: built up to; kept while still among the nearest
     const AIRWAYS_WITHIN = 500; // past this they fade, and are gone by half again as far and a little
@@ -794,7 +795,7 @@ a11y = false) {
         const from = (l) => !l.clear && (l.goal === 1 || l.t > 0) && inMode(l);
         for (const kind of new Set(lives.filter((l) => !far.has(l.area.kind) && from(l)).map((l) => l.area.kind))) {
             const s = STYLE[kind], flat = kind === "DC60", lines = flat || kind === "MODEC";
-            const layer = farLayer(lives.filter((l) => l.area.kind === kind).map((l) => ({ area: l.area, rings: l.rings })), { color: s.color, roof: lines ? 0 : s.roof, wall: lines ? 0 : s.wall, walls: s.walls && !lines, over: !!s.over, turn: turn(kind) }, (a) => nm(Math.max(a.floor, a.ground ?? 0)), (a, x, z) => (flat ? groundAt(x, z) + nm(100) : kind === "EFLOOR" ? nm(a.floor) : s.walls ? nm(a.ceiling) : groundAt(x, z) + nm(a.floor - (a.ground ?? 0))), dress);
+            const layer = farLayer(lives.filter((l) => l.area.kind === kind).map((l) => ({ area: l.area, rings: l.rings })), { color: s.color, roof: lines ? 0 : s.roof, wall: lines ? 0 : s.wall, walls: s.walls && !lines, over: !!s.over, turn: turn(kind) }, (a) => nm(Math.max(a.floor, a.ground ?? 0)), (a, x, z) => (flat ? groundAt(x, z) + nm(100) : kind === "EFLOOR" ? nm(a.floor) : s.walls ? nm(a.ceiling) : groundAt(x, z) + nm(a.floor - (a.ground ?? 0))));
             far.set(kind, layer);
             world.add(layer.group);
         }

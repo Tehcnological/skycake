@@ -2,13 +2,17 @@
 // cycle: the ground doesn't change.
 //
 //   npm run terrain
+//   npm run terrain -- --world   # only world.webp: the coastlines of the dark world round each map
 //
 // After npm run charts: blocks where the map has faded out are left out, and the fade picture says where.
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fromArrayBuffer } from "geotiff";
-import { strengthAt, type Streamed } from "../src/fade.js";
+import sharp from "sharp";
+import { COAST, WORLD, strengthAt, type Streamed } from "../src/fade.js";
+import { latAt } from "../src/tiles.js";
+import { distance } from "./charts.js";
 import { BLOCK, FAR, FAR_PER_DEGREE, blockName, blockShape } from "../src/terrain.js";
 
 const ROOT = join(import.meta.dirname, ".."), CACHE = join(ROOT, ".cache", "gmted");
@@ -36,7 +40,41 @@ const open = (s: number, w: number) => {
   return files.get(name)!;
 };
 
+/** How far each spot lies from a coast, land lighter than half: drawn sharp at any zoom, it stays a smooth line. */
+async function coasts(map: Streamed) {
+  const { x0, x1, y0, y1 } = WORLD[map], w = (x1 - x0) * COAST.px, h = (y1 - y0) * COAST.px, land = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const lat = latAt(y0 + (y + 0.5) / COAST.px, 7), lon = ((x0 + (x + 0.5) / COAST.px) / 128) * 360 - 180, s = Math.floor((lat - 10) / 20) * 20 + 10, f = await open(s, Math.floor(lon / 30) * 30);
+    // The share of the squares round it that is land: no data and 0 are sea.
+    const cx = Math.floor((lon - f.w) * PER), cy = Math.floor((f.n - lat) * PER), rows = f.px.length / f.cols;
+    let on = 0;
+    for (let j = -3; j <= 3; j++) for (let i = -4; i <= 4; i++) {
+      const v = f.px[Math.min(rows - 1, Math.max(0, cy + j)) * f.cols + Math.min(f.cols - 1, Math.max(0, cx + i))];
+      if (v > -500 && v !== 0) on++;
+    }
+    land[y * w + x] = +(on > 31);
+  }
+  // Sea only where it reaches the picture's edge: a block of Lake Superior has no height either.
+  const sea = new Uint8Array(w * h), todo: number[] = [];
+  const visit = (k: number) => void (!land[k] && !sea[k] && ((sea[k] = 1), todo.push(k)));
+  for (let x = 0; x < w; x++) visit(x), visit((h - 1) * w + x);
+  for (let y = 0; y < h; y++) visit(y * w), visit(y * w + w - 1);
+  for (let k = todo.pop(); k !== undefined; k = todo.pop()) {
+    if (k % w) visit(k - 1);
+    if (k % w < w - 1) visit(k + 1);
+    if (k >= w) visit(k - w);
+    if (k < w * (h - 1)) visit(k + w);
+  }
+  for (let k = 0; k < w * h; k++) land[k] = +!sea[k];
+  const one = new Float32Array(h).fill(1), out = distance(land, w, h, one), into = distance(land.map((v) => +!v), w, h, one);
+  const px = Uint8Array.from(land, (_, k) => Math.min(255, Math.max(0, Math.round(128 + (into[k] - out[k]) * COAST.step))));
+  const info = await sharp(px, { raw: { width: w, height: h, channels: 1 } }).blur(0.8).webp({ lossless: true, effort: 6 }).toFile(join(ROOT, "maps", map, "world.webp"));
+  console.log(`${map}: world.webp ${w}x${h}, ${Math.round(info.size / 1000)} KB`);
+}
+
 for (const map of ["usa", "alaska"] as Streamed[]) {
+  await coasts(map);
+  if (process.argv.includes("--world")) continue;
   const b = FAR[map], OUT = join(ROOT, "maps", map);
   const fade = new Uint8Array(await readFile(join(OUT, "fade.bin")));
   // Everything needed as one grid of squares, a degree wider each way.
