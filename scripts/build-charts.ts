@@ -124,17 +124,21 @@ const STRIPS = [
   { name: "Ketchikan", s: 55.95, w: -139, n: 56.002, e: -130 },
 ];
 const strips = new Map<string, ReturnType<typeof sheet>>();
-/** A file of the edition's, downloaded once. */
-async function cached(name: string, url: string): Promise<Buffer> {
-  const file = join(ROOT, ".cache", "charts", edition, name);
-  if (!existsSync(file)) {
+/** A file of the edition's, downloaded once: whoever asks while it comes waits for the same one. */
+const files = new Map<string, Promise<Buffer>>();
+const cached = (name: string, url: string): Promise<Buffer> => {
+  if (!files.has(name)) files.set(name, (async () => {
+    const file = join(ROOT, ".cache", "charts", edition, name);
+    if (existsSync(file)) return readFile(file);
     const got = await get(url);
     if (!got) throw new Error(`no ${url}`);
     await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, got);
-  }
-  return readFile(file);
-}
+    await writeFile(`${file}.part`, got);
+    await rename(`${file}.part`, file);
+    return got;
+  })().finally(() => files.delete(name)));
+  return files.get(name)!;
+};
 const stripAt = (s: (typeof STRIPS)[number]) => {
   const id = `${s.name} ${s.s} ${s.w}`;
   if (!strips.has(id)) strips.set(id, (async () => {
