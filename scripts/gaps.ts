@@ -15,6 +15,27 @@ export async function states(detail: number): Promise<[number, number][][]> {
   return got.features.flatMap((f) => f.geometry?.rings ?? []);
 }
 
+/** Land and the water within nm of it, but nothing more in the boxes of not (another country beside it): each side of its outline as a
+ * strip with round ends, all joined. lon, lat. */
+export async function withWaters(land: Polygon[], nm: number, not: Polygon[] = []): Promise<MultiPolygon> {
+  process.env.POLYGON_CLIPPING_MAX_QUEUE_SIZE ??= "20000000";
+  process.env.POLYGON_CLIPPING_MAX_SWEEPLINE_SEGMENTS ??= "20000000";
+  const { default: clip } = await import("polygon-clipping");
+  const strips = land.flatMap(([ring]) => ring.slice(1).map(([bx, by], i): Polygon => {
+    const [ax, ay] = ring[i], k = Math.cos((((ay + by) / 2) * Math.PI) / 180), r = nm / 60, turn = Math.atan2(by - ay, (bx - ax) * k);
+    const end = (x: number, y: number, from: number) => Array.from({ length: 9 }, (_, n): [number, number] => {
+      const a = turn + from + (n / 8) * Math.PI;
+      return [x + (r * Math.cos(a)) / k, y + r * Math.sin(a)];
+    });
+    const round = [...end(bx, by, -Math.PI / 2), ...end(ax, ay, Math.PI / 2)];
+    return [[...round, round[0]]];
+  }));
+  // Joined by halves: all at once is far slower.
+  let parts: MultiPolygon[] = strips.map((p) => [p]);
+  while (parts.length > 1) parts = Array.from({ length: Math.ceil(parts.length / 2) }, (_, i) => (parts[i * 2 + 1] ? clip.union(parts[i * 2], parts[i * 2 + 1]) : parts[i * 2]));
+  return clip.union(not.length ? clip.difference(parts[0], ...not) : parts[0], ...land);
+}
+
 /**
  * Land under none of the low areas, all lon, lat. Slivers where two records' shared edges miss each other are left out: those
  * under least NM wide on average. shortcut: an island of lower Class E inside a gap is not cut out; there is none in the

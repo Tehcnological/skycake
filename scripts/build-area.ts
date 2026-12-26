@@ -104,7 +104,7 @@ const AREAS: Record<string, AreaSetup> = {
   // stands in, cut short of the inset's slanted corner.
   hawaii: { bounds: { s: 18.75, w: -160.45, n: 22.45, e: -154.3 }, ground: 14, dem: { nx: 862, ny: 555 }, sea: true, sectional: [["Hawaiian_Islands", {}, [[4866, 1014], [18599, 10227], [15585, 14721], [1852, 5505]]]], sectionalBlank: [216, 232, 246], tac: ["Honolulu", { s: 20.92, w: -158.48, n: 21.6, e: -157.52 }, { zip: "sectional-files/Hawaiian_Islands", tif: "Honolulu Inset SEC.tif" }], low: [L.P02] },
 };
-import { gaps, states } from "./gaps.js";
+import { gaps, states, withWaters } from "./gaps.js";
 import { sheet, type Corner, type Panel } from "./sheet.js";
 
 // The longer side of each chart image; 4096 is the largest texture every phone takes.
@@ -360,7 +360,11 @@ async function airspace(ground: Int16Array): Promise<Area[]> {
   if (MAP) {
     const low = [...(await query("Class_Airspace", undefined, "TYPE_CODE IN ('CLASS','MODE-C')")), ...(await query("Boundary_Airspace", undefined, "COUNTRY IS NULL OR COUNTRY IN ('', 'United States')"))]
       .filter(({ properties: p, geometry }) => geometry && (/^CLASS_E/.test(String(p.LOCAL_TYPE)) || ["B", "C", "D"].includes(p.CLASS as string)) && Number(p.LOWER_VAL) < 14500);
-    for (const ring of await gaps((await states(0.01)).map((r) => [r]), low.map((f) => f.geometry!.coordinates as never))) {
+    const east = (w: number, e: number): [number, number][][] => [[[w, 45], [e, 45], [e, 80], [w, 80], [w, 45]]];
+    // It reaches 12 NM out to sea, not over Canada (all of the panhandle's has lower Class E) or past the date line. Only Alaska has any there; the offshore areas from 14,500 ft go on from that line, so they are cut out.
+    const land = (await states((BOUNDS.w < -180) ? 0.03 : 0.01)).map((r): [number, number][][] => [r]), ours = (BOUNDS.w < -180) ? await withWaters(land.filter(([r]) => r[0][1] > 50 && (r[0][0] < -129 || r[0][0] > 0)), 12, [east(-141, -120), east(180, 190), east(-190, -180)]) : land;
+    const beyond = areas.filter((a) => a.kind === "EFLOOR").flatMap((a) => a.rings.map((r) => [[...r, r[0]].map(([lat, lon]): [number, number] => [lon, lat])]));
+    for (const ring of await gaps(ours, [...low.map((f) => f.geometry!.coordinates as never), ...(beyond as never[])])) {
       const rs = rings({ type: "Polygon", coordinates: [ring] });
       if (rs.length) areas.push({ kind: "EFLOOR", name: "CLASS E FROM 14,500 FT", floor: 14500, ceiling: TOP, ...own(base(rs)), rings: rs });
     }
