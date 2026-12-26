@@ -14,11 +14,15 @@ import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { groundFt } from "./airclass.js";
-import { clipRing, deepest, feetText, hundreds, inRing, modeOf, shownIn, tappable as canTap } from "./airspace.js";
+import { clipRing, deepest, drawn, feetText, groundOf, hundreds, inRing, modeOf, shownIn, tappable as canTap } from "./airspace.js";
+import { EXTENT } from "./fade.js";
+import { farLayer, thin } from "./far.js";
+import { streamGround } from "./ground.js";
 import { projectionOf } from "./projection.js";
+import { openTerrain } from "./terrain.js";
 import { flick, isTap, twoFingers } from "./gesture.js";
 import { fixHit, fixTags, liftOver, placeOrder, tagOpen } from "./roam.js";
-import { FIX_SVG } from "./symbols.js";
+import { FAF_SVG, FIX_SVG } from "./symbols.js";
 import { along, flightLine, flightShares } from "./fly.js";
 import { PLANE_GLB } from "./plane.js";
 const FT_PER_NM = 6076;
@@ -30,7 +34,7 @@ const RED = 0xc8303c;
 const RING_BLUE = 0x2b8fd6;
 // After the chart legend: B solid blue, C solid magenta, D dashed blue, E dashed magenta, E 700 ft a magenta tint,
 // Mode C a thin magenta outline, TRSA gray, restricted/prohibited/warning and special air traffic rules hatched blue,
-// MOA/alert hatched magenta, permanent TFRs hatched red, national security areas dashed magenta, the ADIZ a red line,
+// MOA/alert hatched magenta, permanent TFRs hatched red, national security areas dashed magenta,
 // the DCA 60 NM ring a light blue dashed line on the ground, Class E from other floors a faint blue sheet at that floor.
 // The SFRA is orange, not the chart's blue, so it stands apart from Class B in both modes.
 export const STYLE = {
@@ -39,7 +43,6 @@ export const STYLE = {
     D: { color: BLUE, wall: 0.34, roof: 0.2, line: "dashed", walls: true },
     E: { color: MAGENTA, wall: 0.28, roof: 0.14, line: "dashed", walls: true },
     E700: { color: MAGENTA, wall: 0, roof: 0.1, line: "none", walls: false },
-    EFLOOR: { color: BLUE, wall: 0, roof: 0.07, line: "solid", walls: false },
     MODEC: { color: MAGENTA, wall: 0, roof: 0, line: "solid", walls: false },
     TRSA: { color: GRAY, wall: 0.36, roof: 0.2, line: "solid", walls: true },
     SFRA: { color: ORANGE, wall: 0.16, roof: 0.06, line: "solid", walls: true, over: true },
@@ -51,7 +54,6 @@ export const STYLE = {
     A: { color: MAGENTA, wall: 0.45, roof: 0.08, line: "hatch", walls: true, over: true },
     TFR: { color: RED, wall: 0.45, roof: 0.08, line: "hatch", walls: true, over: true },
     NSA: { color: MAGENTA, wall: 0.3, roof: 0.06, line: "dashed", walls: true, over: true },
-    ADIZ: { color: RED, wall: 0, roof: 0, line: "dashed", walls: false },
     DC60: { color: RING_BLUE, wall: 0, roof: 0, line: "dashed", walls: false },
 };
 // Approaches: white transitions, green final, yellow missed. Departures and arrivals: white transitions, green common route.
@@ -125,8 +127,10 @@ a11y = false) {
         const [x, z] = toMap(lat, lon);
         return new THREE.Vector3(x, nm(ft), z);
     };
+    // A whole-country map: its ground streams (src/ground.ts), and only airspace near the view stands in full.
+    const country = data.projection && EXTENT[data.projection];
     const [[west, north], [east, south]] = [toMap(b.n, b.w), toMap(b.s, b.e)];
-    const width = east - west, depth = south - north;
+    const [width, depth] = country ? country.size : [east - west, south - north], middle = country ? toMap(...country.at) : [0, 0];
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
     let still = reduced || a11y;
     let loose = a11y;
@@ -143,10 +147,11 @@ a11y = false) {
     host.append(tagBox);
     const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 1000);
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, stencil: true });
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(devicePixelRatio, country ? 3 : 2));
     host.prepend(renderer.domElement);
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
+    // The map keeps to the mouse and stops with it; a touch drag glides on (below).
+    controls.enableDamping = false;
     controls.minDistance = 3;
     // Far enough back to see the whole area in a tall, narrow view.
     controls.maxDistance = Math.max(300, 4 * Math.max(width, depth));
@@ -156,6 +161,7 @@ a11y = false) {
     controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
     controls.screenSpacePanning = false;
     controls.zoomToCursor = true;
+    controls.enablePan = false; // a plain drag is slide()'s, below: it keeps the ground under the pointer at any tilt
     controls.touches = { ONE: null, TWO: null }; // touch is handled below, as on a maps app
     let dirty = true;
     controls.addEventListener("change", () => (dirty = true));
@@ -164,19 +170,36 @@ a11y = false) {
     const grid = await fetch(url).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null);
     const dem = grid && new Int16Array(grid);
     // Bilinear between the grid points, which are the ground mesh's vertices; the same sampling the quizzes use.
-    const groundAt = (x, z) => nm(groundFt(data, dem, ...toLatLon(x, z)));
-    const ground = new THREE.PlaneGeometry(width, depth, nx - 1, ny - 1);
-    ground.rotateX(-Math.PI / 2);
-    const pos = ground.attributes.position;
-    for (let i = 0; i < pos.count; i++)
-        pos.setY(i, nm(dem ? dem[i] : data.ground));
-    ground.computeVertexNormals();
+    const terrain = country && (await openTerrain(new URL(".", url).href, data.projection));
+    const groundAt = (x, z) => nm(terrain ? terrain.at(...toLatLon(x, z)) : groundFt(data, dem, ...toLatLon(x, z)));
     // A sheet a set height above the ground, for floors written AGL. It lies on a grid of cells twice the terrain's,
     // each corner lifted above the highest ground around it so no ridge pokes through; cells on the edge are cut to the
     // outline.
     const S = 2, cx = Math.ceil((nx - 1) / S), cz = Math.ceil((ny - 1) / S), cw = width / cx, cd = depth / cz;
     let top = null;
     const drape = (ring, agl) => {
+        const xs = ring.map((p) => p[0]), zs = ring.map((p) => p[1]);
+        if (terrain) {
+            // Its own grid over the ring, a mile and a half a cell or coarser, each corner lifted over the ground half a cell around.
+            const [x0, z0] = [Math.min(...xs), Math.min(...zs)], c = Math.max(1.5, (Math.max(...xs) - x0) / 16, (Math.max(...zs) - z0) / 16);
+            const nx = Math.ceil((Math.max(...xs) - x0) / c) || 1, nz = Math.ceil((Math.max(...zs) - z0) / c) || 1;
+            // Heights every half cell, from half a cell outside.
+            const m = 2 * nx + 3, half = Float32Array.from({ length: m * (2 * nz + 3) }, (_, k) => groundAt(x0 + ((k % m) - 1) * (c / 2), z0 + (Math.floor(k / m) - 1) * (c / 2)));
+            const t = new Float32Array((nx + 1) * (nz + 1));
+            for (let j = 0; j <= nz; j++)
+                for (let i = 0; i <= nx; i++) {
+                    let h = -Infinity;
+                    for (let q = 0; q < 3; q++)
+                        for (let p = 0; p < 3; p++)
+                            h = Math.max(h, half[(2 * j + q) * m + 2 * i + p]);
+                    t[j * (nx + 1) + i] = h;
+                }
+            return cellsOf(ring, x0, z0, c, c, [0, nx], [0, nz], (x, z) => {
+                const fi = Math.max(0, Math.min(nx, (x - x0) / c)), fj = Math.max(0, Math.min(nz, (z - z0) / c)), i = Math.min(Math.floor(fi), nx - 1), j = Math.min(Math.floor(fj), nz - 1), [a, e] = [fi - i, fj - j];
+                const h = (di, dj) => t[(j + dj) * (nx + 1) + i + di];
+                return (h(0, 0) * (1 - a) + h(1, 0) * a) * (1 - e) + (h(0, 1) * (1 - a) + h(1, 1) * a) * e + agl;
+            });
+        }
         if (!top) {
             top = new Float32Array((cx + 1) * (cz + 1));
             for (let j = 0; j <= cz; j++) {
@@ -199,13 +222,16 @@ a11y = false) {
             const h = (di, dj) => t[(j + dj) * (cx + 1) + i + di];
             return (h(0, 0) * (1 - a) + h(1, 0) * a) * (1 - c) + (h(0, 1) * (1 - a) + h(1, 1) * a) * c + agl;
         };
-        const xs = ring.map((p) => p[0]), zs = ring.map((p) => p[1]);
+        return cellsOf(ring, -width / 2, -depth / 2, cw, cd, [Math.max(0, Math.floor((Math.min(...xs) + width / 2) / cw)), Math.min(cx, Math.ceil((Math.max(...xs) + width / 2) / cw))], [Math.max(0, Math.floor((Math.min(...zs) + depth / 2) / cd)), Math.min(cz, Math.ceil((Math.max(...zs) + depth / 2) / cd))], lift);
+    };
+    // A ring cut into a grid's cells, each corner at its lift.
+    const cellsOf = (ring, x, z, w, d, [i0, i1], [j0, j1], lift) => {
         const verts = [];
-        for (let j = Math.max(0, Math.floor((Math.min(...zs) + depth / 2) / cd)); j < Math.min(cz, Math.ceil((Math.max(...zs) + depth / 2) / cd)); j++) {
-            for (let i = Math.max(0, Math.floor((Math.min(...xs) + width / 2) / cw)); i < Math.min(cx, Math.ceil((Math.max(...xs) + width / 2) / cw)); i++) {
-                const x0 = -width / 2 + i * cw, z0 = -depth / 2 + j * cd;
+        for (let j = j0; j < j1; j++) {
+            for (let i = i0; i < i1; i++) {
+                const x0 = x + i * w, z0 = z + j * d;
                 // clipRing takes [lat, lon] against s/n and w/e; here the first coordinate is x and the second z.
-                const cut = clipRing(ring, { s: x0, n: x0 + cw, w: z0, e: z0 + cd });
+                const cut = clipRing(ring, { s: x0, n: x0 + w, w: z0, e: z0 + d });
                 if (cut.length < 3)
                     continue;
                 const pts = cut.map(([x, z]) => new THREE.Vector2(x, z));
@@ -235,7 +261,21 @@ a11y = false) {
     };
     const { tac, low, area } = data.charts;
     await step("chart");
-    const [sectional, tacTex] = await Promise.all([texture(data.charts.sectional), tac ? texture(tac.url) : new THREE.Texture()]);
+    const [sectional, tacTex] = country ? [new THREE.Texture(), new THREE.Texture()] : await Promise.all([texture(data.charts.sectional), tac ? texture(tac.url) : new THREE.Texture()]);
+    const fadeOf = async () => {
+        const r = await fetch(new URL("fade.bin", url));
+        if (!r.ok)
+            throw new Error(`skycake: ${r.status} for fade.bin`);
+        return new Uint8Array(await r.arrayBuffer());
+    };
+    const coastOf = async () => {
+        const r = await fetch(new URL("world.webp", url));
+        if (!r.ok)
+            throw new Error(`skycake: ${r.status} for world.webp`);
+        return createImageBitmap(await r.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+    };
+    const [fadeBytes, coast] = terrain ? await Promise.all([fadeOf(), coastOf()]) : [null, null];
+    const streamed = terrain && fadeBytes && coast && (await streamGround({ renderer, world, projection: projectionOf(data), charts: { sectional: data.charts.sectional, low: data.charts.low, tac: data.charts.tac?.url }, map: data.projection, terrain, fade: fadeBytes, coast, changed: () => (dirty = true) }));
     await step("airspace");
     const span = (lo, hi, a, b) => [(lo - a) / (b - a), (hi - a) / (b - a)];
     const rectOf = (m) => {
@@ -256,12 +296,22 @@ a11y = false) {
         float onOver = overOn * step( 0.0, overUv.x ) * step( overUv.x, 1.0 ) * step( 0.0, overUv.y ) * step( overUv.y, 1.0 );
         diffuseColor *= mix( baseColor, overColor, onOver );`);
     };
-    const chart = new THREE.Mesh(ground, material);
-    chart.renderOrder = -1;
-    world.add(chart);
+    if (!country) {
+        const ground = new THREE.PlaneGeometry(width, depth, nx - 1, ny - 1);
+        ground.rotateX(-Math.PI / 2);
+        const pos = ground.attributes.position;
+        for (let i = 0; i < pos.count; i++)
+            pos.setY(i, nm(dem ? dem[i] : data.ground));
+        ground.computeVertexNormals();
+        const chart = new THREE.Mesh(ground, material);
+        chart.renderOrder = -1;
+        world.add(chart);
+    }
     // The IFR charts load when first picked. The chart on screen stays until the new one is ready, and the latest pick wins.
     let chartTicket = 0;
     const showChart = async (name) => {
+        if (streamed)
+            return streamed.setChart(name === "area" ? "low" : name); // the maps' low has the area charts in it
         const mine = ++chartTicket;
         const over = name === "tac" ? tac : name === "area" ? area : undefined;
         let base, overTex;
@@ -303,10 +353,19 @@ a11y = false) {
         return list[list.length - 1];
     };
     const v = new THREE.Vector3();
+    // While the view moves tags follow to a fraction of a pixel, as each rounded on its own would jitter; at rest they sit on
+    // whole ones, where text is sharpest.
+    let sliding = false;
+    const px = (n) => (sliding ? n.toFixed(2) : Math.round(n));
     const place = () => {
         const { clientWidth: w, clientHeight: h } = host;
-        const taken = [];
-        for (const t of [...placeOrder(approachTags), ...airportTags, ...airwayTags, ...shelfTags]) {
+        const taken = [], tags = [...placeOrder(approachTags), ...airportTags, ...airwayTags, ...shelfTags];
+        // Measured together, before anything moves: a measure after a move makes the page lay itself out again.
+        if (tagsOn)
+            for (const t of tags)
+                if (!t.w && t.live())
+                    [t.w, t.h] = [t.el.offsetWidth, t.el.offsetHeight];
+        for (const t of tags) {
             // The airplane's altitude stays with tags off: an airplane question is asked about it. Fix symbols are part of the path.
             let show = (tagsOn || t.el.classList.contains("plane") || t.el.classList.contains("sym")) && t.live();
             if (show) {
@@ -314,11 +373,12 @@ a11y = false) {
                     [t.w, t.h] = [t.el.offsetWidth, t.el.offsetHeight];
                 v.set(t.at.x, t.at.y * world.scale.y, t.at.z).project(camera);
                 const x = (v.x * 0.5 + 0.5) * w - t.w / 2, y = (-v.y * 0.5 + 0.5) * h - (t.centered ? t.h / 2 : t.h + (t.over ? liftOver(t.over.h || 16) : 6));
-                const box = [x - 2, y - 2, x + t.w + 2, y + t.h + 2];
+                // One that shows gives a little before it hides, so two that just touch don't take turns.
+                const m = t.el.style.visibility === "visible" ? -1 : 2, box = [x - m, y - m, x + t.w + m, y + t.h + m];
                 show = v.z < 1 && x > 0 && x + t.w < w && y > 0 && y + t.h < h && !taken.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1]);
                 if (show) {
                     taken.push(box);
-                    t.el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+                    t.el.style.transform = `translate(${px(x)}px, ${px(y)}px)`;
                 }
             }
             t.el.style.visibility = show ? "visible" : "hidden";
@@ -340,6 +400,8 @@ a11y = false) {
     };
     // VFR shows all the airspace; IFR only special use, airways and their fixes. Areas keep their raised state across modes.
     let mode = "vfr", keepRaised = false;
+    let raisedAt = 0; // counts changes to what is raised
+    let settled = false; // on a map: nothing is rising, sinking or changing mode
     const inMode = (l) => shownIn(mode, l.area.kind) || (keepRaised && l.goal === 1);
     // Each pixel takes one layer of airspace color: a depth-only pass finds the nearest surface, then only that surface draws.
     // The FAA's shelves overlap their cores in one plane (Tucson's 4,200-6,600 shelf covers its surface area, both up to 6,600),
@@ -353,18 +415,100 @@ a11y = false) {
     const veiledBy = (a, p, n) => veils.find((o) => o.a !== a && o.rings.some((r) => inRing([(p[0] + n[0]) / 2, (p[1] + n[1]) / 2], r)))?.a;
     const inside = [];
     // Where an outline was cut at the map's edge, the cut is not part of it.
-    const onEdge = (p, n) => [[0, width / 2], [1, depth / 2]].some(([i, h]) => Math.abs(Math.abs(p[i]) - h) < 1e-3 && Math.abs(n[i] - p[i]) < 1e-3);
-    for (const area of data.areas) {
-        const s = STYLE[area.kind];
-        const group = new THREE.Group();
-        group.visible = false;
+    const onEdge = (p, n) => country ? [p, n].every((q) => Math.abs(toLatLon(q[0], q[1])[1] + 180) < 1e-4) : [[0, width / 2], [1, depth / 2]].some(([i, h]) => Math.abs(Math.abs(p[i]) - h) < 1e-3 && Math.abs(n[i] - p[i]) < 1e-3);
+    const ringsOf = (a) => a.rings.map((ring) => ring.map(([lat, lon]) => toMap(lat, lon)));
+    for (const area of data.areas)
+        if (drawn(area.kind)) {
+            const group = new THREE.Group();
+            group.visible = false;
+            const box = [Infinity, -Infinity, Infinity, -Infinity];
+            for (const ring of area.rings)
+                for (const [lat, lon] of ring) {
+                    if (lat < box[0])
+                        box[0] = lat;
+                    if (lat > box[1])
+                        box[1] = lat;
+                    if (lon < box[2])
+                        box[2] = lon;
+                    if (lon > box[3])
+                        box[3] = lon;
+                }
+            let rings;
+            const [x, z] = toMap((box[0] + box[1]) / 2, (box[2] + box[3]) / 2), w = (box[3] - box[2]) * 60 * Math.cos(((box[0] + box[1]) * Math.PI) / 360), h = (box[1] - box[0]) * 60;
+            // Tapping the chart picks the smallest area there.
+            const live = { area, group, get rings() { return (rings ??= ringsOf(area)); }, picks: [], t: 0, goal: 0, size: w * h, at: [x, z, Math.hypot(w, h) / 2], box, dim: 1 };
+            if (!country) {
+                const xs = live.rings.flat().map((p) => p[0]), zs = live.rings.flat().map((p) => p[1]);
+                live.size = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...zs) - Math.min(...zs));
+            }
+            lives.push(live);
+        }
+    const livesOf = new Map(lives.map((l) => [l.area, l]));
+    // Materials. A region's areas each have their own; a map's thousands share one a type and use, so the graphics card meets
+    // each once. An area drawn faint has copies.
+    const shared = new Map();
+    const paint = (name, make) => {
+        if (!country)
+            return make();
+        if (!shared.has(name)) {
+            const m = make();
+            shared.set(name, m);
+        }
+        return shared.get(name);
+    };
+    // An area's shapes and tag.
+    const stand = (live) => {
+        const { area, group, rings } = live, s = STYLE[area.kind], surface = groundOf(area, data), tagsBefore = shelfTags.length;
         world.add(group);
-        const rings = area.rings.map((ring) => ring.map(([lat, lon]) => toMap(lat, lon)));
-        const live = { area, group, rings, picks: [], t: 0, goal: 0, size: Infinity };
-        // Tapping the chart picks the smallest area there.
-        const xs = rings.flat().map((p) => p[0]), zs = rings.flat().map((p) => p[1]);
-        live.size = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...zs) - Math.min(...zs));
-        lives.push(live);
+        live.clear = () => {
+            live.clear = undefined;
+            world.remove(group);
+            group.traverse((o) => {
+                const m = o;
+                m.geometry?.dispose();
+                for (const x of [m.material ?? []].flat())
+                    if (x.userData.own)
+                        x.dispose();
+            });
+            group.clear();
+            live.picks = [];
+            for (let i = inside.length; i--;)
+                if (inside[i].of === live)
+                    inside.splice(i, 1);
+            for (let i = shelfTags.length; i--;)
+                if (tagged.get(shelfTags[i].el) === live) {
+                    tagged.delete(shelfTags[i].el);
+                    shelfTags[i].el.remove();
+                    shelfTags.splice(i, 1);
+                }
+        };
+        shape(live, s, surface, group, rings, area);
+        // Two types often share an edge (a restricted area in a MOA). At one depth their outlines would take turns as the view
+        // moves, so each type's sits a hair nearer than the last's.
+        group.traverse((o) => {
+            if (o instanceof LineSegments2)
+                Object.assign(o.material, { polygonOffset: true, polygonOffsetUnits: -16 - 1600 * turn(area.kind) });
+        });
+        if (country && live.dim < 1) {
+            group.traverse((o) => {
+                const mesh = o, own = (m) => {
+                    const c = m.clone();
+                    c.userData = { own: true };
+                    [c.onBeforeCompile, c.customProgramCacheKey] = [m.onBeforeCompile, m.customProgramCacheKey];
+                    return c;
+                };
+                if (mesh.material)
+                    mesh.material = Array.isArray(mesh.material) ? mesh.material.map(own) : own(mesh.material);
+            });
+            fade(group, live.dim);
+        }
+        settled = false;
+        if (shelfTags.length > tagsBefore && country)
+            shelfTags.sort((a, c) => a.pri - c.pri);
+    };
+    /** On a map areas come and go as the view moves. Types draw in a fixed order, so where they share a wall its color stays. */
+    const turn = (k) => Object.keys(STYLE).indexOf(k) / 100;
+    const shape = (live, s, surface, group, rings, area) => {
         if (area.kind === "MODEC") {
             const parts = new Map();
             for (const r of rings) {
@@ -379,14 +523,14 @@ a11y = false) {
                 });
             }
             for (const [by, pts] of parts) {
-                const line = new LineSegments2(new LineSegmentsGeometry().setPositions(pts), fat(s.color, 1, false, 0.6));
+                const line = new LineSegments2(new LineSegmentsGeometry().setPositions(pts), paint(`${area.kind} veil`, () => fat(s.color, 1, false, 0.6)));
                 group.add(line);
                 if (by)
-                    inside.push({ line, by });
+                    inside.push({ line, by, of: live });
             }
-            continue;
+            return;
         }
-        if (area.kind === "ADIZ" || area.kind === "DC60") {
+        if (area.kind === "DC60") {
             // On the ground, as the chart prints it, in steps of about a mile so it follows the hills.
             const pts = [];
             for (const r of rings) {
@@ -402,71 +546,43 @@ a11y = false) {
                 });
             }
             if (!pts.length)
-                continue;
-            const line = new LineSegments2(new LineSegmentsGeometry().setPositions(pts), wide(fat(s.color, 1.8, true)));
+                return;
+            const line = new LineSegments2(new LineSegmentsGeometry().setPositions(pts), paint(`${area.kind} line`, () => wide(fat(s.color, 1.8, true))));
             line.computeLineDistances();
             group.add(line);
-            continue;
+            return;
         }
         // SFC runs down into the terrain, which hides it: well below sea level, as a floor cap at 0 shares the chart's plane
         // over the sea and flickers there (W-291 off San Diego).
-        const floor = area.floor <= data.ground ? -1000 : area.floor;
-        // Stacked sections (R-2310A to 10,000, R-2310B from 10,000) would put two tints in one plane: the upper one's floor
-        // cap is left out where an overlapping area of a see-through kind ends at its floor.
-        const box = (a) => {
-            const ps = a.rings.flat();
-            return [Math.min(...ps.map((p) => p[0])), Math.max(...ps.map((p) => p[0])), Math.min(...ps.map((p) => p[1])), Math.max(...ps.map((p) => p[1]))];
-        };
-        const [s0, n0, w0, e0] = box(area);
-        const stacked = !!s.over && floor > 0 && data.areas.some((o) => {
-            if (o === area || !STYLE[o.kind].over || o.ceiling !== area.floor)
-                return false;
-            const [s1, n1, w1, e1] = box(o);
-            return s1 < n0 && s0 < n1 && w1 < e0 && w0 < e1;
-        });
+        const floor = area.floor <= surface ? -1000 : area.floor;
         for (const r of rings) {
-            const shape = new THREE.Shape(r.map((p) => new THREE.Vector2(p[0], -p[1])));
-            if (area.kind === "EFLOOR") {
-                // Flat at its floor (9,500 MSL, 2,000 MSL offshore), with a rim.
-                const sheet = new THREE.ShapeGeometry(shape);
-                sheet.rotateX(-Math.PI / 2);
-                sheet.translate(0, nm(area.floor), 0);
-                const mesh = new THREE.Mesh(sheet, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer }));
-                mesh.renderOrder = 2;
-                group.add(mesh);
-                const rim = r.flatMap((p, i) => {
-                    const n = r[(i + 1) % r.length];
-                    return onEdge(p, n) ? [] : [p[0], nm(area.floor), p[1], n[0], nm(area.floor), n[1]];
-                });
-                if (rim.length)
-                    group.add(new LineSegments2(new LineSegmentsGeometry().setPositions(rim), wide(fat(s.color, 1, false, 0.7))));
-                continue;
-            }
+            const outline = new THREE.Shape(r.map((p) => new THREE.Vector2(p[0], -p[1])));
             if (!s.walls) {
-                const sheet = drape(r, nm(area.floor - data.ground));
+                const sheet = drape(r, nm(area.floor - surface));
                 // One layer, as the fills: overlapping 700 ft areas at one height tint once and don't fight.
-                const mesh = new THREE.Mesh(sheet, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer }));
-                mesh.renderOrder = 2;
+                const mesh = new THREE.Mesh(sheet, paint(`${area.kind} sheet`, () => new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer })));
+                mesh.renderOrder = country ? 2.5 : 2;
                 live.picks.push(mesh);
                 group.add(mesh);
                 continue;
             }
-            const geo = new THREE.ExtrudeGeometry(shape, { depth: Math.max(nm(area.ceiling - floor), 0.01), bevelEnabled: false });
-            // Group 0 holds the caps, the floor's first and the roof's second, the same size.
-            if (stacked)
+            const geo = new THREE.ExtrudeGeometry(outline, { depth: Math.max(nm(area.ceiling - floor), 0.01), bevelEnabled: false });
+            // Group 0 holds the caps, the floor's first and the roof's second, the same size. A see-through area's floor is left out:
+            // hills above it would hide it in patches, and one area on another would put two tints in one plane.
+            if (s.over)
                 geo.groups[0] = { ...geo.groups[0], start: geo.groups[0].start + geo.groups[0].count / 2, count: geo.groups[0].count / 2 };
             geo.rotateX(-Math.PI / 2);
             geo.translate(0, nm(floor), 0);
             const layer = s.over ? {} : oneLayer;
             if (!s.over) {
-                const pre = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true, ...BOTH_SIDES, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
+                const pre = new THREE.Mesh(geo, paint("depth", () => new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true, ...BOTH_SIDES, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 })));
                 pre.renderOrder = 1;
                 group.add(pre);
             }
-            const roof = new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...layer });
-            const wall = new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.wall, depthWrite: false, ...BOTH_SIDES, ...layer, ...(s.line === "hatch" ? { map: hatch } : {}) });
+            const roof = paint(`${area.kind} roof`, () => new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...layer }));
+            const wall = paint(`${area.kind} wall`, () => new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.wall, depthWrite: false, ...BOTH_SIDES, ...layer, ...(s.line === "hatch" ? { map: hatch } : {}) }));
             const fill = new THREE.Mesh(geo, [roof, wall]);
-            fill.renderOrder = s.over ? 3 : 2;
+            fill.renderOrder = (s.over ? 3 : 2) + (country ? turn(area.kind) : 0);
             live.picks.push(fill);
             group.add(fill);
             // Rims top and bottom, then ribs on corners and every 2.5 NM along the wall.
@@ -483,23 +599,26 @@ a11y = false) {
                     run = 0;
                 }
             });
-            const rim = new LineSegments2(new LineSegmentsGeometry().setPositions(rims), wide(fat(s.color, 1.6, s.line === "dashed")));
+            const rim = new LineSegments2(new LineSegmentsGeometry().setPositions(rims), paint(`${area.kind} rims`, () => wide(fat(s.color, 1.6, s.line === "dashed"))));
             if (s.line === "dashed")
                 rim.computeLineDistances();
             group.add(rim);
             if (ribs.length)
-                group.add(new LineSegments2(new LineSegmentsGeometry().setPositions(ribs), wide(fat(s.color, 1, false, 0.45))));
+                group.add(new LineSegments2(new LineSegmentsGeometry().setPositions(ribs), paint(`${area.kind} ribs`, () => wide(fat(s.color, 1, false, 0.45)))));
         }
         if (s.walls) {
             // The chart's own form: ceiling over floor, on the widest ring.
             const widest = rings.reduce((a, c) => (c.length > a.length ? c : a));
-            const [x, z] = deepest(widest);
-            const node = fraction(area, data.ground);
+            const [x, z] = deepest(country ? thin(widest, 0.5) : widest);
+            const node = fraction(area, surface);
             node.classList.add("tag");
             tagged.set(node, live);
             addTag(node, new THREE.Vector3(x, nm(area.ceiling), z), 5 - Math.min(4, Math.log10(live.size + 1)), () => live.t === 1 && inMode(live), shelfTags);
         }
-    }
+    };
+    if (!country)
+        for (const l of lives)
+            stand(l);
     shelfTags.sort((a, c) => a.pri - c.pri);
     // Airports with procedures get a tag at the field; tapping it makes the airport current, or answers a tap question there.
     let tapFn = null;
@@ -510,17 +629,19 @@ a11y = false) {
         else
             airport(id);
     };
-    for (const a of data.airports) {
-        if (!a.procedures.length)
-            continue;
+    const airportTag = (a) => {
         const node = el("button", "tag apt", a.id);
         node.setAttribute("type", "button");
         // In accessibility mode the search box's airport list and In view reach them; the map is not dozens of tab stops.
         if (loose)
             node.tabIndex = -1;
         node.addEventListener("click", () => tapAirport(a.id));
-        addTag(node, toLocal([a.lat, a.lon, a.elev]), 0, () => true, airportTags);
-    }
+        return addTag(node, toLocal([a.lat, a.lon, a.elev]), 0, () => true, airportTags);
+    };
+    if (!country)
+        for (const a of data.airports)
+            if (a.procedures.length)
+                airportTag(a);
     const tappable = lives.filter((l) => canTap(l.area.kind)).sort((a, c) => a.size - c.size);
     // Airways stand at their minimum enroute altitude; a leg with none lies on the chart. A stem from the ground up to each
     // fix shows its height and joins legs at different heights. Built once: only the mode shows or hides them.
@@ -528,6 +649,15 @@ a11y = false) {
     airways.visible = false;
     world.add(airways);
     const legs = [], stems = [];
+    /** Tags of a map's airways and fixes, made as they come near. */
+    const awyTags = [];
+    const awyTag = (node, at, pri) => {
+        const make = () => addTag(node(), at, pri, isIfr, airwayTags);
+        if (country)
+            awyTags.push({ at, make });
+        else
+            make();
+    };
     const isIfr = () => mode === "ifr";
     const usedLegs = new Set();
     for (const a of data.airways) {
@@ -546,7 +676,7 @@ a11y = false) {
             }
             if (l === home) {
                 const [x, z] = [(x0 + x1) / 2, (z0 + z1) / 2];
-                addTag(el("div", "tag awy", a.name), new THREE.Vector3(x, up(x, z), z), 0, isIfr, airwayTags);
+                awyTag(() => el("div", "tag awy", a.name), new THREE.Vector3(x, up(x, z), z), 0);
             }
         }
     }
@@ -554,7 +684,7 @@ a11y = false) {
         const [x, z] = toMap(w.lat, w.lon);
         if (w.ft !== null)
             stems.push(x, groundAt(x, z), z, x, nm(w.ft), z);
-        addTag(el("div", "tag wp", w.name), new THREE.Vector3(x, w.ft === null ? groundAt(x, z) + nm(100) : nm(w.ft), z), 1, isIfr, airwayTags);
+        awyTag(() => el("div", "tag wp", w.name), new THREE.Vector3(x, w.ft === null ? groundAt(x, z) + nm(100) : nm(w.ft), z), 1);
     }
     if (legs.length) {
         // As procedures: a black outline that writes no depth, under the color.
@@ -566,13 +696,106 @@ a11y = false) {
     }
     if (stems.length)
         airways.add(new LineSegments2(new LineSegmentsGeometry().setPositions(stems), fat(AIRWAY, 1.2, false, 0.8)));
+    // ---- A whole-country map. The raised areas nearest the view stand in full; the rest draw from one simplified mesh a type.
+    const FULL = 80, KEEP = 110; // areas in full: built up to; kept while still among the nearest
+    const AIRWAYS_WITHIN = 500; // past this they fade, and are gone by half again as far and a little
+    let airwaysAt = 1;
+    const FULL_WITHIN = 290; // the camera's distance past which none are, NM
+    const TAGS = 90; // airports, and airways and fixes, with tags at once
+    const far = new Map();
+    const frustum = new THREE.Frustum(), viewMatrix = new THREE.Matrix4(), ball = new THREE.Sphere();
+    const inView = (x, z, r) => {
+        ball.center.set(x, 0, z);
+        ball.radius = r + 3 * world.scale.y;
+        return frustum.intersectsSphere(ball);
+    };
+    /** Within sight of the view, on a map; on a region always. */
+    const near = (l) => !country || (inView(...l.at) && Math.hypot(l.at[0] - controls.target.x, l.at[1] - controls.target.z) - l.at[2] < 3 * camera.position.distanceTo(controls.target));
+    const shown = new Map(), spotOf = new Map();
+    /** Keeps tags for the spots nearest the view's center, making and removing them as it moves. */
+    const nearTags = (all, list, on) => {
+        const { x, z } = controls.target, reach = camera.position.distanceTo(controls.target);
+        const pick = !on ? [] : all.filter((t) => inView(t.x, t.z, 0)).map((t) => ({ t, d: Math.hypot(t.x - x, t.z - z) / reach - t.rank })).sort((a, b) => a.d - b.d).slice(0, TAGS).map((q) => q.t);
+        const keep = new Set(pick.map((t) => t.of));
+        for (let i = list.length; i--;) {
+            const of = spotOf.get(list[i]);
+            if (!of || keep.has(of))
+                continue;
+            list[i].el.remove();
+            spotOf.delete(list[i]);
+            list.splice(i, 1);
+            shown.delete(of);
+        }
+        for (const t of pick)
+            if (!shown.has(t.of)) {
+                const tag = t.make();
+                shown.set(t.of, tag);
+                spotOf.set(tag, t.of);
+            }
+    };
+    const airportSpots = country ? data.airports.filter((a) => a.procedures.length).map((a) => {
+        const [x, z] = toMap(a.lat, a.lon);
+        // From far off the busiest fields keep their tags.
+        return { of: a, x, z, make: () => airportTag(a), rank: Math.min(a.procedures.length, 60) / 40 };
+    }) : [];
+    const awySpots = awyTags.map((t) => ({ of: t, x: t.at.x, z: t.at.z, make: t.make, rank: 0 }));
+    let toStand = [], surveyed = "", surveyAt = 0;
+    /** What stands in full, what is drawn from far, and whose tags show. True when anything changed. */
+    const survey = (now) => {
+        const { x, y, z } = camera.position, dist = camera.position.distanceTo(controls.target);
+        const state = [x, y, z, controls.target.x, controls.target.z].map((n) => n.toFixed(dist > 100 ? 0 : 1)).join() + mode + keepRaised + world.scale.y + raisedAt;
+        if (state !== surveyed && now - surveyAt > 120) {
+            [surveyed, surveyAt] = [state, now];
+            camera.updateMatrixWorld();
+            frustum.setFromProjectionMatrix(viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+            const up = lives.filter((l) => (l.goal === 1 || l.t > 0) && inMode(l));
+            const close = dist > FULL_WITHIN ? [] : up.filter(near).map((l) => ({ l, d: Math.hypot(l.at[0] - controls.target.x, l.at[1] - controls.target.z) - l.at[2] })).sort((a, b) => a.d - b.d).slice(0, KEEP).map((q) => q.l);
+            const keep = new Set(close);
+            for (const l of lives)
+                if (l.clear && !keep.has(l))
+                    l.clear();
+            toStand = close.slice(0, FULL).filter((l) => !l.clear);
+            nearTags(airportSpots, airportTags, tagsOn);
+            nearTags(awySpots, airwayTags, tagsOn && mode === "ifr" && dist < 1.2 * AIRWAYS_WITHIN);
+            drawFar();
+            return true;
+        }
+        if (!toStand.length)
+            return false;
+        // A few milliseconds a frame, nearest first.
+        for (const begun = performance.now(); toStand.length && performance.now() - begun < 4;) {
+            const l = toStand.shift();
+            stand(l);
+            far.get(l.area.kind)?.one(l.area, false); // in one or the other, never both
+        }
+        if (!toStand.length)
+            drawFar();
+        return true;
+    };
+    const drawFar = () => {
+        const from = (l) => !l.clear && (l.goal === 1 || l.t > 0) && inMode(l);
+        for (const kind of new Set(lives.filter((l) => !far.has(l.area.kind) && from(l)).map((l) => l.area.kind))) {
+            const s = STYLE[kind], flat = kind === "DC60", lines = flat || kind === "MODEC";
+            const layer = farLayer(lives.filter((l) => l.area.kind === kind).map((l) => ({ area: l.area, rings: l.rings })), { color: s.color, roof: lines ? 0 : s.roof, wall: lines ? 0 : s.wall, walls: s.walls && !lines, over: !!s.over, turn: turn(kind) }, (a) => nm(Math.max(a.floor, a.ground ?? 0)), (a, x, z) => (flat ? groundAt(x, z) + nm(100) : s.walls ? nm(a.ceiling) : groundAt(x, z) + nm(a.floor - (a.ground ?? 0))));
+            far.set(kind, layer);
+            world.add(layer.group);
+        }
+        for (const layer of far.values())
+            layer.show((a) => from(livesOf.get(a)));
+    };
     const setKind = (kind) => raised(kind, lives.some((l) => l.area.kind === kind && l.goal === 1));
-    const set = (l, on) => {
+    const put = (l, on) => {
+        if (l.goal !== (on ? 1 : 0))
+            raisedAt++;
         l.goal = on ? 1 : 0;
         if (still)
             l.t = l.goal;
-        setKind(l.area.kind);
+        settled = false;
         dirty = true;
+    };
+    const set = (l, on) => {
+        put(l, on);
+        setKind(l.area.kind);
     };
     // Eases the camera to a view of the given spots, from the south so the chart reads upright, tilted the given
     // degrees above the horizon (90 looks straight down with north up).
@@ -625,14 +848,17 @@ a11y = false) {
         fly = glide = null;
         framed = null;
         free = true;
+        // What the label names moves away from under it.
+        label(null, 0, 0);
+        picked = null;
         host.dispatchEvent(new CustomEvent("skycake-moved", { bubbles: true }));
     };
     controls.addEventListener("start", takeOver);
     const keepOnChart = () => {
         const { target } = controls;
         // A little past the edge, more from far out, so a drag at the opening view isn't stopped short.
-        const past = 0.15 * camera.position.distanceTo(target), [hw, hd] = [width / 2 + past, depth / 2 + past];
-        const dx = THREE.MathUtils.clamp(target.x, -hw, hw) - target.x, dz = THREE.MathUtils.clamp(target.z, -hd, hd) - target.z;
+        const past = 0.15 * camera.position.distanceTo(target), [hw, hd] = [width / 2 + past, depth / 2 + past], [mx, mz] = middle;
+        const dx = THREE.MathUtils.clamp(target.x, mx - hw, mx + hw) - target.x, dz = THREE.MathUtils.clamp(target.z, mz - hd, mz + hd) - target.z;
         if (!dx && !dz)
             return;
         target.x += dx;
@@ -641,7 +867,8 @@ a11y = false) {
         camera.position.z += dz;
         dirty = true;
     };
-    const whole = () => [new THREE.Vector3(-width / 2, 0, -depth / 2), new THREE.Vector3(width / 2, 0, depth / 2)];
+    const WHOLE_TILT = 70; // a country is wide: from lower its far side is a sliver
+    const whole = () => [new THREE.Vector3(middle[0] - width / 2, 0, middle[1] - depth / 2), new THREE.Vector3(middle[0] + width / 2, 0, middle[1] + depth / 2)];
     const ringSpots = (l) => l.rings.flat().map(([x, z]) => new THREE.Vector3(x, nm(l.area.ceiling), z));
     // Procedures: each path outlined in black at a constant width on screen, the missed approach dashed yellow and black.
     // A curtain drops from the path to the ground so its height reads from any angle.
@@ -823,7 +1050,7 @@ a11y = false) {
             const show = v.z < 1 && x >= 0 && x <= w && y >= 0 && y <= h;
             b.el.style.visibility = show ? "visible" : "hidden";
             if (show)
-                b.el.style.transform = `translate(${Math.round(x - 12)}px, ${Math.round(y - 12)}px)`;
+                b.el.style.transform = `translate(${px(x - 12)}px, ${px(y - 12)}px)`;
         }
     };
     // Where a candidate's badge goes: an area where its chart tag goes (raised: at its ceiling), a fix at its altitude, an airport on the ground.
@@ -858,19 +1085,19 @@ a11y = false) {
         }
         if (!d)
             return;
-        const map = await new THREE.TextureLoader().loadAsync(d.url).catch(() => null);
+        // With the heights the ground is drawn from there, or a hill would cover it.
+        const [map] = await Promise.all([new THREE.TextureLoader().loadAsync(d.url).catch(() => null), terrain?.near(d.bounds)]);
         if (!map || ticket !== plateTicket)
             return map?.dispose();
         map.colorSpace = THREE.SRGBColorSpace;
         map.anisotropy = renderer.capabilities.getMaxAnisotropy();
-        const [[x0, z0], [x1, z1]] = [toMap(d.bounds.n, d.bounds.w), toMap(d.bounds.s, d.bounds.e)];
-        // The image's top is north.
-        const geo = new THREE.PlaneGeometry(x1 - x0, z1 - z0, 24, 24);
-        geo.rotateX(-Math.PI / 2);
-        geo.translate((x0 + x1) / 2, 0, (z0 + z1) / 2);
-        const at = geo.attributes.position;
-        for (let i = 0; i < at.count; i++)
-            at.setY(i, groundAt(at.getX(i), at.getZ(i)) + nm(40));
+        // The image's top is north, which leans on the USA and Alaska maps: each point goes by its own latitude and longitude.
+        const { s, n, w, e } = d.bounds, geo = new THREE.PlaneGeometry(1, 1, 24, 24);
+        const at = geo.attributes.position, uv = geo.attributes.uv;
+        for (let i = 0; i < at.count; i++) {
+            const [x, z] = toMap(s + uv.getY(i) * (n - s), w + uv.getX(i) * (e - w));
+            at.setXYZ(i, x, groundAt(x, z) + nm(40), z);
+        }
         plate = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 }));
         plate.renderOrder = 0.05;
         world.add(plate);
@@ -907,8 +1134,12 @@ a11y = false) {
         if (d.y >= 0)
             return null;
         // Steps of 0.5 NM, as far as the camera can be from the chart.
-        for (let s = 0, p = origin.clone(), steps = Math.ceil((controls.maxDistance + Math.max(width, depth)) / 0.5); s < steps; s++) {
-            p.addScaledVector(d, 0.5);
+        const p = origin.clone(), step = country ? Math.max(0.1, camera.position.distanceTo(controls.target) / 400) : 0.5;
+        // On a map the camera can be a thousand miles up: start just over the highest ground.
+        if (country)
+            p.addScaledVector(d, Math.max(0, (origin.y - nm(20500) * world.scale.y) / -d.y));
+        for (let s = 0, steps = country ? 4000 : Math.ceil((controls.maxDistance + Math.max(width, depth)) / 0.5); s < steps; s++) {
+            p.addScaledVector(d, step);
             if (p.y <= groundAt(p.x, p.z) * world.scale.y)
                 return p;
         }
@@ -959,7 +1190,7 @@ a11y = false) {
             sfra = l;
         }
         const p = groundHit();
-        const flat = p && tappable.find((l) => l.goal === 0 && (!sfra || l.size < sfra.size) && inMode(l) && l.rings.some((ring) => inRing([p.x, p.z], ring)));
+        const flat = p && tappable.find((l) => near(l) && l.goal === 0 && (!sfra || l.size < sfra.size) && inMode(l) && l.rings.some((ring) => inRing([p.x, p.z], ring)));
         return flat ?? sfra ?? null;
     };
     const tell = (l, e) => {
@@ -977,16 +1208,28 @@ a11y = false) {
     };
     el3d.addEventListener("pointerover", usePointer);
     el3d.addEventListener("pointerdown", usePointer, { capture: true });
-    el3d.addEventListener("wheel", (e) => {
+    // The wheel zooms about the ground under the pointer. Taken before OrbitControls sees it.
+    host.addEventListener("wheel", (e) => {
+        // Over a tag too: it lies on the map.
+        if (e.target !== el3d && !tagBox.contains(e.target))
+            return;
+        e.preventDefault();
+        e.stopPropagation();
         glide = null;
         if (host.hasAttribute("data-pen"))
-            e.preventDefault();
-    }, { passive: false });
+            return;
+        // Lines or pages where a browser counts so; a trackpad's pinch comes with ctrl and small steps.
+        const by = THREE.MathUtils.clamp(e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1) * (e.ctrlKey ? 10 : 1), -300, 300);
+        takeOver();
+        about(groundUnder(at(e)) ?? controls.target.clone(), Math.exp(by * 0.0015));
+        touchMoved();
+    }, { capture: true, passive: false });
     el3d.addEventListener("pointermove", (e) => {
         usePointer(e);
         if (e.pointerType === "mouse" && !e.buttons) {
-            tell(pick(e), e);
+            // As with a tap, a fix under the pointer comes first, and its tag isn't covered.
             const f = fixUnder(e);
+            tell(f ? null : pick(e), e);
             if (f !== pointedFix)
                 [pointedFix, dirty] = [f, true];
         }
@@ -1018,10 +1261,10 @@ a11y = false) {
         if (!fingers.size) {
             down = [e.clientX, e.clientY];
             downAt = performance.now();
-            most = 0;
         }
         if (e.pointerType !== "touch") {
             most = 1;
+            held = e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey ? at(e) : null;
             return;
         }
         fingers.set(e.pointerId, at(e));
@@ -1030,6 +1273,8 @@ a11y = false) {
         // Every finger's lift must reach the view, even over the tab bar, or it stays counted as down.
         el3d.setPointerCapture(e.pointerId);
     });
+    /** Where the mouse or pen holding the map was last. */
+    let held = null;
     const UP = new THREE.Vector3(0, 1, 0);
     const drag = flick();
     // The spot on the ground under a point on screen. Near the horizon a finger has none to hold.
@@ -1061,6 +1306,13 @@ a11y = false) {
         controls.target.add(shift);
         return shift;
     };
+    /** Brings the view nearer to a spot (scale under 1) or farther, and turns it about it. */
+    const about = (p, by, turn = 0) => {
+        const off = camera.position.distanceTo(controls.target);
+        const scale = THREE.MathUtils.clamp(off * by, controls.minDistance, controls.maxDistance) / off;
+        for (const q of [camera.position, controls.target])
+            q.sub(p).multiplyScalar(scale).applyAxisAngle(UP, turn).add(p);
+    };
     const touchMoved = () => {
         label(null, 0, 0);
         keepOnChart();
@@ -1088,15 +1340,24 @@ a11y = false) {
                 slide(step.from, step.mid);
                 camera.updateMatrixWorld();
             }
-            const p = groundUnder(step.mid) ?? controls.target.clone();
-            const off = camera.position.distanceTo(controls.target);
-            const scale = THREE.MathUtils.clamp(off / step.zoom, controls.minDistance, controls.maxDistance) / off;
-            for (const q of [camera.position, controls.target])
-                q.sub(p).multiplyScalar(scale).applyAxisAngle(UP, step.twist).add(p);
+            about(groundUnder(step.mid) ?? controls.target.clone(), 1 / step.zoom, step.twist);
         }
         touchMoved();
     };
     el3d.addEventListener("pointermove", (e) => {
+        if (held && e.pointerType !== "touch" && e.buttons & 1) {
+            const now = at(e);
+            if (host.hasAttribute("data-held") || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 3) {
+                if (!host.hasAttribute("data-held")) {
+                    host.toggleAttribute("data-held", true);
+                    takeOver();
+                }
+                slide(held, now);
+                held = now;
+                touchMoved();
+            }
+            return;
+        }
         const was = fingers.get(e.pointerId);
         if (!was)
             return;
@@ -1154,6 +1415,11 @@ a11y = false) {
         picked = l;
         tell(l, e);
     };
+    for (const type of ["pointerup", "pointercancel"])
+        el3d.addEventListener(type, () => {
+            held = null;
+            host.removeAttribute("data-held");
+        });
     el3d.addEventListener("pointerup", (e) => {
         const touch = fingers.delete(e.pointerId);
         regrip();
@@ -1176,6 +1442,9 @@ a11y = false) {
         sized = [w, h];
         renderer.setSize(w, h, false);
         camera.aspect = w / h;
+        // The farthest view of a map is all of it.
+        if (country)
+            controls.maxDistance = 1.15 * Math.max(width / camera.aspect, depth) / 2 / Math.tan((camera.fov * Math.PI) / 360);
         camera.updateProjectionMatrix();
         // A new shape (full screen, a turned phone) would clip what was in view.
         if (changed && framed)
@@ -1206,7 +1475,7 @@ a11y = false) {
         raise: (kind, on) => {
             for (const l of lives)
                 if (l.area.kind === kind)
-                    set(l, on);
+                    put(l, on);
             setKind(kind);
         },
         // Only the world stretches: the camera and what it looks at stay put.
@@ -1261,9 +1530,13 @@ a11y = false) {
             glide = null;
             mode = modeOf(sc.chart);
             keepRaised = sc.keepRaised;
+            settled = false;
             airways.visible = mode === "ifr";
-            for (const l of lives)
-                set(l, sc.raised.has(l.area.id));
+            for (const l of lives) {
+                put(l, sc.raised.has(l.area.id));
+            }
+            for (const k of new Set(lives.map((l) => l.area.kind)))
+                setKind(k);
             world.scale.y = sc.height;
             tagsOn = sc.tags;
             [pointedFix, openedFix, focusedFix] = [null, null, null];
@@ -1278,7 +1551,12 @@ a11y = false) {
             const hlFix = (name) => hl.some((t) => "fix" in t && t.fix === name);
             for (const l of lives) {
                 const on = hl.some((t) => "area" in t && t.area === l.area.id);
-                fade(l.group, dim(on));
+                // On a map a change stands the area again, in shared or faint materials.
+                if (country && l.dim !== dim(on))
+                    l.clear?.();
+                l.dim = dim(on);
+                if (!country)
+                    fade(l.group, l.dim);
                 // Flat or raised, a highlighted area gets a brighter outline on the ground.
                 if (on)
                     for (const r of l.rings)
@@ -1332,7 +1610,8 @@ a11y = false) {
                 let sym;
                 if (f.kind) {
                     const mark = el("div", `tag sym ${cls}${lit ? " hl" : ""}`);
-                    mark.innerHTML = FIX_SVG[f.kind];
+                    // While a question is open the final approach fix shows as any other (style.css), so the cross can't answer it.
+                    mark.innerHTML = FIX_SVG[f.kind] + (f.role === "FAF" ? FAF_SVG : "");
                     if (faded)
                         mark.style.opacity = "0.3";
                     sym = addTag(mark, at, -1, () => tNow >= from, approachTags, { centered: true });
@@ -1390,6 +1669,8 @@ a11y = false) {
                     spots = lives.filter((l) => sc.raised.has(l.area.id) && inMode(l)).flatMap(ringSpots);
                     if (cam === "top")
                         tilt = 90;
+                    else if (country)
+                        [spots, tilt] = [whole(), WHOLE_TILT];
                 }
                 else {
                     spots = cam.frame.flatMap((t) => targetSpots(t, [...procs, ...framing]));
@@ -1433,10 +1714,10 @@ a11y = false) {
             const { x: cx, z: cz } = controls.target;
             // shortcut: an area counts when a point of its outline is in view or it lies under the view's centre, so one only
             // crossing the view edge to edge is missed. Upgrade if tap to find misses areas in use.
-            const areas = tappable.filter((l) => inMode(l) && (l.rings.some((r) => inRing([cx, cz], r)) || l.rings.some((r) => r.some(([x, z]) => seen(x, l.goal ? nm(l.area.ceiling) : groundAt(x, z), z)))));
+            const areas = tappable.filter((l) => near(l) && inMode(l) && (l.rings.some((r) => inRing([cx, cz], r)) || l.rings.some((r) => r.some(([x, z]) => seen(x, l.goal ? nm(l.area.ceiling) : groundAt(x, z), z)))));
             const at = (lat, lon) => [lat, lon];
             return [
-                ...areas.map((l) => ({ area: l.area.id, name: l.area.name, floor: feetText(l.area.floor, data.ground), ceiling: feetText(l.area.ceiling, data.ground) })),
+                ...areas.map((l) => ({ area: l.area.id, name: l.area.name, floor: feetText(l.area.floor, groundOf(l.area, data)), ceiling: feetText(l.area.ceiling, groundOf(l.area, data)) })),
                 ...shownFixes.filter(({ fix: f, tag, sym }) => (sym ?? tag).live() && seen(...toLocal([f.lat, f.lon, f.ft]).toArray())).map(({ fix: f }) => ({ fix: f.name, name: f.name, at: at(f.lat, f.lon) })),
                 ...data.airports.filter((a) => a.procedures.length && seen(...toLocal([a.lat, a.lon, a.elev]).toArray())).map((a) => ({ airport: a.id, name: a.name, at: at(a.lat, a.lon) })),
             ];
@@ -1474,6 +1755,8 @@ a11y = false) {
             placeBadges();
         },
         preload: (name) => {
+            if (country)
+                return; // its charts come as tiles
             const over = name === "tac" ? tac : name === "area" ? area : undefined;
             for (const u of [(name === "area" || name === "low") && low ? low : data.charts.sectional, over?.url])
                 if (u)
@@ -1487,12 +1770,13 @@ a11y = false) {
             dirty = true;
         },
     };
-    frame(whole(), 32, true);
+    frame(whole(), country ? WHOLE_TILT : 32, true);
     // The first frame's work, the chart uploads and every shader (hidden things too, for the first raise), done now,
     // under the page's loading screen, not as a stall once the map is up.
     await step("prepare");
-    for (const t of [sectional, tacTex])
-        renderer.initTexture(t);
+    if (!country)
+        for (const t of [sectional, tacTex])
+            renderer.initTexture(t);
     const hidden = [];
     scene.traverse((o) => {
         if (o.visible)
@@ -1511,21 +1795,35 @@ a11y = false) {
     };
     draw();
     looping = true;
-    let last = performance.now();
+    const seenFrom = new THREE.Matrix4();
+    const heights = new Map(); // how far up each type's highest area is, 0 to 1
+    let last = performance.now(), lastAt = [controls.target.x, controls.target.z];
     renderer.setAnimationLoop((now) => {
         const dt = Math.min((now - last) / 1000, 0.1);
         last = now;
-        for (const l of lives) {
-            if (l.t !== l.goal) {
-                l.t = l.goal > l.t ? Math.min(1, l.t + dt / RAISE_SECONDS) : Math.max(0, l.t - dt / RAISE_SECONDS);
-                dirty = true;
+        if (!settled) {
+            settled = !!country; // a region's areas are few: looked at every frame
+            let moved = false;
+            heights.clear();
+            for (const l of lives) {
+                if (l.t !== l.goal) {
+                    l.t = l.goal > l.t ? Math.min(1, l.t + dt / RAISE_SECONDS) : Math.max(0, l.t - dt / RAISE_SECONDS);
+                    dirty = moved = true;
+                    if (l.t !== l.goal)
+                        settled = false;
+                }
+                if (l.t > (heights.get(l.area.kind) ?? 0))
+                    heights.set(l.area.kind, l.t);
+                const ease = l.t * (2 - l.t);
+                l.group.visible = l.t > 0 && inMode(l);
+                l.group.scale.y = Math.max(ease, 0.001);
             }
-            const ease = l.t * (2 - l.t);
-            l.group.visible = l.t > 0 && inMode(l);
-            l.group.scale.y = Math.max(ease, 0.001);
+            // All the way down is out of the far view too.
+            if (moved && settled)
+                raisedAt++;
         }
         for (const v of inside)
-            v.line.visible = !lives.find((l) => l.area === v.by).group.visible;
+            v.line.visible = !livesOf.get(v.by).group.visible;
         if (twoMoved)
             readTwoFingers();
         if (fly) {
@@ -1551,9 +1849,56 @@ a11y = false) {
             prop.rotation.z += dt * 40;
             dirty = true;
         }
-        if (free)
+        if (free) {
             keepOnChart();
+            // On a country's map the view turns about the ground itself, mountains included.
+            if (country) {
+                const rise = (groundAt(controls.target.x, controls.target.z) * world.scale.y - controls.target.y) * Math.min(1, dt * 10);
+                if (Math.abs(rise) > 1e-4) {
+                    controls.target.y += rise;
+                    camera.position.y += rise;
+                    dirty = true;
+                }
+            }
+            // Never under the ground.
+            const least = (groundAt(camera.position.x, camera.position.z) + nm(700)) * world.scale.y;
+            if (camera.position.y < least) {
+                camera.position.y = least;
+                dirty = true;
+            }
+        }
         controls.update();
+        camera.updateMatrixWorld();
+        if (streamed) {
+            const d = camera.position.distanceTo(controls.target);
+            if (Math.abs(camera.near / (d * 0.02) - 1) > 0.05) {
+                [camera.near, camera.far] = [d * 0.02, d * 2 + 4000];
+                camera.updateProjectionMatrix();
+            }
+            camera.updateMatrixWorld();
+            if (streamed.update(camera, [controls.target.x - lastAt[0], controls.target.z - lastAt[1]]))
+                dirty = true;
+            lastAt = [controls.target.x, controls.target.z];
+            if (survey(now))
+                dirty = true;
+            // From far off the airways would hide the chart under them.
+            const thin = 1 - THREE.MathUtils.smoothstep(d, AIRWAYS_WITHIN, 1.6 * AIRWAYS_WITHIN);
+            if (thin !== airwaysAt) {
+                airwaysAt = thin;
+                fade(airways, thin);
+                dirty = true;
+            }
+            airways.visible = mode === "ifr" && thin > 0;
+            for (const [kind, f] of far) {
+                const t = heights.get(kind) ?? 0;
+                f.group.scale.y = Math.max(t * (2 - t), 0.001);
+            }
+        }
+        const moving = !camera.matrixWorld.equals(seenFrom);
+        seenFrom.copy(camera.matrixWorld);
+        // Once more when it stops, for the whole pixels.
+        if (moving !== sliding)
+            [sliding, dirty] = [moving, true];
         if (dirty)
             draw();
     });

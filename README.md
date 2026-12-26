@@ -35,7 +35,7 @@ Seventeen US areas are included under `data/`. Every area also has USGS terrain,
 ## What it shows
 
 - **Terrain:** USGS 3DEP 1 arc-second elevation data sits under every chart.
-- **VFR charts and airspace:** Displays either the TAC inside its map bounds (with the sectional outside it) or the sectional across the whole area. Airspace volumes and boundaries draw in chart colors: Class B, C, D, and surface E; Class E 700 ft floors and nonstandard floors; Mode C veils; TRSAs; special use airspace (Restricted, Prohibited, Warning, MOA, Alert); special air traffic rule areas (SATR); the DC SFRA (shown in orange so it stands out from Class B); permanent national defense TFRs and the Disneyland TFR; national security areas (NSA); the ADIZ; and the 60 NM ring around the DCA VOR/DME. Only US airspace is drawn.
+- **VFR charts and airspace:** Displays either the TAC inside its map bounds (with the sectional outside it) or the sectional across the whole area. Airspace volumes and boundaries draw in chart colors: Class B, C, D, and surface E (Class E by its floor is left to the chart itself); Mode C veils; TRSAs; special use airspace (Restricted, Prohibited, Warning, MOA, Alert); special air traffic rule areas (SATR); the DC SFRA (shown in orange so it stands out from Class B); permanent national defense TFRs and the Disneyland TFR; national security areas (NSA); and the 60 NM ring around the DCA VOR/DME. Only US airspace is drawn.
 - **IFR charts and airspace:** Displays either the IFR area chart inside its map bounds (with the IFR low chart outside it) or the IFR low chart across the whole area. Low-altitude airways below 18,000 ft MSL draw at their minimum enroute altitude (MEA) with their fixes. Special use airspace, the SFRA, permanent TFRs, and the ADIZ also display under IFR rules.
 - **Instrument procedures:** Approaches (IAP), departures (SID), and arrivals (STAR) from the FAA CIFP for every airport inside the area bounds. Several procedures can be displayed at once from the search box. Departures and approaches are mutually exclusive, so picking one clears the other kind. Picking an approach for the first time in a view switches `Rules` to IFR once per view.
 - **Airport diagrams:** FAA d-TPP airport diagrams laid over the airport using their latitude and longitude ticks.
@@ -223,7 +223,7 @@ Sample quiz: `demo/class-b-quiz.json` (`/demo/?quiz=class-b`, or `/demo/?quiz=pr
 `validateQuiz(quiz, data, files, area, charts?)` runs in Node with no DOM and returns problems formatted as `"<quiz id> item <n>: <problem>"`. Unknown fields are ignored.
 
 - Written items are checked for valid names, non-empty prompts, 2 to 4 distinct choices (or a valid numeric answer and non-negative tolerance), valid `answerArea` and `also` IDs, valid `plateRegions`, and unique item IDs.
-- A `find` answer must be tappable: `E700`, `EFLOOR`, `MODEC`, `ADIZ`, and `DC60` areas are rejected because they cannot be tapped, and fix answers must exist on the question's procedures or the area's waypoints.
+- A `find` answer must be tappable: `E700`, `MODEC`, and `DC60` areas are rejected because they cannot be tapped, and fix answers must exist on the question's procedures or the area's waypoints.
 - `generate` items require `count >= 1`, valid airport IDs, and one successful trial draw with a fixed seed (`seeded(0)`) at sea-level terrain; otherwise validation reports `"nothing to ask with these filters"`.
 
 ```ts
@@ -290,17 +290,26 @@ Procedure charts come from the same d-TPP cycle as the airport diagrams: every a
 - Approaches match by type and runway (`ILS RWY 07R` and `LOC RWY 07R` both open `ILS OR LOC RWY 07R`). Departures and arrivals match by the computer code printed on the first page (`(BXK4.BXK)` opens `BXK4`). Unmatched charts (such as departures without a printed computer code) remain listed and can be opened directly.
 - The build log prints `charts with no procedure`, `procedures with no chart`, and total page count and size (for cycle 2611: Phoenix has 196 pages / 16.4 MB; Miami has 333 pages / 27.2 MB).
 
-### USA and Alaska maps (in progress)
+### Charts for the USA and Alaska maps
 
-`demo/usa.html?map=usa` (or `alaska`) draws the ground of the two streamed maps. No area uses it yet.
+These two maps stream their charts, so nothing of them can be saved offline. Their airspace, airports, procedures and chart lists are in `maps/`, rebuilt by `npm run data`. A region's own plates and diagrams show where one holds the airport; elsewhere they are links to the FAA's PDFs.
 
 ```sh
-npm run charts -- usa alaska   # chart tiles into charts/ (git-ignored, about 1.3 GB) and maps/<map>/fade.bin
-npm run terrain                # maps/<map>/far.bin and terrain/, once; after charts
-node scripts/check-ground.mjs  # flashes, holes, a dropped connection and speed, in Chrome
+npm run charts -- usa alaska                    # sectionals into charts/ and maps/<map>/fade.bin
+npm run charts -- usa:tac alaska:tac            # TACs over them into charts-tac/, after the sectionals
+npm run charts -- usa:low alaska:low            # IFR low into charts-low/
+npx tsx scripts/check-charts.ts built           # whether what was built may replace what is up
+npm run terrain                                 # maps/<map>/far.bin, terrain/ and world.webp, once; after charts
+node scripts/check-ground.mjs                   # flashes, holes, a dropped connection and speed, in Chrome
 ```
 
-Chart tiles are averaged down from zoom 12 of the FAA's `VFR_Sectional` tile service, the only zoom it does not shrink by dropping pixels. Terrain is USGS GMTED2010.
+The tiles (git-ignored) are on four Cloudflare Pages sites, at most 20,000 files each: `skycake-charts` (USA sectionals), `skycake-alaska`, `skycake-tac` and `skycake-ifr`. Closer than those reach, the viewer takes the FAA's own tiles. Chart tiles are averaged down from zoom 12 of the FAA's `VFR_Sectional` tile service, the only zoom it does not shrink by dropping pixels; Alaska's IFR low comes from its four sheets, which the FAA does not join. Terrain and coastlines are USGS GMTED2010.
+
+[`.github/workflows/charts.yml`](.github/workflows/charts.yml) checks daily at 11:00 UTC. When a new 56-day edition is in effect and the FAA has posted its tiles, it builds all six sets, checks them and uploads them.
+
+- **If a check fails,** nothing is uploaded, the sites keep the last edition and GitHub mails that the run failed. Places read off the charts by hand are the likely cause: `STRIPS` (joints between sectionals) and `LOW_SHEETS` (the Alaska sheets' frames) in `scripts/build-charts.ts`, and `INSETS` in `src/insets.ts`. Fix them, or raise a limit in `scripts/check-charts.ts` if the charts are right, then run it again.
+- **By hand:** Actions > Charts > Run workflow; tick the box to build and upload even if the sites are current.
+- **Required once:** a `charts` environment (Settings > Environments) limited to `main`, holding `CLOUDFLARE_API_TOKEN` (permission: Account, Cloudflare Pages, Edit) and `CLOUDFLARE_ACCOUNT_ID`.
 
 ### Automated data cycle workflow
 

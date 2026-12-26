@@ -2,15 +2,20 @@
 // the tiles; this loads and draws them. Past the coast and border the ground darkens to the page's color and stays solid:
 // see-through ground shows every overlap, so tiles being swapped would flash.
 import * as THREE from "three";
-import { WINDOW, onMap, fadeSize, roots, strengthAt, type Streamed } from "./fade.js";
+import { CELLS, WINDOW, WORLD, onMap, fadeSize, roots, type Streamed } from "./fade.js";
+import { insetsIn } from "./insets.js";
 import type { Projection } from "./projection.js";
 import type { Terrain } from "./terrain.js";
 import { box, choose, key, latAt, tileSize, type Slot, type Tile } from "./tiles.js";
 
-const FAA = "https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services/VFR_Sectional/MapServer/tile";
+const FAA = "https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services";
+/** The charts a map can wear, and the FAA service and its finest zoom that each comes from close up. */
+const SERVICE = { sectional: { name: "VFR_Sectional", zoom: 12 }, low: { name: "IFR_AreaLow", zoom: 11 } };
+/** tac: the TACs where there are any, each already laid on the sectional, and the sectional elsewhere. */
+export type Worn = keyof typeof SERVICE | "tac";
 const FT_PER_NM = 6076.12;
-/** The finest zoom drawn. Past our own tiles it comes from the FAA's zoom 12, the only one it doesn't shrink by dropping pixels. */
-const MAX = 11, FAA_ZOOM = 12;
+/** The finest zoom drawn. Past our own tiles it comes from the FAA's finest, the only one it doesn't shrink by dropping pixels. */
+const MAX = 11;
 const SIZE = 512;
 const FADE_IN = 0.22; // seconds
 const DOWNLOADS = 10; // at once
@@ -18,13 +23,24 @@ const UPLOADS = 3, UPLOAD_MS = 3; // tiles built in a frame, and the time after 
 const RETRY = 2000, STALLED = 20_000; // ms
 const HELD = 110, IDLE_LOAD = 20, IDLE_HELD = 60; // tiles; frames
 const AHEAD = 28; // frames a drag or glide is followed on, to load where it is going
-const WATER = new THREE.Color("rgb(214, 231, 247)"), PAPER = new THREE.Color(1, 1, 1);
+/** The dark world round the map. A place: in zoom 7 tiles. */
+const AROUND = `uniform sampler2D uCoast;
+uniform vec4 uRound;
+float landAt(vec2 at) {
+  float v = texture2D(uCoast, (at - uRound.xy) * uRound.zw).r, soft = clamp(fwidth(v), 0.004, 0.25);
+  return smoothstep(0.5 - soft, 0.5 + soft, v);
+}
+vec3 around(vec2 at, float land) {
+  vec2 q = (at - uRound.xy) * uRound.zw, e = min(q, 1.0 - q);
+  return mix(vec3(0.047), mix(vec3(0.05, 0.066, 0.088), vec3(0.13, 0.135, 0.145), land), smoothstep(0.0, 0.3, min(e.x, e.y)));
+}
+`;
 
 export type Ground = {
   /** Once a frame, before drawing. moving: how far the view slid since the last, NM. True while anything loads or fades in. */
   update(camera: THREE.PerspectiveCamera, moving: [x: number, z: number]): boolean;
-  /** How strongly the map shows at a place, 0 to 1. */
-  strength(lat: number, lon: number): number;
+  /** Changes the chart. What is drawn stays until its replacement arrives. */
+  setChart(name: Worn): void;
   /** The tiles drawn last frame and their opacity, for checks. */
   levels(): Map<string, number>;
   dispose(): void;
@@ -34,11 +50,14 @@ type Held = Slot & {
   tile: Tile;
   center: [x: number, z: number];
   size: number;
-  mesh?: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  mesh?: THREE.Mesh<THREE.BufferGeometry>;
+  /** Its material, and the same without depth for quarters a finer tile is fading in over. */
+  face?: THREE.MeshBasicMaterial;
+  bare?: THREE.MeshBasicMaterial;
   sunk: { value: THREE.Vector4 };
   image?: ImageBitmap;
   loading?: AbortController;
-  /** Drawn as plain land and water because its chart didn't come; still asked for. */
+  /** Drawn, but not with the chart it should have: plain land and water, or the chart from before. Still asked for. */
   paper: boolean;
   /** Not to be asked for again before this time. */
   wait: number;
@@ -46,31 +65,62 @@ type Held = Slot & {
   used: number;
 };
 
-/** charts: the address of the map's own tiles, ending in a slash. changed: called when something arrived and a frame is due. */
-export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: THREE.Group; projection: Projection; charts: string; map: Streamed; terrain: Terrain; fade: Uint8Array; changed: () => void }): Promise<Ground> {
+/** charts: the addresses of the map's own tiles, ending in a slash; the sectional shows first. changed: called when something arrived and a frame is due. */
+export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: THREE.Group; projection: Projection; charts: { sectional: string; low?: string; tac?: string }; map: Streamed; terrain: Terrain; fade: Uint8Array; coast: ImageBitmap; changed: () => void }): Promise<Ground> {
   const { renderer, world, projection, map, terrain, fade } = o;
   const { x0, y0, finest } = WINDOW[map];
   // The names of the map's own tiles, asked for again with the next tile if they don't come.
-  let own: Promise<Set<string>> | undefined;
-  const names = () => (own ??= fetch(`${o.charts}index.json`, { signal: AbortSignal.timeout(STALLED) }).then(async (r) => {
+  let worn: Worn = "sectional";
+  // Alaska's IFR low tiles are clear where no sheet shows, over white as their paper, and end elsewhere than the sectionals
+  // the fade picture knows.
+  const whole = { value: 0 };
+  const own = new Map<Worn, Promise<Set<string>>>();
+  const names = (of: Worn) => {
+    if (!own.has(of)) own.set(of, listed(of));
+    return own.get(of)!;
+  };
+  const listed = (of: Worn) => fetch(`${o.charts[of]}index.json`, { signal: AbortSignal.timeout(STALLED) }).then(async (r) => {
     if (!r.ok) throw new Error(`${r.status} for the chart index`);
     return new Set(((await r.json()) as { tiles: string[] }).tiles);
   }).catch((e) => {
-    own = undefined;
+    own.delete(of);
     throw e;
-  }));
+  });
 
   const { w, h } = fadeSize(map);
   const fadeMap = new THREE.DataTexture(fade, w, h, THREE.RGFormat);
   fadeMap.unpackAlignment = 1;
   fadeMap.minFilter = fadeMap.magFilter = THREE.LinearFilter;
   fadeMap.needsUpdate = true;
+  // The world round the map: other countries and the oceans, dark. One sheet under the tiles, and what the tiles fade into.
+  const round = WORLD[map], coast = new THREE.Texture(o.coast);
+  coast.flipY = false;
+  coast.minFilter = THREE.LinearFilter;
+  coast.generateMipmaps = false;
+  coast.needsUpdate = true;
+  const around = { uCoast: { value: coast }, uRound: { value: new THREE.Vector4(round.x0, round.y0, 1 / (round.x1 - round.x0), 1 / (round.y1 - round.y0)) } };
+  const acrossSheet = 96, sheet = new THREE.PlaneGeometry(1, 1, acrossSheet, acrossSheet), spots = sheet.attributes.position as THREE.BufferAttribute, zoom7 = new Float32Array(spots.count * 2);
+  for (let i = 0; i < spots.count; i++) {
+    const x = round.x0 + ((i % (acrossSheet + 1)) / acrossSheet) * (round.x1 - round.x0), y = round.y0 + (Math.floor(i / (acrossSheet + 1)) / acrossSheet) * (round.y1 - round.y0);
+    const [mx, mz] = projection.toMap(latAt(y, 7), (x / 128) * 360 - 180);
+    spots.setXYZ(i, mx, 0, mz);
+    zoom7.set([x, y], i * 2);
+  }
+  sheet.setAttribute("zoom7", new THREE.BufferAttribute(zoom7, 2));
+  const beneath = new THREE.Mesh(sheet, new THREE.ShaderMaterial({
+    uniforms: around, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+    vertexShader: "attribute vec2 zoom7;\nvarying vec2 vAt;\nvoid main() {\nvAt = zoom7;\ngl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);\n}",
+    fragmentShader: `${AROUND}varying vec2 vAt;\nvoid main() {\ngl_FragColor = vec4(around(vAt, landAt(vAt)), 1.0);\n}`,
+  }));
+  beneath.renderOrder = -40; // before every tile
+  beneath.frustumCulled = false;
+  world.add(beneath);
   const none = new THREE.DataTexture(new Uint8Array(4), 1, 1); // no chart: clear
   none.needsUpdate = true;
 
   const tiles = new Map<string, Held>(), top = roots(map);
   let frame = 0, last = performance.now(), downloads = 0, gone = false;
-  const arrived: { t: Held; image: ImageBitmap | null }[] = [];
+  const arrived: { t: Held; image: ImageBitmap | null; worn: Worn }[] = [];
 
   const held = (tile: Tile): Held => {
     const k = key(tile);
@@ -86,13 +136,14 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
   };
 
   // ---- Meshes: a grid bent to the map and the terrain, with a skirt that hides the joint to a coarser neighbor.
+  // Triangles lie by quarter, in kids' order, so each quarter can draw on its own.
   const index = new Map<number, THREE.BufferAttribute>();
   const indexOf = (cells: number) => {
     let at = index.get(cells);
     if (!at) {
-      const side = cells + 3, idx: number[] = [];
-      for (let j = 0; j < side - 1; j++) for (let i = 0; i < side - 1; i++) {
-        const a = j * side + i;
+      const side = cells + 3, half = (side - 1) / 2, idx: number[] = [];
+      for (let q = 0; q < 4; q++) for (let v = 0; v < half; v++) for (let u = 0; u < half; u++) {
+        const a = (v + (q >> 1) * half) * side + u + (q % 2) * half;
         idx.push(a, a + side, a + 1, a + 1, a + side, a + side + 1);
       }
       index.set(cells, (at = new THREE.BufferAttribute(new Uint16Array(idx), 1)));
@@ -102,7 +153,7 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
   const skirt = (z: number) => (21600 / 2 ** z) * 0.012;
   const shape = ({ tile: { z, x, y }, center: [cx, cz] }: Held) => {
     const cells = z < 6 ? 48 : z < 8 ? 24 : 20, side = cells + 3, n = 2 ** z;
-    const position = new Float32Array(side * side * 3), uv = new Float32Array(side * side * 2), color = new Float32Array(side * side * 3);
+    const position = new Float32Array(side * side * 3), uv = new Float32Array(side * side * 2);
     const lats = Array.from({ length: cells + 1 }, (_, j) => latAt(y + j / cells, z));
     let k = 0;
     for (let j = -1; j <= cells + 1; j++) for (let i = -1; i <= cells + 1; i++, k++) {
@@ -110,23 +161,20 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
       const lat = lats[cj], lon = ((x + ci / cells) / n) * 360 - 180, ft = terrain.at(lat, lon), [mx, mz] = projection.toMap(lat, lon);
       position.set([mx - cx, ft / FT_PER_NM - (ci !== i || cj !== j ? skirt(z) : 0), mz - cz], k * 3);
       uv.set([ci / cells, 1 - cj / cells], k * 2);
-      (ft > 1 ? PAPER : WATER).toArray(color, k * 3);
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.BufferAttribute(position, 3));
     g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
-    g.setAttribute("color", new THREE.BufferAttribute(color, 3));
     g.setIndex(indexOf(cells));
     return g;
   };
 
-  const page = "vec3(0.047)"; // #0c0c0c
   const material = (t: Held) => {
-    const m = new THREE.MeshBasicMaterial({ map: none, vertexColors: true, transparent: true });
+    const m = new THREE.MeshBasicMaterial({ map: none, transparent: true });
     const across = 128 / 2 ** t.tile.z; // the tile's width in the fade picture's zoom 7 tiles
     const at = new THREE.Vector4(((t.tile.x * across - x0) * 32) / w, ((t.tile.y * across - y0) * 32) / h, (across * 32) / w, (across * 32) / h);
     m.onBeforeCompile = (s) => {
-      Object.assign(s.uniforms, { uSunk: t.sunk, uSink: { value: skirt(t.tile.z) }, uFade: { value: fadeMap }, uFadeAt: { value: at } });
+      Object.assign(s.uniforms, { uSunk: t.sunk, uSink: { value: skirt(t.tile.z) }, uFade: { value: fadeMap }, uFadeAt: { value: at }, uWindow: { value: new THREE.Vector4(w / CELLS, h / CELLS, x0, y0) }, uWhole: whole, ...around });
       // Quarters covered in full by finer tiles sink below them, their edges staying put, so no hole opens.
       s.vertexShader = s.vertexShader
         .replace("#include <common>", "#include <common>\nuniform vec4 uSunk;\nuniform float uSink;\nuniform vec4 uFadeAt;\nvarying vec2 vFade;")
@@ -135,11 +183,16 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
           vFade = uFadeAt.xy + q * uFadeAt.zw;
           e = min(e, 1.0 - e);
           if (min(e.x, e.y) > 0.01) transformed.y -= uSink * (half2.y < 0.5 ? (half2.x < 0.5 ? uSunk.x : uSunk.y) : (half2.x < 0.5 ? uSunk.z : uSunk.w));`);
+      // The chart, or plain land and water where the FAA has none, dimmed a little past our border, over the dark world.
       s.fragmentShader = s.fragmentShader
-        .replace("#include <common>", "#include <common>\nuniform sampler2D uFade;\nvarying vec2 vFade;")
-        .replace("#include <map_fragment>", "vec4 chart = texture2D(map, vMapUv);")
-        .replace("#include <color_fragment>", "diffuseColor.rgb = mix(vColor.rgb, chart.rgb, chart.a * texture2D(uFade, vFade).g);")
-        .replace("#include <colorspace_fragment>", `#include <colorspace_fragment>\ngl_FragColor.rgb = mix(${page}, gl_FragColor.rgb, texture2D(uFade, vFade).r);`);
+        .replace("#include <common>", `#include <common>\n${AROUND}uniform sampler2D uFade;\nuniform vec4 uWindow;\nuniform float uWhole;\nvarying vec2 vFade;`)
+        .replace("#include <map_fragment>", `vec4 chart = texture2D(map, vMapUv);
+          vec2 ends = texture2D(uFade, vFade).rg, spot = vFade * uWindow.xy + uWindow.zw;
+          ends.g = max(ends.g, uWhole);
+          float land = landAt(spot);`)
+        .replace("#include <color_fragment>", "diffuseColor.rgb = mix(mix(mix(vec3(0.672, 0.799, 0.930), vec3(0.75), land), vec3(1.0), uWhole), chart.rgb, chart.a * ends.g);")
+        .replace("#include <colorspace_fragment>", `#include <colorspace_fragment>
+          gl_FragColor.rgb = mix(around(spot, land), gl_FragColor.rgb * mix(1.0, 0.66, land * max(smoothstep(0.0, 0.1, 1.0 - ends.r), 1.0 - ends.g)), ends.r);`);
     };
     return m;
   };
@@ -151,15 +204,47 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
     if (!r.ok) throw new Error(`${r.status} for ${url}`);
     return createImageBitmap(await r.blob(), turned ? { imageOrientation: "flipY" } : undefined);
   };
+  // Without the pictures printed out at sea: clear, so water shows.
+  const plain = (image: ImageBitmap, t: Tile): ImageBitmap => {
+    const over = worn === "low" ? [] : insetsIn(map, box(t));
+    if (!over.length) return image;
+    const canvas = new OffscreenCanvas(SIZE, SIZE), g = canvas.getContext("2d")!, n = 2 ** t.z;
+    g.drawImage(image, 0, 0, SIZE, SIZE);
+    image.close();
+    g.globalCompositeOperation = "destination-out";
+    for (const ring of over) {
+      g.beginPath();
+      for (const [lat, lon] of ring) {
+        const s = Math.sin((lat * Math.PI) / 180), y = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n - t.y;
+        g.lineTo((((lon + 180) / 360) * n - t.x) * SIZE, (1 - y) * SIZE); // upside down, as the picture
+      }
+      g.fill();
+    }
+    return canvas.transferToImageBitmap();
+  };
   const chart = async ({ z, x, y }: Tile, signal: AbortSignal): Promise<ImageBitmap | null> => {
-    if (z <= finest) return (await names()).has(key({ z, x, y })) ? picture(`${o.charts}${z}/${x}/${y}.webp`, signal, true) : null;
+    const at = (of: Worn) => picture(`${o.charts[of]}${z}/${x}/${y}.webp`, signal, true);
+    const from = worn === "tac" ? "sectional" : worn;
+    if (worn === "tac" && (await names("tac")).has(key({ z, x, y }))) return at("tac");
+    // Past the finest, our own only where the FAA's needed mending (scripts/build-charts.ts).
+    if ((await names(from)).has(key({ z, x, y }))) return at(from);
+    if (z <= finest) return null;
+    if (from === "low" && map === "alaska") {
+      // The FAA has no tiles of these, and the sheets show no more than our finest does: a part of that, larger.
+      const up = 2 ** (z - finest), over = { z: finest, x: Math.floor(x / up), y: Math.floor(y / up) };
+      const sheet = (await names(from)).has(key(over)) && (await picture(`${o.charts.low}${key(over)}.webp`, signal, true));
+      if (!sheet) return null;
+      const side = SIZE / up, part = await createImageBitmap(sheet, (x - over.x * up) * side, (up - 1 - (y - over.y * up)) * side, side, side, { resizeWidth: SIZE, resizeHeight: SIZE, resizeQuality: "high" });
+      sheet.close();
+      return part;
+    }
     if (!onMap(fade, map, { z, x, y }, true)) return null;
-    const n = 2 ** (FAA_ZOOM - z), side = SIZE / n, world2 = 2 ** FAA_ZOOM;
+    const { name, zoom } = SERVICE[from], n = 2 ** (zoom - z), side = SIZE / n, world2 = 2 ** zoom;
     const canvas = new OffscreenCanvas(SIZE, SIZE), g = canvas.getContext("2d")!;
     g.imageSmoothingQuality = "high";
     g.setTransform(1, 0, 0, -1, 0, SIZE); // upside down, as WebGL reads it
     const got = await Promise.all(Array.from({ length: n * n }, async (_, k) => {
-      const i = k % n, j = Math.floor(k / n), part = await picture(`${FAA}/${FAA_ZOOM}/${y * n + j}/${(((x * n + i) % world2) + world2) % world2}`, signal, false);
+      const i = k % n, j = Math.floor(k / n), part = await picture(`${FAA}/${name}/MapServer/tile/${zoom}/${y * n + j}/${(((x * n + i) % world2) + world2) % world2}`, signal, false);
       if (!part) return false;
       g.drawImage(part, i * side, j * side, side, side);
       part.close();
@@ -176,33 +261,41 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
       stop.abort();
     }, STALLED);
     downloads++;
+    const asked = worn;
     try {
-      const ground = t.tile.z >= 8 ? terrain.near(box(t.tile)) : true, image = await chart(t.tile, stop.signal);
-      if (gone || !(await ground)) {
+      const ground = t.tile.z >= 8 ? terrain.near(box(t.tile)) : true, got = await chart(t.tile, stop.signal), image = got && plain(got, t.tile);
+      if (gone || !(await ground) || asked !== worn) {
         image?.close();
         throw new Error("no ground heights");
       }
-      arrived.push({ t, image });
+      arrived.push({ t, image, worn: asked });
     } catch {
       t.loading = undefined;
       if (late || !stop.signal.aborted) t.wait = performance.now() + RETRY;
       // The whole map's own tiles: with nothing coarser to show, plain land and water stand in.
       if (!gone && t.tile.z === top[0].z && !t.mesh) {
         t.paper = true;
-        arrived.push({ t, image: null });
+        arrived.push({ t, image: null, worn });
       }
     }
     clearTimeout(timer);
     downloads--;
     if (!gone) o.changed();
   };
-  const finish = ({ t, image }: (typeof arrived)[number]) => {
+  const finish = ({ t, image, worn: was }: (typeof arrived)[number]) => {
     t.loading = undefined;
-    if (t.used < frame - IDLE_LOAD) {
+    if (was !== worn || t.used < frame - IDLE_LOAD) {
       image?.close();
       return;
     }
-    const m = t.mesh?.material ?? material(t);
+    const m = (t.face ??= material(t));
+    // Its chart from before, if it had one.
+    if (t.mesh && m.map !== none) {
+      m.map?.dispose();
+      t.image?.close();
+      t.image = undefined;
+      m.map = none;
+    }
     if (image) {
       t.image = image;
       const texture = new THREE.Texture(image);
@@ -228,8 +321,9 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
     if (t.mesh) {
       world.remove(t.mesh);
       t.mesh.geometry.dispose();
-      if (t.mesh.material.map !== none) t.mesh.material.map?.dispose();
-      t.mesh.material.dispose();
+      if (t.face!.map !== none) t.face!.map?.dispose();
+      t.face!.dispose();
+      t.bare?.dispose();
       t.image?.close();
     }
     tiles.delete(key(t.tile));
@@ -267,6 +361,8 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
     update(camera, moving) {
       frame++;
       const begun = performance.now();
+      // What changed in this frame must be drawn in it: the last tile to arrive, the last step of one fading in.
+      let changed = arrived.length > 0;
       for (let i = 0; i < UPLOADS && arrived.length && performance.now() - begun < UPLOAD_MS; i++) finish(arrived.shift()!);
       const { draw, load: wanted } = pick(camera, 0, 0), now = performance.now(), step = Math.min(0.1, (now - last) / 1000) / FADE_IN;
       last = now;
@@ -275,11 +371,22 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
       for (const d of draw) {
         const t = held(d.tile);
         on.add(t);
+        const was = t.shown;
         t.shown = d.over ? Math.min(1, t.shown + step) : 1;
+        if (t.shown !== was) changed = true;
         if (t.shown < 1) fading = true;
         t.sunk.value.set(...(d.sunk.map(Number) as [number, number, number, number]));
-        t.mesh!.material.opacity = t.shown;
-        t.mesh!.material.depthWrite = d.depth;
+        const mesh = t.mesh!, face = t.face!;
+        face.opacity = t.shown;
+        if (d.fading.some((v) => v)) {
+          if (!t.bare) (t.bare = material(t)).depthWrite = false;
+          t.bare.map = face.map;
+          t.bare.opacity = t.shown;
+          const part = mesh.geometry.index!.count / 4;
+          mesh.geometry.clearGroups();
+          d.fading.forEach((v, q) => mesh.geometry.addGroup(q * part, part, +v));
+          mesh.material = [face, t.bare];
+        } else mesh.material = face;
         if (t.paper) wanted.push({ tile: d.tile, pri: 0 });
       }
       for (const t of tiles.values()) {
@@ -313,9 +420,19 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
         idle.sort((a, b) => a.used - b.used);
         for (const t of idle.slice(0, Math.max(0, n - HELD))) drop(t);
       }
-      return fading || waiting || downloads > 0 || arrived.length > 0;
+      return changed || fading || waiting || downloads > 0 || arrived.length > 0;
     },
-    strength: (lat, lon) => strengthAt(fade, map, lat, lon),
+    setChart(name) {
+      if (name === worn || !o.charts[name]) return;
+      worn = name;
+      whole.value = +(name === "low" && map === "alaska");
+      for (const t of tiles.values()) {
+        t.loading?.abort();
+        // Asked for again as if its chart had never come.
+        if (t.mesh) t.paper = true;
+      }
+      o.changed();
+    },
     levels: () => new Map([...tiles].filter(([, t]) => t.seen).map(([k, t]) => [k, t.shown])),
     dispose() {
       gone = true;
@@ -326,6 +443,10 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
       }
       for (const a of arrived) a.image?.close();
       fadeMap.dispose();
+      coast.dispose();
+      sheet.dispose();
+      beneath.material.dispose();
+      world.remove(beneath);
       none.dispose();
     },
   };

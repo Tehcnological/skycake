@@ -20,7 +20,7 @@ export function choose(roots, view, slot, { split = 614, max = 11 } = {}) {
     const load = [];
     // Drawn at full strength from the first frame, whatever it lies on: finer tiles stand on it or it replaces them.
     const solid = new Set();
-    const plain = (tile) => ({ tile, sunk: [false, false, false, false], depth: true, over: false });
+    const plain = (tile) => ({ tile, sunk: [false, false, false, false], fading: [false, false, false, false], over: false });
     // The finer tiles that showed last frame, up to three zooms down.
     const finer = (t, deep = 3) => kids(t).flatMap((k) => {
         const s = slot(k);
@@ -33,7 +33,6 @@ export function choose(roots, view, slot, { split = 614, max = 11 } = {}) {
         const s = slot(t);
         if (s?.blank)
             return true;
-        const pri = view.far(t) / tileSize(t);
         if (t.z < max && view.pixels(t) > split) {
             const parts = kids(t).map((k) => {
                 const draws = [];
@@ -45,20 +44,21 @@ export function choose(roots, view, slot, { split = 614, max = 11 } = {}) {
                 return true;
             }
             if (!s?.ready) {
-                load.push({ tile: t, pri: pri - 2 });
+                load.push({ tile: t, pri: view.far(t) / tileSize(t) - 2 });
                 out.push(...under);
                 return false;
             }
             for (const d of under)
                 d.over = !solid.has(d);
-            // Where a finer tile is still fading in, this one's rougher ground must not hide it.
-            const self = { tile: t, sunk: parts.map((p) => p.full), depth: !parts.some((p) => !p.full && p.draws.length), over: false };
+            // Where a finer tile is still fading in, this one's rougher ground must not hide it. Only there: where it hid nothing,
+            // airspace under the ground would show for as long as the fade.
+            const self = { tile: t, sunk: parts.map((p) => p.full), fading: parts.map((p) => !p.full && p.draws[0]?.tile.z === t.z + 1), over: false };
             solid.add(self);
             out.push(self, ...under);
             return true;
         }
         if (!s?.ready) {
-            load.push({ tile: t, pri });
+            load.push({ tile: t, pri: view.far(t) / tileSize(t) });
             for (const k of finer(t)) {
                 const d = plain(k);
                 solid.add(d);

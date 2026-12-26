@@ -1,10 +1,10 @@
 // A scene: everything the view shows at one moment. Free roam starts from one; walkthrough steps and quiz questions
 // each set one. resolve() fills in the defaults and checks every name against the area's data.
-import { KINDS, chartsIn, modeOf, pickChart } from "./airspace.js";
+import { KINDS, chartsIn, drawn, modeOf, pickChart } from "./airspace.js";
 export class SceneError extends Error {
 }
 export function resolve(scene, data) {
-    const raised = new Set();
+    const raised = new Set(), known = new Set(data.areas.map((a) => a.id));
     for (const r of scene.raise ?? []) {
         if (typeof r === "string") {
             for (const a of data.areas)
@@ -12,7 +12,7 @@ export function resolve(scene, data) {
                     raised.add(a.id);
         }
         else {
-            if (!data.areas.some((a) => a.id === r.area))
+            if (!known.has(r.area))
                 throw new SceneError(`no area ${r.area}`);
             raised.add(r.area);
         }
@@ -130,7 +130,7 @@ export function usable(scene, data, hasFix, warn) {
 }
 /** Free roam's first view: every airspace type in the area raised, the whole chart in view. */
 export function freeRoamScene(data) {
-    return { camera: "fit", raise: KINDS.filter((k) => data.areas.some((a) => a.kind === k)) };
+    return { camera: "fit", raise: KINDS.filter((k) => drawn(k) && data.areas.some((a) => a.kind === k)) };
 }
 /** mount()'s older options as a first scene; undefined when none is given. */
 export function shorthand(o, data) {

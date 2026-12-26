@@ -32,7 +32,7 @@ export function conic(p1, p2, lat0, lon0) {
         toLatLon(x, z) {
             const want = (Math.hypot(x, rho0 + z) / c) ** (1 / n);
             let lat = Math.PI / 2 - 2 * Math.atan(want);
-            for (let i = 0, step = 1; i < 15 && step > 1e-12; i++) {
+            for (let i = 0, step = 1; i < 15 && step > 1e-10; i++) {
                 const next = Math.PI / 2 - 2 * Math.atan(want * ((1 - E * Math.sin(lat)) / (1 + E * Math.sin(lat))) ** (E / 2));
                 step = Math.abs(next - lat);
                 lat = next;

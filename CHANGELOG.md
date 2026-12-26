@@ -4,6 +4,14 @@ Notable changes. Sites install skycake from GitHub, so a version here is the `ve
 
 ## Unreleased
 
+- The final approach fix shows as a Maltese cross, except while a question is open.
+- The ADIZ is no longer drawn; data that still holds it is fine.
+- Class E by its floor (700 ft, 14,500 ft and others) is no longer drawn: the chart shows it. Surface Class E stays, and the class of a place still counts the 700 ft areas. A scene that raises `EFLOOR` or `E700` shows nothing for it.
+- Two maps of the whole USA and Alaska, streamed: sectional, TAC and IFR low, airspace, airports, airways, procedures, plates and diagrams. They need a connection.
+- Where two types of airspace share an edge, its color no longer flips as the view moves.
+- An area's label stays clear of fix and airport tags, and over a fix only the fix's tag shows.
+- Mouse: a drag keeps the ground under the pointer at any tilt and stops when the button is let go; the wheel zooms about three times as fast, about the spot under the pointer. An area's label goes as soon as the view moves, and the camera never goes under the ground.
+- Search finds airports by id or name as well as procedures, and moves the view to the one picked.
 - New area: Hawaii, Niihau to Hilo, 17 in all. The sectional's Honolulu inset stands in for a TAC.
 - Data build: surface Class E with a published ceiling (Honolulu, 3,300 ft; Aurora, up to 7,500) is drawn to it, not to 700 ft over the highest ground. Hawaii has it now, the other areas from the next cycle.
 - Airport diagrams: placed by the tick lines on the page's frame, not by the middle of their labels, which the FAA pushes aside near a corner. 18 more airports have one (5B6, KAPF, KDEN, KENW, KFDK, KGXY, KHND, KLAX, KLGB, KNTD, KPAO, KSBD, KSDL, KSNA, KSQL, KSUU, KTIW, PHOG) and the rest sit closer: against the runway ends in the CIFP, the typical miss went from 17 ft to 6. 15 military airports have one too (KADW, KBKF, KCEF, KDAA, KHST, KLUF, KMGE, KNEL, KNFG, KNFW, KNQX, KNZY, KRIV, KTCM, KWRI): their font is read, and pages printed at an angle are turned square. Left out: KLVJ prints one longitude, and the printed grids of KNYG and KSLI don't match their own runways.

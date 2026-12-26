@@ -6,10 +6,10 @@ import { SceneError, firstScene, framedOnly, freeRoamScene, inheritedPlate, reso
 
 const data: AirspaceFile = JSON.parse(readFileSync(new URL("../data/phoenix/area.json", import.meta.url), "utf8"));
 
-test("free roam starts with every type in the area raised, framed on the whole chart", () => {
+test("free roam starts with every type drawn in the area raised, framed on the whole chart", () => {
   const r = resolve(freeRoamScene(data), data);
   assert.equal(r.camera, "fit");
-  assert.equal(r.raised.size, data.areas.length);
+  assert.equal(r.raised.size, data.areas.filter((a) => a.kind !== "E700").length); // the chart shows Class E from 700 ft
   assert.deepEqual([r.diagram, r.height, r.tags, r.procedures], [null, 1, true, []]);
 });
 

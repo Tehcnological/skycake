@@ -127,3 +127,13 @@ export function fixTags(procedures: Procedure[]): Fix[] {
   }
   return [...tags.values()];
 }
+
+/**
+ * Where a label of a size goes by the pointer: above and right of it, or the first other side where it covers none of the
+ * boxes in taken ([left, top, right, bottom]), or the side where it covers least. Kept inside the view.
+ */
+export function tipSpot([x, y]: number[], [w, h]: number[], [vw, vh]: number[], taken: number[][]): [left: number, top: number] {
+  const sides = [[x + 12, y - h - 8], [x - w - 12, y - h - 8], [x + 12, y + 16], [x - w - 12, y + 16]].map(([l, t]): [number, number] => [Math.max(8, Math.min(l, vw - w - 8)), Math.max(8, Math.min(t, vh - h - 8))]);
+  const covers = ([l, t]: number[]) => taken.reduce((sum, b) => sum + Math.max(0, Math.min(l + w, b[2]) - Math.max(l, b[0])) * Math.max(0, Math.min(t + h, b[3]) - Math.max(t, b[1])), 0);
+  return sides.reduce((best, s) => (covers(s) < covers(best) ? s : best));
+}

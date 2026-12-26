@@ -1,7 +1,8 @@
 // What a site embeds: mount() builds the view inside any element. The area's data loads at once; three.js and the
 // chart only when the element comes into sight. Styles are in style.css, which the site loads.
-import { chartsOf, type AirspaceFile, type Area, type ChartName, type Kind, type Mode } from "./airspace.js";
+import { KINDS, chartsOf, groundOf, type AirspaceFile, type Area, type ChartName, type Kind, type Mode } from "./airspace.js";
 import type { ProcType, Procedure } from "./procedure.js";
+import { tipSpot } from "./roam.js";
 import { firstScene, type Scene } from "./scene.js";
 import type { QuestionType } from "./generate.js";
 import type { Quiz, QuizResult } from "./quiz.js";
@@ -97,11 +98,16 @@ export type Labels = {
   zoomFit: string;
   plateMissing: string;
   plateEmpty: string;
+  /** Opens a chart that is the FAA's own PDF, in a new tab. */
+  plateLink: string;
   /** The diagram control: its value with no airport, or one without a diagram; its hints and their notice. */
   diagramPick: string;
   diagramNone: string;
   diagramPickHint: string;
   diagramNoneHint: (airport: string) => string;
+  /** Its value and hint where the diagram is the FAA's own PDF, opened in a new tab. */
+  diagramPdf: string;
+  diagramPdfHint: (airport: string) => string;
   diagramShow: (airport: string) => string;
   diagramHide: (airport: string) => string;
   /** An embedded view's loading screen: its words while loading, each step, and on failure. */
@@ -144,7 +150,7 @@ export type Labels = {
 };
 
 export const LABELS: Labels = {
-  kinds: { B: "Class B", C: "Class C", D: "Class D", E: "Class E", E700: "E 700 ft", EFLOOR: "E other floors", MODEC: "Mode C", TRSA: "TRSA", SFRA: "SFRA", SATR: "SATR", R: "Restricted", P: "Prohibited", W: "Warning", MOA: "MOA", A: "Alert", TFR: "TFR", NSA: "NSA", ADIZ: "ADIZ", DC60: "91.161 area" },
+  kinds: { B: "Class B", C: "Class C", D: "Class D", E: "Class E", E700: "E 700 ft", MODEC: "Mode C", TRSA: "TRSA", SFRA: "SFRA", SATR: "SATR", R: "Restricted", P: "Prohibited", W: "Warning", MOA: "MOA", A: "Alert", TFR: "TFR", NSA: "NSA", DC60: "91.161 area" },
   groups: { IAP: "approaches", STAR: "arrivals", SID: "departures" },
   airspace: "airspace",
   search: "airport or procedure",
@@ -212,10 +218,13 @@ export const LABELS: Labels = {
   zoomFit: "fit",
   plateMissing: "This chart did not load.",
   plateEmpty: "pick an airport or procedure to view its chart",
+  plateLink: "open FAA chart",
   diagramPick: "pick",
   diagramNone: "none",
   diagramPickHint: "pick an airport to view its diagram",
   diagramNoneHint: (airport) => `${airport} has no FAA airport diagram`,
+  diagramPdf: "PDF",
+  diagramPdfHint: (airport) => `open ${airport} airport diagram, FAA PDF`,
   diagramShow: (airport) => `show ${airport} airport diagram`,
   diagramHide: (airport) => `hide ${airport} airport diagram`,
   loading: "loading…",
@@ -334,6 +343,8 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
       if (!r.ok) throw new Error(`skycake: ${r.status} for ${url("area.json")}`);
       return r.json();
     });
+    // Data built for an older engine can hold areas this one doesn't draw (the ADIZ, Class E by its floor).
+    data.areas = data.areas.filter((x) => KINDS.includes(x.kind));
     // The viewer takes absolute URLs.
     data.charts = { sectional: url(data.charts.sectional), ...(data.charts.tac && { tac: { ...data.charts.tac, url: url(data.charts.tac.url) } }), ...(data.charts.low && { low: url(data.charts.low) }), ...(data.charts.area && { area: { ...data.charts.area, url: url(data.charts.area.url) } }) };
     data.dem = { ...data.dem, url: url(data.dem.url) };
@@ -359,8 +370,15 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
       tip.hidden = !a;
       if (!a) return;
       tip.textContent = "";
-      tip.append(Object.assign(document.createElement("span"), { className: "name", textContent: a.name }), a.kind === "E700" ? h("span", {}, L.floor700) : fraction(a, data.ground));
-      tip.style.transform = `translate(${Math.min(x + 12, view.clientWidth - tip.offsetWidth - 8)}px, ${Math.max(y - tip.offsetHeight - 8, 8)}px)`;
+      tip.append(Object.assign(document.createElement("span"), { className: "name", textContent: a.name }), a.kind === "E700" ? h("span", {}, L.floor700) : fraction(a, groundOf(a, data)));
+      // Clear of the fixes and airports around the pointer.
+      const o = view.getBoundingClientRect();
+      const taken = [...view.querySelectorAll<HTMLElement>(".tag.fix, .tag.sym, .tag.apt")].filter((t) => t.style.visibility === "visible").map((t) => {
+        const r = t.getBoundingClientRect();
+        return [r.left - o.left, r.top - o.top, r.right - o.left, r.bottom - o.top];
+      });
+      const [left, top] = tipSpot([x, y], [tip.offsetWidth, tip.offsetHeight], [view.clientWidth, view.clientHeight], taken);
+      tip.style.transform = `translate(${left}px, ${top}px)`;
     };
     const v = await build(
       view,

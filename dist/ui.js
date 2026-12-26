@@ -1,10 +1,11 @@
 // What a site embeds: mount() builds the view inside any element. The area's data loads at once; three.js and the
 // chart only when the element comes into sight. Styles are in style.css, which the site loads.
-import { chartsOf } from "./airspace.js";
+import { KINDS, chartsOf, groundOf } from "./airspace.js";
+import { tipSpot } from "./roam.js";
 import { firstScene } from "./scene.js";
 import { STEPS, browserStorage, initial, store } from "./a11y.js";
 export const LABELS = {
-    kinds: { B: "Class B", C: "Class C", D: "Class D", E: "Class E", E700: "E 700 ft", EFLOOR: "E other floors", MODEC: "Mode C", TRSA: "TRSA", SFRA: "SFRA", SATR: "SATR", R: "Restricted", P: "Prohibited", W: "Warning", MOA: "MOA", A: "Alert", TFR: "TFR", NSA: "NSA", ADIZ: "ADIZ", DC60: "91.161 area" },
+    kinds: { B: "Class B", C: "Class C", D: "Class D", E: "Class E", E700: "E 700 ft", MODEC: "Mode C", TRSA: "TRSA", SFRA: "SFRA", SATR: "SATR", R: "Restricted", P: "Prohibited", W: "Warning", MOA: "MOA", A: "Alert", TFR: "TFR", NSA: "NSA", DC60: "91.161 area" },
     groups: { IAP: "approaches", STAR: "arrivals", SID: "departures" },
     airspace: "airspace",
     search: "airport or procedure",
@@ -72,10 +73,13 @@ export const LABELS = {
     zoomFit: "fit",
     plateMissing: "This chart did not load.",
     plateEmpty: "pick an airport or procedure to view its chart",
+    plateLink: "open FAA chart",
     diagramPick: "pick",
     diagramNone: "none",
     diagramPickHint: "pick an airport to view its diagram",
     diagramNoneHint: (airport) => `${airport} has no FAA airport diagram`,
+    diagramPdf: "PDF",
+    diagramPdfHint: (airport) => `open ${airport} airport diagram, FAA PDF`,
     diagramShow: (airport) => `show ${airport} airport diagram`,
     diagramHide: (airport) => `hide ${airport} airport diagram`,
     loading: "loading…",
@@ -166,6 +170,8 @@ export async function mount(host, o) {
                 throw new Error(`skycake: ${r.status} for ${url("area.json")}`);
             return r.json();
         });
+        // Data built for an older engine can hold areas this one doesn't draw (the ADIZ, Class E by its floor).
+        data.areas = data.areas.filter((x) => KINDS.includes(x.kind));
         // The viewer takes absolute URLs.
         data.charts = { sectional: url(data.charts.sectional), ...(data.charts.tac && { tac: { ...data.charts.tac, url: url(data.charts.tac.url) } }), ...(data.charts.low && { low: url(data.charts.low) }), ...(data.charts.area && { area: { ...data.charts.area, url: url(data.charts.area.url) } }) };
         data.dem = { ...data.dem, url: url(data.dem.url) };
@@ -193,8 +199,15 @@ export async function mount(host, o) {
             if (!a)
                 return;
             tip.textContent = "";
-            tip.append(Object.assign(document.createElement("span"), { className: "name", textContent: a.name }), a.kind === "E700" ? h("span", {}, L.floor700) : fraction(a, data.ground));
-            tip.style.transform = `translate(${Math.min(x + 12, view.clientWidth - tip.offsetWidth - 8)}px, ${Math.max(y - tip.offsetHeight - 8, 8)}px)`;
+            tip.append(Object.assign(document.createElement("span"), { className: "name", textContent: a.name }), a.kind === "E700" ? h("span", {}, L.floor700) : fraction(a, groundOf(a, data)));
+            // Clear of the fixes and airports around the pointer.
+            const o = view.getBoundingClientRect();
+            const taken = [...view.querySelectorAll(".tag.fix, .tag.sym, .tag.apt")].filter((t) => t.style.visibility === "visible").map((t) => {
+                const r = t.getBoundingClientRect();
+                return [r.left - o.left, r.top - o.top, r.right - o.left, r.bottom - o.top];
+            });
+            const [left, top] = tipSpot([x, y], [tip.offsetWidth, tip.offsetHeight], [view.clientWidth, view.clientHeight], taken);
+            tip.style.transform = `translate(${left}px, ${top}px)`;
         };
         const v = await build(view, data, show, (kind, on) => fig.dispatchEvent(new CustomEvent("skycake-raised", { detail: { kind, on } })), (airport) => fig.dispatchEvent(new CustomEvent("skycake-airport", { detail: { airport } })), a11y.on);
         // Keyboard: arrows turn the view, Shift and arrows move it, + and - zoom, only while the view has focus.

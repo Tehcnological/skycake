@@ -1,10 +1,10 @@
 // Free roam's controls, over the 3D view. Desktop: floating panels in the corners (Airspace top left, search top
 // right, view buttons bottom right). Phone: a tab bar along the bottom, menus as sheets above it. One DOM for both;
 // style.css decides what shows. Every change goes through roam.ts and reaches the viewer as a scene.
-import { KINDS, chartsIn, feetText, modeOf, pickChart, shownIn } from "./airspace.js";
+import { KINDS, chartsIn, drawn, feetText, groundOf, modeOf, pickChart, shownIn } from "./airspace.js";
 import { add, pickAirport, raiseNow, remove, sceneOf, start, toggleDiagram } from "./roam.js";
 import { SceneError, framedOnly, resolve } from "./scene.js";
-import { airportList, proceduresAt, search } from "./search.js";
+import { airportList, findAirports, proceduresAt, search } from "./search.js";
 import { pad } from "./pad.js";
 import { plateView } from "./plate.js";
 import { picker } from "./picker.js";
@@ -57,7 +57,8 @@ let mounts = 0;
 export function freeRoam(c) {
     const { fig, view: v, data, labels: L } = c;
     const has = (a) => !!data.airports.find((x) => x.id === a)?.diagram;
-    const anyDiagram = data.airports.some((a) => !!a.diagram);
+    const pdfOf = (a) => data.airports.find((x) => x.id === a)?.diagramPdf;
+    const anyDiagram = data.airports.some((a) => !!a.diagram || !!a.diagramPdf);
     let r = start(c.first, c.airport ?? undefined);
     // Once the first scene is showing, every change keeps what is raised on screen.
     let shown = false;
@@ -69,7 +70,7 @@ export function freeRoam(c) {
     const startIfr = !c.first.chart && (c.first.procedures ?? []).some((p) => typeOf(p) === "IAP") ? chartsIn(data.charts, "ifr")[0] : undefined;
     let chart = startIfr ?? pickChart(data.charts, c.first.chart);
     const lastIn = { [modeOf(chart)]: chart };
-    const present = KINDS.filter((k) => data.areas.some((a) => a.kind === k));
+    const present = KINDS.filter((k) => drawn(k) && data.areas.some((a) => a.kind === k));
     // Airspace: a button and its list (desktop top left; phone: a sheet from the Airspace tab).
     // Ids for aria-controls, unique to this mount: two viewers can share a page.
     const uid = String(++mounts);
@@ -214,10 +215,17 @@ export function freeRoam(c) {
     viewEl.after(summary);
     viewEl.setAttribute("aria-describedby", summary.id);
     const writeSummary = () => {
-        const raised = v.raisedAreas().flatMap((id) => data.areas.find((a) => a.id === id) ?? []);
+        const up = new Set(v.raisedAreas());
+        let raised = data.areas.filter((a) => up.has(a.id));
+        const now = v.camera();
+        if (data.projection && typeof now === "object" && "target" in now) {
+            // A whole country's would never be heard out: the 40 nearest the middle of the view.
+            const [lat, lon] = now.target, k = Math.cos((lat * Math.PI) / 180), away = new Map(raised.map((a) => [a, Math.hypot(a.rings[0][0][0] - lat, (a.rings[0][0][1] - lon) * k)]));
+            raised = raised.sort((a, b) => away.get(a) - away.get(b)).slice(0, 40);
+        }
         summary.textContent = describe({
             chart: `${L.charts[chart]} ${data.edition}`,
-            areas: raised.map((a) => ({ name: a.name, floor: feetText(a.floor, data.ground), ceiling: feetText(a.ceiling, data.ground) })),
+            areas: raised.map((a) => ({ name: a.name, floor: feetText(a.floor, groundOf(a, data)), ceiling: feetText(a.ceiling, groundOf(a, data)) })),
             procedures: r.procedures.map((p) => `${p.airport} ${p.name}`),
         }, L);
     };
@@ -350,7 +358,7 @@ export function freeRoam(c) {
         }
         files = loaded.filter((p) => !!p);
         drawChips();
-        const canDiagram = r.airport !== null && has(r.airport);
+        const canDiagram = r.airport !== null && (has(r.airport) || !!pdfOf(r.airport));
         diagramButton.hidden = tabs.diagram.hidden = !anyDiagram;
         diagramButton.setAttribute("aria-disabled", String(!canDiagram));
         tabs.diagram.setAttribute("aria-disabled", String(!canDiagram));
@@ -360,6 +368,11 @@ export function freeRoam(c) {
             diagramTool.value.textContent = L.diagramPick;
             diagramButton.title = tabs.diagram.title = L.diagramPickHint;
             diagramButton.setAttribute("aria-label", `${L.diagram}: ${L.diagramPickHint}`);
+        }
+        else if (pdfOf(r.airport)) {
+            diagramTool.value.textContent = L.diagramPdf;
+            diagramButton.title = tabs.diagram.title = L.diagramPdfHint(r.airport);
+            diagramButton.setAttribute("aria-label", `${L.diagram}: ${L.diagramPdfHint(r.airport)}`);
         }
         else if (!has(r.airport)) {
             diagramTool.value.textContent = L.diagramNone;
@@ -423,15 +436,27 @@ export function freeRoam(c) {
             }
         }
     };
-    const showAirport = (id) => {
+    /** go: moves the view there, for an airport that was looked up and not tapped. */
+    const showAirport = (id, go = false) => {
         browse = id;
         r = pickAirport(r, id, has);
+        const a = data.airports.find((x) => x.id === id);
+        if (go && a)
+            r = { ...r, camera: { azimuth: 0, tilt: 50, distance: 30, target: [a.lat, a.lon] } };
         input.value = "";
         // A phone's search is shut until asked for: open it for the list, without the keyboard.
         if (findButton.offsetParent)
             setFind(true, false);
         showResults();
         refresh();
+    };
+    /** On a country's map, the airports nearest the middle of the view first; in a region, as they are. */
+    const nearest = () => {
+        const now = v.camera();
+        if (!data.projection || typeof now !== "object" || !("target" in now))
+            return data.airports;
+        const [lat, lon] = now.target, k = Math.cos((lat * Math.PI) / 180);
+        return data.airports.map((a) => ({ a, d: Math.hypot(a.lat - lat, (a.lon - lon) * k) })).sort((p, q) => p.d - q.d).map((x) => x.a);
     };
     const showResults = (notice) => {
         warmIfr();
@@ -441,8 +466,13 @@ export function freeRoam(c) {
             results.append(h("p", { class: "sc-notice", role: "status" }, notice));
         const at = browse === null ? undefined : data.airports.find((a) => a.id === browse);
         if (q.trim()) {
-            const groups = search(q, data.airports);
-            if (!groups.length)
+            const found = findAirports(q, data.airports), groups = search(q, nearest());
+            if (found.length) {
+                results.append(h("p", { class: "sc-group" }, L.airports));
+                for (const a of found)
+                    results.append(option([h("b", {}, a.id), h("span", {}, a.name)], () => showAirport(a.id, true), "sc-airport"));
+            }
+            if (!found.length && !groups.length)
                 results.append(h("p", { class: "sc-none" }, L.noMatches));
             listGroups(groups);
         }
@@ -456,8 +486,9 @@ export function freeRoam(c) {
         }
         else {
             results.append(h("p", { class: "sc-group" }, L.airports));
-            for (const a of airportList(data.airports))
-                results.append(option([h("b", {}, a.id), h("span", {}, a.name)], () => showAirport(a.id), "sc-airport"));
+            // A country has thousands: those nearest the view, the rest by typing.
+            for (const a of data.projection ? nearest().filter((x) => x.procedures.length).slice(0, 40) : airportList(data.airports))
+                results.append(option([h("b", {}, a.id), h("span", {}, a.name)], () => showAirport(a.id, !!data.projection), "sc-airport"));
         }
         results.hidden = false;
     };
@@ -476,6 +507,9 @@ export function freeRoam(c) {
             results.hidden = true;
     }, { signal });
     const toggleDiagramNow = () => {
+        const pdf = pdfOf(r.airport);
+        if (pdf)
+            return void window.open(pdf, "_blank", "noopener");
         if (r.airport === null || !has(r.airport)) {
             browse = null;
             input.value = "";

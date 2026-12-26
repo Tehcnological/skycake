@@ -44,15 +44,14 @@ html, body { margin: 0; background: var(--canvas); color: var(--ink); font: 400 
 .areas .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .areas .actions > * { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 14px; border-radius: 0; font: 600 14px/1 var(--head); text-decoration: none; cursor: pointer; transform-origin: left center; }
 /* Open area: the primary solid tile action. */
-.areas .go { flex: 1 1 auto; border: 0; background: var(--fill); color: var(--tile-ink); transition: background-color 0.16s, transform 0.14s var(--ease); }
+.areas .go { flex: 1 1 auto; border: 0; background: var(--fill); color: var(--tile-ink); transition: background-color 0.16s; }
 .areas .go:hover { background: var(--fill-hover); }
-.areas .go:active { background: var(--fill-down); transform: perspective(500px) rotateY(-2deg) scale(0.985); }
+.areas .go:active { background: var(--fill-down); }
 /* The offline copy: a flat button; hover fills it. */
 .areas button { position: relative; isolation: isolate; min-width: 128px; border: 0; background: var(--canvas); color: var(--ink2); font-weight: 400; font-variant-numeric: tabular-nums; transition: color 0.24s var(--ease-std), transform 0.14s var(--ease); }
 .areas button::before { content: ""; position: absolute; z-index: -1; left: 0; right: 0; bottom: 0; height: 2px; background: var(--fill); opacity: 0.45; transition: height 0.26s var(--ease-std), opacity 0.18s; }
 .areas button:hover:not(:disabled) { color: var(--tile-ink); }
 .areas button:hover:not(:disabled)::before { height: 100%; opacity: 1; }
-.areas button:active:not(:disabled) { transform: perspective(500px) rotateY(-2deg) scale(0.985); }
 .areas button[data-state="saved"] { color: var(--mark); font-weight: 600; }
 .areas button[data-state="saved"]::before, .areas button[data-state="saving"]::before { opacity: 0; }
 .areas button:disabled { cursor: default; }
@@ -141,6 +140,8 @@ body:has(#app > .areas) { min-height: 100svh; background-image: url(contours-pag
 :root[data-a11y] .areas .tutorial-link { min-height: 48px; border: 1px solid var(--edge); font-size: 16px; }
 #app .areas ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; }
 #app .areas li { gap: 0; padding: 0; border-radius: 0; }
+#app .areas li.wide { grid-column: 1 / -1; }
+#app .areas li.wide .chart-preview { height: clamp(110px, 18vw, 150px); }
 .chart-preview { display: block; width: 100%; height: clamp(78px, 10vw, 108px); object-fit: cover; border-radius: 0; }
 .areas .info { padding: 12px 14px 10px; }
 .areas li .actions { padding: 0 14px 14px; }
