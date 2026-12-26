@@ -17,13 +17,14 @@ import { CELLS, WINDOW, cellAt, fadeSize, onMap, roots, type Streamed } from "..
 import { box, key, kids, latAt, type Tile } from "../src/tiles.js";
 import { unzipSync } from "fflate";
 import { chartMask, fadeOf } from "./charts.js";
+import { editionAt } from "./check-charts.js";
 import { states } from "./gaps.js";
 import { sheet, toPixels } from "./sheet.js";
 
 const ROOT = join(import.meta.dirname, "..");
 const FAA = (low: boolean) => `https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services/${low ? "IFR_AreaLow" : "VFR_Sectional"}/MapServer/tile`;
 const DAY = 86_400_000;
-const edition = new Date(Date.UTC(2026, 9, 29) + Math.floor((Date.now() - Date.UTC(2026, 9, 29)) / (56 * DAY)) * 56 * DAY).toISOString().slice(0, 10);
+const edition = editionAt(Date.now());
 const SIZE = 512;
 /** The zoom the tiles are averaged from. The IFR low charts end at 11; at 12 there are only area charts, on white. */
 const source = (low: boolean) => (low ? 11 : 12);
@@ -177,6 +178,7 @@ const LOW_SHEETS: { zip: string; tif: string; map: Ring; name?: [x0: number, y0:
   { zip: "enr_akl02", tif: "ENR_AKL02C.tif", map: [[91, 108], [4534, 108], [4534, 7573], [91, 7573]], name: [4360, 6460, 4490, 7390] },
   { zip: "enr_akl02", tif: "ENR_AKL02W.tif", map: [[1412, 120], [4552, 120], [4552, 7566], [106, 7566], [106, 4028], [1412, 4028]], name: [3870, 6700, 4020, 7390] },
 ];
+const FRAME = 0.9; // of a side
 const inside = (ring: Ring, x: number, y: number) => {
   let is = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -189,6 +191,21 @@ const lowSheets = () => Promise.all(LOW_SHEETS.map(async ({ zip, tif, map, name 
   const [y, m, d] = edition.split("-"), file = Object.values(unzipSync(await cached(`${zip}.zip`, `https://aeronav.faa.gov/enroute/${m}-${d}-${y}/${zip}.zip`), { filter: (f) => f.name === tif }))[0];
   if (!file) throw new Error(`no ${tif}`);
   const { data, info } = await sharp(file, { limitInputPixels: false }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  // A sheet laid out anew has its frame elsewhere: along each straight side there is a black line just outside, or nothing is built.
+  map.forEach(([ax, ay], i) => {
+    const [bx, by] = map[(i + 1) % map.length], length = Math.hypot(bx - ax, by - ay), [nx, ny] = [(by - ay) / length, -(bx - ax) / length];
+    if (ax !== bx && ay !== by) return;
+    let on = 0;
+    for (let k = 1; k < 200; k++) {
+      const x = ax + ((bx - ax) * k) / 200, y = ay + ((by - ay) * k) / 200;
+      for (let d = 0; d < 40; d++) if (Math.max(...data.subarray((Math.round(y + ny * d) * info.width + Math.round(x + nx * d)) * 3).subarray(0, 3)) < 90) {
+        on++;
+        break;
+      }
+    }
+    if (process.env.FRAMES) console.log(tif, i, (on / 199).toFixed(2));
+    if (on < 199 * FRAME) throw new Error(`${tif}: no frame along side ${i} of its map: LOW_SHEETS needs measuring again`);
+  });
   if (name) for (let y = name[1]; y < name[3]; y++) for (let x = name[0]; x < name[2]; x++) {
     const k = (y * info.width + x) * 3, [r, g, b] = data.subarray(k, k + 3);
     if (Math.max(r, g, b) - Math.min(r, g, b) < 24) data.fill(255, k, k + 3);
