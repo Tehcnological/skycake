@@ -48,7 +48,8 @@ export type Airport = {
     diagram?: {
         url: string;
         bounds: Bounds;
-    };
+    }; /** The FAA's own PDF of it, where there is no picture to lay on the ground. */
+    diagramPdf?: string;
 };
 type Row = {
     fix: string;

@@ -10,6 +10,8 @@
  *   diagrams/*.webp    FAA airport diagrams (d-TPP), north up, placed by their own ticks
  *   charts/*.png       FAA approach, departure and arrival charts (d-TPP), one greyscale page per PDF, turned to read left to right
  *   charts/*.json      each airport's charts and the procedures they draw (src/tpp.ts)
+ * and into maps/<map>/ for the USA and Alaska: area.json, procedures/*.json and charts/*.json, whose charts are the regions' own
+ * pictures where a region holds the airport and links to the FAA's PDFs elsewhere
  *
  *   npm run data                     # every area, current chart edition
  *   npm run data -- miami            # one area
@@ -36,7 +38,7 @@ import { boundsOf, fitLabels, frame, labelValue, northUp, readOutlines, snapLabe
 import type { Streamed } from "../src/fade.js";
 import { airportsOffMap, parseProcedures, type Airport } from "../src/procedure.js";
 import { BLOCK, FAR, FAR_PER_DEGREE, blockShape } from "../src/terrain.js";
-import { airportBlock, chartGroups, chartRecords, noChart, pageFile, pageTurn, proceduresOn, type ChartEntry } from "../src/tpp.js";
+import { airportBlock, chartGroups, chartLinks, chartRecords, diagramLink, noChart, pageFile, pageTurn, proceduresOn, type ChartEntry } from "../src/tpp.js";
 
 const ROOT = join(import.meta.dirname, "..");
 const DAY = 86_400_000;
@@ -618,6 +620,38 @@ async function plates(airports: Airport[], { base, dir, meta }: Dtpp): Promise<b
   return texts.size > 0;
 }
 
+/** A map's charts and diagrams: a region's own pictures where one holds the airport, else links to the FAA's PDFs. */
+async function mapPlates(airports: Airport[], { base, meta }: Dtpp) {
+  const out = join(OUT, "charts"), cycle = cycleDate.toISOString().slice(0, 10), region = new Map<string, { name: string; airport: Airport }>();
+  await rm(out, { recursive: true, force: true });
+  await mkdir(out, { recursive: true });
+  for (const name of Object.keys(AREAS)) {
+    const f = join(ROOT, "data", name, "area.json"), of: AirspaceFile | null = existsSync(f) ? JSON.parse(await readFile(f, "utf8")) : null;
+    if (of?.cycle === cycle) for (const airport of of.airports) if (!region.has(airport.id)) region.set(airport.id, { name, airport });
+  }
+  const blocks = new Map<string, string>();
+  for (const b of meta.split("<airport_name").slice(1)) for (const [, id] of b.slice(0, b.indexOf(">")).matchAll(/(?:icao_ident|apt_ident)="([^"]+)"/g)) if (!blocks.has(id)) blocks.set(id, b);
+  let own = 0, linked = 0, pdfs = 0;
+  const lost: string[] = [];
+  for (const a of airports) {
+    const r = region.get(a.id), block = blocks.get(a.id), from = r && join(ROOT, "data", r.name, "charts", `${a.id}.json`);
+    let entries: ChartEntry[] = [];
+    if (r && existsSync(from!)) {
+      entries = (JSON.parse(await readFile(from!, "utf8")) as ChartEntry[]).map((e) => ({ ...e, pages: e.pages.map((p) => `../../../data/${r.name}/charts/${p}`) }));
+      own++;
+    } else if (block) {
+      entries = chartLinks(block, base, a.procedures);
+      linked++;
+    }
+    if (entries.length) await writeFile(join(out, `${a.id}.json`), JSON.stringify(entries));
+    lost.push(...noChart(entries, a.procedures).map((p) => `${a.id} ${p}`));
+    const pdf = block && diagramLink(block, base);
+    if (r?.airport.diagram) a.diagram = { ...r.airport.diagram, url: `../../data/${r.name}/${r.airport.diagram.url}` };
+    else if (pdf) a.diagramPdf = pdf, pdfs++;
+  }
+  console.log(`charts: ${own} airports from the regions, ${linked} linked to the FAA; diagrams: ${airports.filter((a) => a.diagram).length} from the regions, ${pdfs} linked; procedures with no chart: ${lost.length}${lost.length ? ` (${lost.slice(0, 40).join(", ")})` : ""}`);
+}
+
 /** A map's ground as one grid, for the heights under its airspace: every 30 seconds, as its blocks have it. */
 async function mapGround(map: Streamed): Promise<Int16Array> {
   const { cols, rows } = blockShape(map), dir = join(OUT, "terrain"), nx = ((BOUNDS.e - BOUNDS.w) / BLOCK) * (cols - 1) + 1, ny = ((BOUNDS.n - BOUNDS.s) / BLOCK) * (rows - 1) + 1;
@@ -634,18 +668,17 @@ async function buildMap(map: Streamed) {
   console.log(map);
   [BOUNDS, GROUND, SEA, LAKE, OUT, MAP] = [FAR[map], 0, true, -Infinity, join(ROOT, "maps", map), true];
   const areas = await airspace(await mapGround(map)), { airports, airways, waypoints } = await procedures();
+  await mapPlates(airports, await dtpp());
   MAP = false;
   const dem = { url: "far.bin", nx: (BOUNDS.e - BOUNDS.w) * FAR_PER_DEGREE + 1, ny: (BOUNDS.n - BOUNDS.s) * FAR_PER_DEGREE + 1 };
   // The FAA joins its IFR low and area charts into tiles for the lower 48 only.
-  const file: AirspaceFile = { edition: `${y}-${m}-${d}`, cycle: cycleDate.toISOString().slice(0, 10), bounds: BOUNDS, projection: map, ground: 0, charts: { sectional: `https://skycake-${map === "alaska" ? "alaska" : "charts"}.pages.dev/${map}/`, tac: { url: `https://skycake-tac.pages.dev/${map}/`, bounds: BOUNDS }, ...(map === "usa" && { low: "https://skycake-ifr.pages.dev/usa/" }) }, dem, areas, airports, airways, waypoints };
+  const file: AirspaceFile = { edition: `${y}-${m}-${d}`, cycle: cycleDate.toISOString().slice(0, 10), bounds: BOUNDS, projection: map, ground: 0, charts: { sectional: `https://skycake-${map === "alaska" ? "alaska" : "charts"}.pages.dev/${map}/`, tac: { url: `https://skycake-tac.pages.dev/${map}/`, bounds: BOUNDS }, ...(map === "usa" && { low: "https://skycake-ifr.pages.dev/usa/" }) }, dem, areas, airports, airways, waypoints, plates: true };
   await writeFile(join(OUT, "area.json"), JSON.stringify(file));
   console.log([...new Set(areas.map((a) => a.kind))].map((k) => `${k} ${areas.filter((a) => a.kind === k).length}`).join(", "));
   console.log(`${airports.length} airports, ${airports.reduce((n, a) => n + a.procedures.length, 0)} procedures, ${airways.length} airways, ${waypoints.length} waypoints`);
 }
 
 const named = args.filter((a) => a in AREAS), maps = MAPS.filter((a) => args.includes(a));
-// A map's terrain has its own build (npm run terrain).
-if (!process.argv.includes("--terrain-only")) for (const map of named.length || maps.length ? maps : MAPS) await buildMap(map);
 for (const name of named.length || maps.length ? named : Object.keys(AREAS)) {
   const area = AREAS[name];
   console.log(name);
@@ -675,3 +708,5 @@ for (const name of named.length || maps.length ? named : Object.keys(AREAS)) {
   for (const t of ["IAP", "SID", "STAR"]) console.log(`${t} ${airports.reduce((n, a) => n + a.procedures.filter((p) => p.type === t).length, 0)}`);
   console.log(`${airports.length} airports, ${airports.filter((a) => a.diagram).length} diagrams`);
 }
+// After the regions, whose charts they point at. A map's terrain has its own build (npm run terrain).
+if (!process.argv.includes("--terrain-only")) for (const map of named.length || maps.length ? maps : MAPS) await buildMap(map);

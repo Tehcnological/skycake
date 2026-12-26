@@ -129,6 +129,12 @@ export function plateView(c: Context, on: {
       img = null;
       return body.replaceChildren(h("p", { class: "sc-plate-missing" }, L.plateEmpty));
     }
+    const src = p.entry.pages[n - 1];
+    // The FAA lets no other site read its PDFs, so one opens in its own tab.
+    if (src.startsWith("https:")) {
+      img = null;
+      return body.replaceChildren(h("a", { class: "sc-pill sc-plate-link", href: src, target: "_blank", rel: "noopener" }, icon(ICONS.plate), L.plateLink));
+    }
     // Unfitted until it loads, so a chart that loads while the panel is closed is fitted as it reopens.
     t = fit = { x: 0, y: 0, s: 1 };
     const i = (img = h("img", { class: "sc-plate-img", draggable: "false", alt: p.entry.name }));
@@ -138,7 +144,7 @@ export function plateView(c: Context, on: {
       img = null;
       body.replaceChildren(h("p", { class: "sc-plate-missing" }, L.plateMissing));
     });
-    i.src = c.url(`charts/${p.entry.pages[n - 1]}`);
+    i.src = c.url(`charts/${src}`);
     body.replaceChildren(i, zoom);
   };
 

@@ -1128,17 +1128,18 @@ export async function build(
       dirty = true;
     }
     if (!d) return;
-    const map = await new THREE.TextureLoader().loadAsync(d.url).catch(() => null);
+    // With the heights the ground is drawn from there, or a hill would cover it.
+    const [map] = await Promise.all([new THREE.TextureLoader().loadAsync(d.url).catch(() => null), terrain?.near(d.bounds)]);
     if (!map || ticket !== plateTicket) return map?.dispose();
     map.colorSpace = THREE.SRGBColorSpace;
     map.anisotropy = renderer.capabilities.getMaxAnisotropy();
-    const [[x0, z0], [x1, z1]] = [toMap(d.bounds.n, d.bounds.w), toMap(d.bounds.s, d.bounds.e)];
-    // The image's top is north.
-    const geo = new THREE.PlaneGeometry(x1 - x0, z1 - z0, 24, 24);
-    geo.rotateX(-Math.PI / 2);
-    geo.translate((x0 + x1) / 2, 0, (z0 + z1) / 2);
-    const at = geo.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < at.count; i++) at.setY(i, groundAt(at.getX(i), at.getZ(i)) + nm(40));
+    // The image's top is north, which leans on the USA and Alaska maps: each point goes by its own latitude and longitude.
+    const { s, n, w, e } = d.bounds, geo = new THREE.PlaneGeometry(1, 1, 24, 24);
+    const at = geo.attributes.position as THREE.BufferAttribute, uv = geo.attributes.uv;
+    for (let i = 0; i < at.count; i++) {
+      const [x, z] = toMap(s + uv.getY(i) * (n - s), w + uv.getX(i) * (e - w));
+      at.setXYZ(i, x, groundAt(x, z) + nm(40), z);
+    }
     plate = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 }));
     plate.renderOrder = 0.05;
     world.add(plate);

@@ -254,6 +254,7 @@ html.skycake-full, html.skycake-full body { overflow: hidden; overscroll-behavio
 /* The chart: plate.ts pans and zooms it by a transform from the body's top left; every gesture is its own. */
 .skycake .sc-plate-body { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; cursor: grab; background: var(--sc-side); }
 .skycake .sc-plate-img { position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0; }
+.skycake .sc-plate-link { width: max-content; margin: 14px; }
 .skycake .sc-plate-missing { margin: 0; padding: 14px; color: var(--sc-soft); font: 400 14px var(--sc-sans); }
 /* Accessibility mode's zoom buttons, in the body's corner. */
 .skycake .sc-plate-zoom { display: none; position: absolute; right: 8px; bottom: 8px; gap: 6px; }

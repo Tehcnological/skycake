@@ -92,11 +92,16 @@ export type Labels = {
     zoomFit: string;
     plateMissing: string;
     plateEmpty: string;
+    /** Opens a chart that is the FAA's own PDF, in a new tab. */
+    plateLink: string;
     /** The diagram control: its value with no airport, or one without a diagram; its hints and their notice. */
     diagramPick: string;
     diagramNone: string;
     diagramPickHint: string;
     diagramNoneHint: (airport: string) => string;
+    /** Its value and hint where the diagram is the FAA's own PDF, opened in a new tab. */
+    diagramPdf: string;
+    diagramPdfHint: (airport: string) => string;
     diagramShow: (airport: string) => string;
     diagramHide: (airport: string) => string;
     /** An embedded view's loading screen: its words while loading, each step, and on failure. */

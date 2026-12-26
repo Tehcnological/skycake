@@ -83,7 +83,8 @@ let mounts = 0;
 export function freeRoam(c: Context): Promise<void> {
   const { fig, view: v, data, labels: L } = c;
   const has = (a: string) => !!data.airports.find((x) => x.id === a)?.diagram;
-  const anyDiagram = data.airports.some((a) => !!a.diagram);
+  const pdfOf = (a: string | null) => data.airports.find((x) => x.id === a)?.diagramPdf;
+  const anyDiagram = data.airports.some((a) => !!a.diagram || !!a.diagramPdf);
   let r: Roam = start(c.first, c.airport ?? undefined);
   // Once the first scene is showing, every change keeps what is raised on screen.
   let shown = false;
@@ -375,7 +376,7 @@ export function freeRoam(c: Context): Promise<void> {
     }
     files = loaded.filter((p): p is Procedure => !!p);
     drawChips();
-    const canDiagram = r.airport !== null && has(r.airport);
+    const canDiagram = r.airport !== null && (has(r.airport) || !!pdfOf(r.airport));
     diagramButton.hidden = tabs.diagram.hidden = !anyDiagram;
     diagramButton.setAttribute("aria-disabled", String(!canDiagram));
     tabs.diagram.setAttribute("aria-disabled", String(!canDiagram));
@@ -385,6 +386,10 @@ export function freeRoam(c: Context): Promise<void> {
       diagramTool.value.textContent = L.diagramPick;
       diagramButton.title = tabs.diagram.title = L.diagramPickHint;
       diagramButton.setAttribute("aria-label", `${L.diagram}: ${L.diagramPickHint}`);
+    } else if (pdfOf(r.airport)) {
+      diagramTool.value.textContent = L.diagramPdf;
+      diagramButton.title = tabs.diagram.title = L.diagramPdfHint(r.airport);
+      diagramButton.setAttribute("aria-label", `${L.diagram}: ${L.diagramPdfHint(r.airport)}`);
     } else if (!has(r.airport)) {
       diagramTool.value.textContent = L.diagramNone;
       diagramButton.title = tabs.diagram.title = L.diagramNoneHint(r.airport);
@@ -507,6 +512,8 @@ export function freeRoam(c: Context): Promise<void> {
   }, { signal });
 
   const toggleDiagramNow = () => {
+    const pdf = pdfOf(r.airport);
+    if (pdf) return void window.open(pdf, "_blank", "noopener");
     if (r.airport === null || !has(r.airport)) {
       browse = null;
       input.value = "";

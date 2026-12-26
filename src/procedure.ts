@@ -27,7 +27,7 @@ export type Procedure = {
   /** Nautical miles. */
   fafToMap: number | null;
 };
-export type Airport = { id: string; name: string; lat: number; lon: number; elev: number; procedures: { type: ProcType; name: string }[]; diagram?: { url: string; bounds: Bounds } };
+export type Airport = { id: string; name: string; lat: number; lon: number; elev: number; procedures: { type: ProcType; name: string }[]; diagram?: { url: string; bounds: Bounds }; /** The FAA's own PDF of it, where there is no picture to lay on the ground. */ diagramPdf?: string };
 
 // shortcut: climb legs assume this gradient and turns are corners, since the file gives no speed; true fly-by paths
 // need a performance model.

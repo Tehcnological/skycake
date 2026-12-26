@@ -98,11 +98,16 @@ export type Labels = {
   zoomFit: string;
   plateMissing: string;
   plateEmpty: string;
+  /** Opens a chart that is the FAA's own PDF, in a new tab. */
+  plateLink: string;
   /** The diagram control: its value with no airport, or one without a diagram; its hints and their notice. */
   diagramPick: string;
   diagramNone: string;
   diagramPickHint: string;
   diagramNoneHint: (airport: string) => string;
+  /** Its value and hint where the diagram is the FAA's own PDF, opened in a new tab. */
+  diagramPdf: string;
+  diagramPdfHint: (airport: string) => string;
   diagramShow: (airport: string) => string;
   diagramHide: (airport: string) => string;
   /** An embedded view's loading screen: its words while loading, each step, and on failure. */
@@ -213,10 +218,13 @@ export const LABELS: Labels = {
   zoomFit: "fit",
   plateMissing: "This chart did not load.",
   plateEmpty: "pick an airport or procedure to view its chart",
+  plateLink: "open FAA chart",
   diagramPick: "pick",
   diagramNone: "none",
   diagramPickHint: "pick an airport to view its diagram",
   diagramNoneHint: (airport) => `${airport} has no FAA airport diagram`,
+  diagramPdf: "PDF",
+  diagramPdfHint: (airport) => `open ${airport} airport diagram, FAA PDF`,
   diagramShow: (airport) => `show ${airport} airport diagram`,
   diagramHide: (airport) => `hide ${airport} airport diagram`,
   loading: "loading…",
