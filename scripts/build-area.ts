@@ -575,7 +575,7 @@ async function airspace(ground: Int16Array): Promise<Area[]> {
 }
 
 // ---- Optional FAA Digital Obstacle File (DAILY_DOF_CSV.ZIP, public domain, >= 500 ft AGL for visualization only).
-// Parsed once per build run and filtered into each region's compact binary obstacles.bin (12 bytes/record).
+// Parsed once per build run and filtered into each region's and map's compact binary obstacles.bin (12 bytes/record).
 let dofMemo: Promise<{ date: string; items: Obstacle[] }> | null = null;
 function loadDof(): Promise<{ date: string; items: Obstacle[] }> {
   if (dofMemo) return dofMemo;
@@ -959,11 +959,12 @@ async function buildMap(map: Streamed) {
   const areas = await airspace(await mapGround(map)), { airports, airways, waypoints } = await procedures();
   await mapPlates(airports, await dtpp());
   MAP = false;
+  const obsMeta = await obstacles();
   const dem = { url: "far.bin", nx: (BOUNDS.e - BOUNDS.w) * FAR_PER_DEGREE + 1, ny: (BOUNDS.n - BOUNDS.s) * FAR_PER_DEGREE + 1 };
-  const file: AirspaceFile = { edition: `${y}-${m}-${d}`, cycle: cycleDate.toISOString().slice(0, 10), bounds: BOUNDS, projection: map, ground: 0, charts: { sectional: `https://skycake-${map === "alaska" ? "alaska" : "charts"}.pages.dev/${map}/`, tac: { url: `https://skycake-tac.pages.dev/${map}/`, bounds: BOUNDS }, low: `https://skycake-ifr.pages.dev/${map}/` }, dem, areas, airports, airways, waypoints, plates: true };
+  const file: AirspaceFile = { edition: `${y}-${m}-${d}`, cycle: cycleDate.toISOString().slice(0, 10), bounds: BOUNDS, projection: map, ground: 0, charts: { sectional: `https://skycake-${map === "alaska" ? "alaska" : "charts"}.pages.dev/${map}/`, tac: { url: `https://skycake-tac.pages.dev/${map}/`, bounds: BOUNDS }, low: `https://skycake-ifr.pages.dev/${map}/` }, dem, areas, airports, airways, waypoints, ...(obsMeta ? { obstacles: obsMeta } : {}), plates: true };
   await writeFile(join(OUT, "area.json"), JSON.stringify(file));
   console.log([...new Set(areas.map((a) => a.kind))].map((k) => `${k} ${areas.filter((a) => a.kind === k).length}`).join(", "));
-  console.log(`${airports.length} airports, ${airports.reduce((n, a) => n + a.procedures.length, 0)} procedures, ${airways.length} airways, ${waypoints.length} waypoints`);
+  console.log(`${airports.length} airports, ${airports.reduce((n, a) => n + a.procedures.length, 0)} procedures, ${airways.length} airways, ${waypoints.length} waypoints, ${obsMeta?.count ?? 0} obstacles`);
 }
 
 const named = args.filter((a) => a in AREAS), maps = MAPS.filter((a) => args.includes(a));

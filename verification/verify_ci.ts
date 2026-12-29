@@ -65,6 +65,34 @@ let totalObstacles = 0, totalObstacleBytes = 0;
 let efloorChecks = 0, drapeChecks = 0;
 let builtDcaMaxErrFt: number | null = null, builtDisneyMaxErrFt: number | null = null;
 
+// Optional FAA DOF obstacle binary layer: the regions' and the maps'.
+function checkObstacles(name: string, dir: string, data: AirspaceFile) {
+  if (data.obstacles) {
+    const obsPath = join(dir, data.obstacles.url);
+    if (!existsSync(obsPath)) {
+      failures.push(`${name}: missing ${data.obstacles.url}`);
+    } else {
+      const obsBytes = readFileSync(obsPath);
+      totalObstacleBytes += obsBytes.byteLength;
+      const dec = decodeObstacles(obsBytes);
+      if (dec.items.length !== data.obstacles.count) failures.push(`${name}: obstacles.bin count ${dec.items.length} != metadata ${data.obstacles.count}`);
+      if (dec.minAgl < 500) failures.push(`${name}: obstacles.bin minAgl ${dec.minAgl} < 500`);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(data.obstacles.date)) failures.push(`${name}: invalid obstacles date ${data.obstacles.date}`);
+      totalObstacles += dec.items.length;
+      for (const o of dec.items) {
+        if (o.agl < 500) {
+          failures.push(`${name}: obstacle AGL ${o.agl} < 500`);
+          break;
+        }
+        if (o.lat < data.bounds.s - 1e-3 || o.lat > data.bounds.n + 1e-3 || o.lon < data.bounds.w - 1e-3 || o.lon > data.bounds.e + 1e-3) {
+          failures.push(`${name}: obstacle (${o.lat}, ${o.lon}) outside bounds`);
+          break;
+        }
+      }
+    }
+  }
+}
+
 for (const name of readdirSync(DATA).sort()) {
   const dir = join(DATA, name);
   const jsonPath = join(dir, "area.json");
@@ -208,31 +236,13 @@ for (const name of readdirSync(DATA).sort()) {
     }
   }
 
-  // Verify optional FAA DOF obstacle binary layer (WP-6 Priority 2)
-  if (data.obstacles) {
-    const obsPath = join(dir, data.obstacles.url);
-    if (!existsSync(obsPath)) {
-      failures.push(`${name}: missing ${data.obstacles.url}`);
-    } else {
-      const obsBytes = readFileSync(obsPath);
-      totalObstacleBytes += obsBytes.byteLength;
-      const dec = decodeObstacles(obsBytes);
-      if (dec.items.length !== data.obstacles.count) failures.push(`${name}: obstacles.bin count ${dec.items.length} != metadata ${data.obstacles.count}`);
-      if (dec.minAgl < 500) failures.push(`${name}: obstacles.bin minAgl ${dec.minAgl} < 500`);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(data.obstacles.date)) failures.push(`${name}: invalid obstacles date ${data.obstacles.date}`);
-      totalObstacles += dec.items.length;
-      for (const o of dec.items) {
-        if (o.agl < 500) {
-          failures.push(`${name}: obstacle AGL ${o.agl} < 500`);
-          break;
-        }
-        if (o.lat < data.bounds.s - 1e-3 || o.lat > data.bounds.n + 1e-3 || o.lon < data.bounds.w - 1e-3 || o.lon > data.bounds.e + 1e-3) {
-          failures.push(`${name}: obstacle (${o.lat}, ${o.lon}) outside bounds`);
-          break;
-        }
-      }
-    }
-  }
+  checkObstacles(name, dir, data);
+}
+
+for (const name of readdirSync(MAPS).sort()) {
+  const dir = join(MAPS, name), data = JSON.parse(readFileSync(join(dir, "area.json"), "utf8")) as AirspaceFile;
+  if (!data.obstacles) failures.push(`${name}: no obstacles`);
+  checkObstacles(name, dir, data);
 }
 
 // Cloudflare < 24 MiB file size and < 20,000 total static files check across data/ and maps/

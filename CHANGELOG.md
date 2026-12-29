@@ -8,7 +8,7 @@ Notable changes. Sites install skycake from GitHub, so a version here is the `ve
 - `importOpenFlightNavProcedures()` reads OpenFlightNav Schema v2 procedure GeoJSON.
 - Airspace: floors and ceilings keep their reference (surface, AGL, MSL, unlimited), cutouts inside an area are kept (Dallas-Fort Worth's 700 ft area), and floors written AGL over uneven ground follow the terrain. Tags give those as published: `UNL`, feet with a small `AGL`, and surface Class E with no published ceiling as `SFC` alone. Class E by its floor stays undrawn, but the class of a place counts it again.
 - An area's altitude tag sits in the middle of its own airspace. Before, about a third could land over a neighbor's.
-- A region's Airspace panel has an optional layer, off at first: FAA obstacles 500 ft AGL and higher, for looking only, not for clearance.
+- The Airspace panel has an optional layer, off at first: FAA obstacles 500 ft AGL and higher, for looking only, not for clearance. The USA (22,648) and Alaska (8) have it as well as the regions.
 - New labels: `obstacles`, `obstacle` and `conditional`.
 - SkyCake Viewer: a saved area's files carry their format, so a viewer that can't read them never opens them. Copies saved by 1.2.0 still open.
 - Phone: an open sheet's rows no longer run under the caption.

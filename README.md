@@ -272,7 +272,7 @@ Useful flags:
 
 ```sh
 npm run data -- miami          # build one area (see AREAS in scripts/build-area.ts)
-npm run data -- usa alaska     # build the whole maps' airspace and procedures (maps/)
+npm run data -- usa alaska     # build the whole maps' airspace, procedures and obstacles (maps/)
 npm run data -- 2026-10-29     # build for a specific effective date
 npm run data -- --cycle        # print the active 28-day cycle date without building
 npm run data -- --no-chart     # skip raster chart builds
@@ -292,7 +292,7 @@ Procedure charts come from the same d-TPP cycle as the airport diagrams: every a
 
 ### Charts for the USA and Alaska maps
 
-These two maps stream their charts, so nothing of them can be saved offline. Their airspace, airports, procedures and chart lists are in `maps/`, rebuilt by `npm run data`. A region's own plates and diagrams show where one holds the airport; elsewhere they are links to the FAA's PDFs.
+These two maps stream their charts, so nothing of them can be saved offline. Their airspace, airports, procedures, obstacles and chart lists are in `maps/`, rebuilt by `npm run data`. A region's own plates and diagrams show where one holds the airport; elsewhere they are links to the FAA's PDFs.
 
 ```sh
 npm run charts -- usa alaska                    # sectionals into charts/ and maps/<map>/fade.bin

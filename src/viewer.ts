@@ -731,7 +731,8 @@ export async function build(
   obstacleGroup.visible = false;
   world.add(obstacleGroup);
   let obstacleMesh: THREE.InstancedMesh | null = null;
-  let obstacleItems: Obstacle[] = [];
+  let obstacleItems: Obstacle[] = []; // as drawn: the nth mast's obstacle
+  let layObstacles = () => {};
   let obstacleLoad: Promise<void> | null = null;
   const ensureObstacles = () => {
     if (obstacleLoad) return obstacleLoad;
@@ -740,7 +741,6 @@ export async function build(
       const res = await fetch(data.obstacles.url).catch(() => null);
       if (!res?.ok) return;
       const { items } = decodeObstacles(await res.arrayBuffer());
-      obstacleItems = items;
       if (!items.length) return;
       const cone = new THREE.ConeGeometry(0.09, 1, 6);
       cone.translate(0, 0.5, 0);
@@ -749,26 +749,32 @@ export async function build(
       const tipGeo = new THREE.OctahedronGeometry(0.11, 0);
       const tips = new THREE.InstancedMesh(tipGeo, new THREE.MeshBasicMaterial({ color: 0xffd166 }), items.length);
       tips.renderOrder = 1.6;
-      const m = new THREE.Matrix4(), q = new THREE.Quaternion(), posV = new THREE.Vector3(), sclV = new THREE.Vector3();
-      for (let i = 0; i < items.length; i++) {
-        const it = items[i];
+      const spots = items.map((it) => {
         const [x, z] = toMap(it.lat, it.lon);
-        const baseY = groundAt(x, z);
+        // A map's own ground is coarse until it streams in, so the FAA's figures give the base, and it runs 250 ft on
+        // down so none hangs over ground drawn a little low.
+        const baseY = country ? nm(it.amsl - it.agl - 250) : groundAt(x, z);
         const topY = Math.max(baseY + nm(it.agl), nm(it.amsl));
-        const h = Math.max(nm(100), topY - baseY);
-        posV.set(x, baseY, z);
-        sclV.set(1, h, 1);
-        m.compose(posV, q, sclV);
-        masts.setMatrixAt(i, m);
-        posV.set(x, baseY + h, z);
-        sclV.set(1, 0.25, 1);
-        m.compose(posV, q, sclV);
-        tips.setMatrixAt(i, m);
-      }
-      masts.instanceMatrix.needsUpdate = true;
-      tips.instanceMatrix.needsUpdate = true;
+        return { it, x, z, baseY, h: Math.max(nm(100), topY - baseY) };
+      });
+      const m = new THREE.Matrix4(), q = new THREE.Quaternion(), posV = new THREE.Vector3(), sclV = new THREE.Vector3();
+      const lay = (list: typeof spots, wide: number) => {
+        obstacleItems = list.map((s) => s.it);
+        list.forEach(({ x, z, baseY, h }, i) => {
+          masts.setMatrixAt(i, m.compose(posV.set(x, baseY, z), q, sclV.set(wide, h, wide)));
+          tips.setMatrixAt(i, m.compose(posV.set(x, baseY + h, z), q, sclV.set(wide, 0.25, wide)));
+        });
+        masts.count = tips.count = list.length;
+        masts.instanceMatrix.needsUpdate = tips.instanceMatrix.needsUpdate = true;
+      };
+      lay(spots, 1);
       masts.computeBoundingSphere();
       tips.computeBoundingSphere();
+      // A map has too many to draw at once: only those in view, and wider from far off, or they would be thinner than a pixel.
+      if (country) layObstacles = () => {
+        const dist = camera.position.distanceTo(controls.target);
+        lay(spots.filter((s) => inView(s.x, s.z, dist / 10)), Math.max(1, dist / 150));
+      };
       obstacleMesh = masts;
       obstacleGroup.add(masts, tips);
       dirty = true;
@@ -884,6 +890,7 @@ export async function build(
       nearTags(airportSpots, airportTags, tagsOn);
       nearTags(awySpots, airwayTags, tagsOn && mode === "ifr" && dist < 1.2 * AIRWAYS_WITHIN);
       drawFar();
+      if (obstacleGroup.visible) layObstacles();
       return true;
     }
     if (!toStand.length) return false;
@@ -1560,6 +1567,7 @@ export async function build(
     obstacles: async (on) => {
       if (on) await ensureObstacles();
       obstacleGroup.visible = on;
+      if (on) layObstacles();
       if (!on) label(null, 0, 0);
       dirty = true;
     },
