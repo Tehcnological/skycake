@@ -1,4 +1,5 @@
 import { type AirspaceFile, type Area, type ChartName, type Kind } from "./airspace.js";
+import { type Obstacle } from "./obstacles.js";
 import { type Procedure } from "./procedure.js";
 import type { Camera, Resolved } from "./scene.js";
 /** over: drawn over the rest, without hiding what is behind it. */
@@ -58,6 +59,10 @@ export type View = {
     dem(): Int16Array | null;
     /** The separate conservative cell-maximum elevation grid (area.json's maxDem), or null when unavailable. Not for operational obstacle clearance. */
     maxDem(): Int16Array | null;
+    /** Shows or hides optional surveyed FAA runway polygons (OFF by default). */
+    runways(on: boolean): void;
+    /** Shows or hides optional FAA DOF obstacles >= 500 ft AGL (lazy-loaded, OFF by default; visualization only). */
+    obstacles(on: boolean): Promise<void>;
     /** Accessibility mode: no motion, forgiving taps, wider area rims and walls, airport tags out of the tab order. */
     setA11y(on: boolean): void;
 };
@@ -80,5 +85,7 @@ export declare function build(host: HTMLElement, data: AirspaceFile, label: (a: 
 /** A tap on an airport's tag on the chart. */
 airport?: (id: string) => void, 
 /** Accessibility mode at first; View.setA11y changes it. */
-a11y?: boolean): Promise<View>;
+a11y?: boolean, 
+/** Optional hover tooltip callback for FAA DOF obstacles when the optional obstacle layer is enabled. */
+obstacleTip?: (o: Obstacle | null, x: number, y: number) => void): Promise<View>;
 export {};

@@ -5,6 +5,8 @@ Everything in `data/` is built by `scripts/build-area.ts` from public domain US 
 - FAA VFR raster charts (sectionals and TACs for each area in `scripts/build-area.ts`), aeronav.faa.gov. Cropped, reprojected and, where an area spans two or three sectionals, joined at their edges.
 - FAA IFR enroute raster charts (the A-01 and A-02 area charts and the low altitude sheets for each area), aeronav.faa.gov. Cropped, reprojected and joined the same way.
 - FAA airspace (Class_Airspace, Special_Use_Airspace and Boundary_Airspace) from the FAA's ADDS open data service, US records only.
+- FAA surveyed runway pavement polygons (`Runways` FeatureServer, public domain US government work, 17 U.S.C. 105) from the FAA's ADDS open data service.
+- FAA Digital Obstacle File (`DAILY_DOF_CSV.ZIP`, public domain US government work, 17 U.S.C. 105), aeronav.faa.gov, filtered to active US structures at or above 500 ft AGL for optional 3D visualization (`obstacles.bin`). This display threshold is for educational visualization only and does not establish obstacle clearance, comprehensive terrain safety, or operational navigation suitability.
 - FAA CIFP (Coded Instrument Flight Procedures), aeronav.faa.gov.
 - FAA d-TPP airport diagrams, aeronav.faa.gov. Placed on the map from their own latitude and longitude ticks.
 - FAA d-TPP approach, departure and arrival charts, aeronav.faa.gov. Rendered from the PDFs to greyscale images at build time and shown unchanged apart from turning sideways pages upright.

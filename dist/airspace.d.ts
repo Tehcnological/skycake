@@ -63,6 +63,21 @@ export type Mode = "vfr" | "ifr";
 export declare const modeOf: (c: ChartName) => Mode;
 export declare const chartsIn: (c: Charts, m: Mode) => ChartName[];
 export declare const shownIn: (m: Mode, k: Kind) => boolean;
+/** Surveyed FAA runway pavement polygon (public domain, FAA ADDS Runways FeatureServer), WGS84 lat/lon. */
+export type Runway = {
+    id: string;
+    ring: Ring;
+    length?: number;
+    width?: number;
+    surface?: string;
+};
+/** Optional FAA Digital Obstacle File (DOF) binary layer metadata (visualization only; not for obstacle clearance). */
+export type Obstacles = {
+    url: string;
+    count: number;
+    minAgl: number;
+    date: string;
+};
 /**
  * edition: the charts' 56-day edition. cycle: the 28-day procedure cycle (CIFP, d-TPP) the area was built from.
  * dem: representative terrain surface (NAVD88 feet). maxDem: optional separate conservative cell-maximum elevation
@@ -82,6 +97,8 @@ export type AirspaceFile = {
     airports: Airport[];
     airways: Airway[];
     waypoints: Waypoint[];
+    runways?: Runway[];
+    obstacles?: Obstacles;
     plates?: true;
 };
 /** Class E reaches 17,999 MSL; the view stops walls here so the chart stays readable. */

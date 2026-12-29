@@ -17,6 +17,7 @@ import { groundFt } from "./airclass.js";
 import { areaCeilingHundreds, areaCeilingText, areaFloorHundreds, areaFloorText, deepest, inPoly, inRing, isSurface, modeOf, shownIn, tappable as canTap, type AirspaceFile, type Area, type Bounds, type ChartName, type Kind, type Mode } from "./airspace.js";
 import { decodeDem } from "./dem.js";
 import { drapeRing } from "./drape.js";
+import { decodeObstacles, type Obstacle } from "./obstacles.js";
 import { splitPathByStatus, type Fix, type Point, type Procedure, type Segment } from "./procedure.js";
 import { projectionOf } from "./projection.js";
 import { flick, isTap, twoFingers, type Pt } from "./gesture.js";
@@ -156,6 +157,10 @@ export type View = {
   dem(): Int16Array | null;
   /** The separate conservative cell-maximum elevation grid (area.json's maxDem), or null when unavailable. Not for operational obstacle clearance. */
   maxDem(): Int16Array | null;
+  /** Shows or hides optional surveyed FAA runway polygons (OFF by default). */
+  runways(on: boolean): void;
+  /** Shows or hides optional FAA DOF obstacles >= 500 ft AGL (lazy-loaded, OFF by default; visualization only). */
+  obstacles(on: boolean): Promise<void>;
   /** Accessibility mode: no motion, forgiving taps, wider area rims and walls, airport tags out of the tab order. */
   setA11y(on: boolean): void;
 };
@@ -177,6 +182,8 @@ export async function build(
   airport: (id: string) => void = () => {},
   /** Accessibility mode at first; View.setA11y changes it. */
   a11y = false,
+  /** Optional hover tooltip callback for FAA DOF obstacles when the optional obstacle layer is enabled. */
+  obstacleTip?: (o: Obstacle | null, x: number, y: number) => void,
 ): Promise<View> {
   const { bounds: b } = data;
   // Loading steps, for a page's loading screen: terrain, chart, airspace, then prepare (the GPU's first work).
@@ -601,6 +608,104 @@ export async function build(
     addTag(node, toLocal([a.lat, a.lon, a.elev]), 0, () => true, airportTags);
   }
   const tappable = lives.filter((l) => canTap(l.area.kind)).sort((a, c) => a.size - c.size);
+
+  // Optional surveyed FAA runway polygons (public domain FAA ADDS Runways), built on demand in 2 draw calls total
+  // (1 merged fill geometry + 1 merged crisp edge outline), draped onto representative ground; OFF by default.
+  const runwayGroup = new THREE.Group();
+  runwayGroup.visible = false;
+  world.add(runwayGroup);
+  let runwaysBuilt = false;
+  const ensureRunways = () => {
+    if (runwaysBuilt) return;
+    runwaysBuilt = true;
+    const list = data.runways;
+    if (!list?.length) return;
+    const fillVerts: number[] = [];
+    const edgeVerts: number[] = [];
+    for (const rwy of list) {
+      if (rwy.ring.length < 3) continue;
+      const pts = rwy.ring.map(([lat, lon]) => toMap(lat, lon));
+      const v2 = pts.map(([x, z]) => new THREE.Vector2(x, z));
+      const tris = THREE.ShapeUtils.triangulateShape(v2, []);
+      for (const [ia, ib, ic] of tris) {
+        const [a, b, c] = [pts[ia], pts[ib], pts[ic]];
+        if (!a || !b || !c) continue;
+        fillVerts.push(
+          a[0], groundAt(a[0], a[1]) + nm(14), a[1],
+          b[0], groundAt(b[0], b[1]) + nm(14), b[1],
+          c[0], groundAt(c[0], c[1]) + nm(14), c[1],
+        );
+      }
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i], n = pts[(i + 1) % pts.length];
+        edgeVerts.push(p[0], groundAt(p[0], p[1]) + nm(16), p[1], n[0], groundAt(n[0], n[1]) + nm(16), n[1]);
+      }
+    }
+    if (fillVerts.length) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(fillVerts, 3));
+      const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0x1c222b, transparent: true, opacity: 0.88, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+      mesh.renderOrder = 0.08;
+      runwayGroup.add(mesh);
+    }
+    if (edgeVerts.length) {
+      const line = new LineSegments2(new LineSegmentsGeometry().setPositions(edgeVerts), wide(fat(0xe2e8f0, 1.2, false, 0.85)));
+      line.renderOrder = 0.09;
+      runwayGroup.add(line);
+    }
+  };
+
+  // Optional FAA Digital Obstacle File (DOF >= 500 ft AGL) visualization layer: lazy-loaded on demand and rendered in
+  // 2 InstancedMesh draw calls total (slender hazard masts + pinnacle beacons); OFF by default.
+  // Visualization only: the 500 ft AGL threshold does NOT establish obstacle clearance or terrain safety.
+  const obstacleGroup = new THREE.Group();
+  obstacleGroup.visible = false;
+  world.add(obstacleGroup);
+  let obstacleMesh: THREE.InstancedMesh | null = null;
+  let obstacleItems: Obstacle[] = [];
+  let obstacleLoad: Promise<void> | null = null;
+  const ensureObstacles = () => {
+    if (obstacleLoad) return obstacleLoad;
+    obstacleLoad = (async () => {
+      if (!data.obstacles?.url) return;
+      const res = await fetch(data.obstacles.url).catch(() => null);
+      if (!res?.ok) return;
+      const { items } = decodeObstacles(await res.arrayBuffer());
+      obstacleItems = items;
+      if (!items.length) return;
+      const cone = new THREE.ConeGeometry(0.09, 1, 6);
+      cone.translate(0, 0.5, 0);
+      const masts = new THREE.InstancedMesh(cone, new THREE.MeshBasicMaterial({ color: 0xff5a26, transparent: true, opacity: 0.9 }), items.length);
+      masts.renderOrder = 1.5;
+      const tipGeo = new THREE.OctahedronGeometry(0.11, 0);
+      const tips = new THREE.InstancedMesh(tipGeo, new THREE.MeshBasicMaterial({ color: 0xffd166 }), items.length);
+      tips.renderOrder = 1.6;
+      const m = new THREE.Matrix4(), q = new THREE.Quaternion(), posV = new THREE.Vector3(), sclV = new THREE.Vector3();
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        const [x, z] = toMap(it.lat, it.lon);
+        const baseY = groundAt(x, z);
+        const topY = Math.max(baseY + nm(it.agl), nm(it.amsl));
+        const h = Math.max(nm(100), topY - baseY);
+        posV.set(x, baseY, z);
+        sclV.set(1, h, 1);
+        m.compose(posV, q, sclV);
+        masts.setMatrixAt(i, m);
+        posV.set(x, baseY + h, z);
+        sclV.set(1, 0.25, 1);
+        m.compose(posV, q, sclV);
+        tips.setMatrixAt(i, m);
+      }
+      masts.instanceMatrix.needsUpdate = true;
+      tips.instanceMatrix.needsUpdate = true;
+      masts.computeBoundingSphere();
+      tips.computeBoundingSphere();
+      obstacleMesh = masts;
+      obstacleGroup.add(masts, tips);
+      dirty = true;
+    })();
+    return obstacleLoad;
+  };
 
   // Airways stand at their minimum enroute altitude; a leg with none lies on the chart. A stem from the ground up to each
   // fix shows its height and joins legs at different heights. Built once: only the mode shows or hides them.
@@ -1051,6 +1156,15 @@ export async function build(
   el3d.addEventListener("pointermove", (e) => {
     usePointer(e);
     if (e.pointerType === "mouse" && !e.buttons) {
+      if (obstacleMesh && obstacleGroup.visible && obstacleTip) {
+        const r = el3d.getBoundingClientRect();
+        ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
+        const hit = ray.intersectObject(obstacleMesh, false)[0];
+        if (hit?.instanceId !== undefined && obstacleItems[hit.instanceId]) {
+          obstacleTip(obstacleItems[hit.instanceId], e.clientX - r.left, e.clientY - r.top);
+          return;
+        }
+      }
       tell(pick(e), e);
       const f = fixUnder(e);
       if (f !== pointedFix) [pointedFix, dirty] = [f, true];
@@ -1238,6 +1352,17 @@ export async function build(
   const view: View = {
     dem: () => dem,
     maxDem: () => maxDem,
+    runways: (on) => {
+      if (on) ensureRunways();
+      runwayGroup.visible = on;
+      dirty = true;
+    },
+    obstacles: async (on) => {
+      if (on) await ensureObstacles();
+      obstacleGroup.visible = on;
+      if (!on) label(null, 0, 0);
+      dirty = true;
+    },
     setA11y: (on) => {
       loose = on;
       still = reduced || on;

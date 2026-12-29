@@ -9,6 +9,7 @@ import { circle, inArea, inPoly, inRing, isSurface, type AirspaceFile, type Ring
 import { decodeDem, isCompressedDem } from "../src/dem.js";
 import { drapeRing } from "../src/drape.js";
 import { geodesicNm } from "../src/geodesic.js";
+import { decodeObstacles } from "../src/obstacles.js";
 import { projectionOf } from "../src/projection.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -60,6 +61,7 @@ function ringsIntersect(r1: Ring, r2: Ring): boolean {
 
 const failures: string[] = [];
 let regions = 0, totalAreas = 0, totalOuter = 0, totalHoles = 0, totalDemBytes = 0, totalMaxBytes = 0;
+let totalRunways = 0, totalObstacles = 0, totalObstacleBytes = 0, cifpAirportsMatched = 0, cifpAirportsTotal = 0;
 let efloorChecks = 0, drapeChecks = 0;
 let builtDcaMaxErrFt: number | null = null, builtDisneyMaxErrFt: number | null = null;
 
@@ -205,6 +207,54 @@ for (const name of readdirSync(DATA).sort()) {
       if (builtDisneyMaxErrFt === null || builtDisneyMaxErrFt > 15) failures.push(`${name}/Disneyland TFR: max radial error ${builtDisneyMaxErrFt} ft > 15 ft`);
     }
   }
+
+  // Verify surveyed FAA runway polygons (WP-6 Priority 1)
+  if (!data.runways?.length) {
+    failures.push(`${name}: missing surveyed FAA runway polygons`);
+  } else {
+    const rwyCenters: [number, number][] = [];
+    for (let i = 0; i < data.runways.length; i++) {
+      const rwy = data.runways[i];
+      totalRunways++;
+      if (rwy.ring.length < 3 || ringSelfIntersects(rwy.ring)) failures.push(`${name}/runway[${i}] (${rwy.id}): invalid or self-intersecting ring`);
+      const clat = rwy.ring.reduce((s, p) => s + p[0], 0) / rwy.ring.length;
+      const clon = rwy.ring.reduce((s, p) => s + p[1], 0) / rwy.ring.length;
+      if (clat < data.bounds.s - 1e-4 || clat > data.bounds.n + 1e-4 || clon < data.bounds.w - 1e-4 || clon > data.bounds.e + 1e-4) {
+        failures.push(`${name}/runway[${i}] (${rwy.id}): centroid outside bounds`);
+      }
+      rwyCenters.push([clat, clon]);
+    }
+    for (const apt of data.airports) {
+      cifpAirportsTotal++;
+      if (rwyCenters.some(([la, lo]) => geodesicNm(apt.lat, apt.lon, la, lo) <= 2.5)) cifpAirportsMatched++;
+    }
+  }
+
+  // Verify optional FAA DOF obstacle binary layer (WP-6 Priority 2)
+  if (data.obstacles) {
+    const obsPath = join(dir, data.obstacles.url);
+    if (!existsSync(obsPath)) {
+      failures.push(`${name}: missing ${data.obstacles.url}`);
+    } else {
+      const obsBytes = readFileSync(obsPath);
+      totalObstacleBytes += obsBytes.byteLength;
+      const dec = decodeObstacles(obsBytes);
+      if (dec.items.length !== data.obstacles.count) failures.push(`${name}: obstacles.bin count ${dec.items.length} != metadata ${data.obstacles.count}`);
+      if (dec.minAgl < 500) failures.push(`${name}: obstacles.bin minAgl ${dec.minAgl} < 500`);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(data.obstacles.date)) failures.push(`${name}: invalid obstacles date ${data.obstacles.date}`);
+      totalObstacles += dec.items.length;
+      for (const o of dec.items) {
+        if (o.agl < 500) {
+          failures.push(`${name}: obstacle AGL ${o.agl} < 500`);
+          break;
+        }
+        if (o.lat < data.bounds.s - 1e-3 || o.lat > data.bounds.n + 1e-3 || o.lon < data.bounds.w - 1e-3 || o.lon > data.bounds.e + 1e-3) {
+          failures.push(`${name}: obstacle (${o.lat}, ${o.lon}) outside bounds`);
+          break;
+        }
+      }
+    }
+  }
 }
 
 // Cloudflare < 24 MiB file size and < 20,000 total static files check across data/ and maps/
@@ -243,6 +293,10 @@ console.log(JSON.stringify({
   builtDisneyMaxErrFt,
   totalDemMB: Number((totalDemBytes / 1e6).toFixed(2)),
   totalMaxDemMB: Number((totalMaxBytes / 1e6).toFixed(2)),
+  totalRunways,
+  cifpAirportsWithRunway: `${cifpAirportsMatched}/${cifpAirportsTotal}`,
+  totalObstacles,
+  totalObstaclesKB: Number((totalObstacleBytes / 1024).toFixed(1)),
   totalSiteFiles,
   failuresCount: failures.length,
   failures: failures.slice(0, 30),

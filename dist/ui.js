@@ -15,6 +15,9 @@ export const LABELS = {
     viewTab: "view",
     controls: "controls",
     diagram: "diagram",
+    runways: "Runways",
+    obstacles: "Obstacles (500+ ft)",
+    obstaclesNote: "FAA DOF >= 500 ft AGL · visualization only, not for obstacle clearance",
     tags: "tags",
     heightScale: (n) => `height scale ${n}×`,
     height: "height",
@@ -171,6 +174,8 @@ export async function mount(host, o) {
         data.dem = { ...data.dem, url: url(data.dem.url) };
         if (data.maxDem)
             data.maxDem = { ...data.maxDem, url: url(data.maxDem.url) };
+        if (data.obstacles)
+            data.obstacles = { ...data.obstacles, url: url(data.obstacles.url) };
         for (const a of data.airports)
             if (a.diagram)
                 a.diagram = { ...a.diagram, url: url(a.diagram.url) };
@@ -198,7 +203,15 @@ export async function mount(host, o) {
             tip.append(Object.assign(document.createElement("span"), { className: "name", textContent: a.name }), a.kind === "E700" ? h("span", {}, L.floor700) : fraction(a, data.ground));
             tip.style.transform = `translate(${Math.min(x + 12, view.clientWidth - tip.offsetWidth - 8)}px, ${Math.max(y - tip.offsetHeight - 8, 8)}px)`;
         };
-        const v = await build(view, data, show, (kind, on) => fig.dispatchEvent(new CustomEvent("skycake-raised", { detail: { kind, on } })), (airport) => fig.dispatchEvent(new CustomEvent("skycake-airport", { detail: { airport } })), a11y.on);
+        const showObstacle = (obs, x, y) => {
+            tip.hidden = !obs;
+            if (!obs)
+                return;
+            tip.textContent = "";
+            tip.append(Object.assign(document.createElement("span"), { className: "name", textContent: `OBSTACLE · ${obs.agl.toLocaleString("en-US")} AGL` }), h("span", {}, `${obs.amsl.toLocaleString("en-US")} MSL · not for clearance`));
+            tip.style.transform = `translate(${Math.min(x + 12, view.clientWidth - tip.offsetWidth - 8)}px, ${Math.max(y - tip.offsetHeight - 8, 8)}px)`;
+        };
+        const v = await build(view, data, show, (kind, on) => fig.dispatchEvent(new CustomEvent("skycake-raised", { detail: { kind, on } })), (airport) => fig.dispatchEvent(new CustomEvent("skycake-airport", { detail: { airport } })), a11y.on, showObstacle);
         // Keyboard: arrows turn the view, Shift and arrows move it, + and - zoom, only while the view has focus.
         const { turn: STEP, pan: PAN, zoom: ZOOM } = STEPS;
         view.addEventListener("keydown", (e) => {

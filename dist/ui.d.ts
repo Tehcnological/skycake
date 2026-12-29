@@ -17,6 +17,9 @@ export type Labels = {
     viewTab: string;
     controls: string;
     diagram: string;
+    runways: string;
+    obstacles: string;
+    obstaclesNote: string;
     tags: string;
     heightScale: (n: number) => string;
     /** The height button's name in words, on hover and on phones. */

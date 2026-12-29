@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SkyCake AMDB Airport Surface Prototype (KPHX)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0d1117; color: #e6edf3; font-family: system-ui, -apple-system, sans-serif; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; }
+  .panel { position: fixed; top: 12px; left: 12px; width: 280px; background: #161b22ee; border: 1px solid #30363d; padding: 12px 14px; font-size: 13px; }
+  .panel h1 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+  .panel p.sub { margin: 0 0 10px; font-size: 11.5px; color: #8b949e; line-height: 1.4; }
+  .row { display: flex; align-items: center; gap: 8px; padding: 4px 0; cursor: pointer; }
+  .swatch { width: 14px; height: 10px; border: 1px solid #ffffff44; flex: none; }
+  .hs-list { margin-top: 10px; border-top: 1px solid #30363d; padding-top: 8px; }
+  .hs-item { margin-bottom: 8px; padding: 6px 8px; background: #2d1414; border-left: 3px solid #f85149; font-size: 11.5px; line-height: 1.4; }
+  .hs-item b { color: #ff7b72; display: block; margin-bottom: 2px; }
+  .note { position: fixed; left: 12px; bottom: 10px; padding: 4px 8px; background: #161b22dd; border: 1px solid #30363d; font-size: 11px; color: #8b949e; }
+</style>
+<script type="importmap">{ "imports": { "three": "/node_modules/three/build/three.module.js", "three/examples/jsm/": "/node_modules/three/examples/jsm/" } }</script>
+<div class="panel">
+  <h1>AMDB Surface Prototype (KPHX)</h1>
+  <p class="sub">Isolated WP-6 prototype using public-domain FAA ADDS Airport Mapping Database. Deferred from production UI pending airport-level UX evaluation.</p>
+  <label class="row"><input type="checkbox" id="t-rwy" checked><span class="swatch" style="background:#1f2937;border-color:#e5e7eb"></span>Runways</label>
+  <label class="row"><input type="checkbox" id="t-twy" checked><span class="swatch" style="background:#4b5563"></span>Taxiways</label>
+  <label class="row"><input type="checkbox" id="t-apr" checked><span class="swatch" style="background:#374151"></span>Aprons</label>
+  <label class="row"><input type="checkbox" id="t-bld" checked><span class="swatch" style="background:#64748b"></span>Buildings</label>
+  <label class="row"><input type="checkbox" id="t-hs" checked><span class="swatch" style="background:#ef444466;border-color:#f87171"></span>FAA Hotspots</label>
+  <div class="hs-list" id="hs-list"></div>
+</div>
+<div class="note">FAA ADDS AMDB (public domain) · Prototype only · Not for navigation</div>
+<script type="module">
+  import * as THREE from "three";
+  import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+
+  const data = await fetch("./amdb-kphx.json").then((r) => r.json());
+  const allPts = [...data.runways, ...data.taxiways, ...data.aprons].flatMap((x) => x.ring);
+  const lat0 = allPts.reduce((s, p) => s + p[0], 0) / allPts.length;
+  const lon0 = allPts.reduce((s, p) => s + p[1], 0) / allPts.length;
+  const kLon = Math.cos((lat0 * Math.PI) / 180);
+  // Local meters centered on KPHX
+  const toXZ = ([lat, lon]) => [(lon - lon0) * 111320 * kLon, -(lat - lat0) * 111132];
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setSize(innerWidth, innerHeight);
+  document.body.prepend(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0d1117);
+  scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+  const dir = new THREE.DirectionalLight(0xfff4e0, 0.7);
+  dir.position.set(-1500, 2200, -1000);
+  scene.add(dir);
+
+  const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 5, 25000);
+  camera.position.set(0, 2400, 2600);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.maxPolarAngle = Math.PI / 2 - 0.05;
+
+  // Subtle ground plane
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(9000, 9000), new THREE.MeshLambertMaterial({ color: 0x161b22 }));
+  ground.rotation.x = -Math.PI / 2;
+  scene.add(ground);
+
+  function buildLayer(items, y, color, opacity = 1, extrudeH = 0, borderColor = null) {
+    const g = new THREE.Group();
+    const mat = new THREE.MeshLambertMaterial({ color, transparent: opacity < 1, opacity, side: THREE.DoubleSide });
+    for (const item of items) {
+      if (item.ring.length < 3) continue;
+      const pts = item.ring.map(toXZ);
+      const shape = new THREE.Shape(pts.map(([x, z]) => new THREE.Vector2(x, -z)));
+      const geo = extrudeH > 0
+        ? new THREE.ExtrudeGeometry(shape, { depth: extrudeH, bevelEnabled: false })
+        : new THREE.ShapeGeometry(shape);
+      geo.rotateX(-Math.PI / 2);
+      geo.translate(0, y, 0);
+      g.add(new THREE.Mesh(geo, mat));
+      if (borderColor !== null) {
+        const linePts = pts.map(([x, z]) => new THREE.Vector3(x, y + extrudeH + 1.5, z));
+        linePts.push(linePts[0].clone());
+        g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(linePts), new THREE.LineBasicMaterial({ color: borderColor })));
+      }
+    }
+    scene.add(g);
+    return g;
+  }
+
+  const gApr = buildLayer(data.aprons, 1, 0x374151, 0.9);
+  const gTwy = buildLayer(data.taxiways, 2.5, 0x4b5563, 0.95);
+  const gRwy = buildLayer(data.runways, 4, 0x1f2937, 1.0, 0, 0xe5e7eb);
+  const gBld = buildLayer(data.buildings, 2, 0x64748b, 0.95, 18);
+  const gHs = buildLayer(data.hotspots, 6, 0xef4444, 0.35, 0, 0xf87171);
+
+  const hsList = document.getElementById("hs-list");
+  for (const h of data.hotspots) {
+    const div = document.createElement("div");
+    div.className = "hs-item";
+    div.innerHTML = `<b>${h.id}</b>${h.text}`;
+    hsList.append(div);
+  }
+
+  for (const [id, grp] of [["t-rwy", gRwy], ["t-twy", gTwy], ["t-apr", gApr], ["t-bld", gBld], ["t-hs", gHs]]) {
+    document.getElementById(id).addEventListener("change", (e) => { grp.visible = e.target.checked; });
+  }
+
+  addEventListener("resize", () => {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+
+  renderer.setAnimationLoop(() => {
+    controls.update();
+    renderer.render(scene, camera);
+  });
+</script>
+</html>

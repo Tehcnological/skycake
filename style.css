@@ -387,6 +387,10 @@ html.skycake-full, html.skycake-full body { overflow: hidden; overscroll-behavio
 .skycake .s-PARK i { --c: #2b8fd6; }
 .skycake .s-SFRA i { --c: #ff7a1a; }
 .skycake .s-SATR i, .skycake .s-TFR i, .skycake .s-R i, .skycake .s-P i, .skycake .s-W i, .skycake .s-MOA i, .skycake .s-A i { background: repeating-linear-gradient(90deg, var(--c) 0 2px, transparent 2px 4px); }
+.skycake .sc-sep { width: calc(100% - 22px); height: 1px; margin: 4px 11px; border: 0; background: var(--sc-hairline); flex: none; }
+.skycake .s-RWY i { --c: #cbd5e1; height: 6px; border-width: 1px; background: #1c222b; }
+.skycake .s-OBS i { --c: #ff5a26; width: 0; height: 0; margin: 0 3px; border: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 10px solid var(--c); background: none; }
+.skycake .sc-obs-note { margin: 0 11px 6px; font: 400 11px/15px var(--sc-sans); color: var(--sc-muted); }
 
 /* Airport tags: the field's id; a tap lists its procedures. */
 .skycake .view .tag.apt { padding: 2px 8px; border: 1.5px solid #ffffffcc; border-radius: 999px; background: #14171cf0; color: #fff; font: 700 11px/1.25 var(--sc-mono); pointer-events: auto; cursor: pointer; }

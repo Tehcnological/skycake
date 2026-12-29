@@ -1,6 +1,7 @@
 // What a site embeds: mount() builds the view inside any element. The area's data loads at once; three.js and the
 // chart only when the element comes into sight. Styles are in style.css, which the site loads.
 import { chartsOf, type AirspaceFile, type Area, type ChartName, type Kind, type Mode } from "./airspace.js";
+import type { Obstacle } from "./obstacles.js";
 import type { ProcType, Procedure } from "./procedure.js";
 import { firstScene, type Scene } from "./scene.js";
 import type { QuestionType } from "./generate.js";
@@ -22,6 +23,9 @@ export type Labels = {
   viewTab: string;
   controls: string;
   diagram: string;
+  runways: string;
+  obstacles: string;
+  obstaclesNote: string;
   tags: string;
   heightScale: (n: number) => string;
   /** The height button's name in words, on hover and on phones. */
@@ -155,6 +159,9 @@ export const LABELS: Labels = {
   viewTab: "view",
   controls: "controls",
   diagram: "diagram",
+  runways: "Runways",
+  obstacles: "Obstacles (500+ ft)",
+  obstaclesNote: "FAA DOF >= 500 ft AGL · visualization only, not for obstacle clearance",
   tags: "tags",
   heightScale: (n) => `height scale ${n}×`,
   height: "height",
@@ -338,6 +345,7 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
     data.charts = { sectional: url(data.charts.sectional), ...(data.charts.tac && { tac: { ...data.charts.tac, url: url(data.charts.tac.url) } }), ...(data.charts.low && { low: url(data.charts.low) }), ...(data.charts.area && { area: { ...data.charts.area, url: url(data.charts.area.url) } }) };
     data.dem = { ...data.dem, url: url(data.dem.url) };
     if (data.maxDem) data.maxDem = { ...data.maxDem, url: url(data.maxDem.url) };
+    if (data.obstacles) data.obstacles = { ...data.obstacles, url: url(data.obstacles.url) };
     for (const a of data.airports) if (a.diagram) a.diagram = { ...a.diagram, url: url(a.diagram.url) };
 
     const tip = h("div", { class: "tip", hidden: true });
@@ -363,6 +371,16 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
       tip.append(Object.assign(document.createElement("span"), { className: "name", textContent: a.name }), a.kind === "E700" ? h("span", {}, L.floor700) : fraction(a, data.ground));
       tip.style.transform = `translate(${Math.min(x + 12, view.clientWidth - tip.offsetWidth - 8)}px, ${Math.max(y - tip.offsetHeight - 8, 8)}px)`;
     };
+    const showObstacle = (obs: Obstacle | null, x: number, y: number) => {
+      tip.hidden = !obs;
+      if (!obs) return;
+      tip.textContent = "";
+      tip.append(
+        Object.assign(document.createElement("span"), { className: "name", textContent: `OBSTACLE · ${obs.agl.toLocaleString("en-US")} AGL` }),
+        h("span", {}, `${obs.amsl.toLocaleString("en-US")} MSL · not for clearance`),
+      );
+      tip.style.transform = `translate(${Math.min(x + 12, view.clientWidth - tip.offsetWidth - 8)}px, ${Math.max(y - tip.offsetHeight - 8, 8)}px)`;
+    };
     const v = await build(
       view,
       data,
@@ -370,6 +388,7 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
       (kind, on) => fig.dispatchEvent(new CustomEvent("skycake-raised", { detail: { kind, on } })),
       (airport) => fig.dispatchEvent(new CustomEvent("skycake-airport", { detail: { airport } })),
       a11y.on,
+      showObstacle,
     );
 
     // Keyboard: arrows turn the view, Shift and arrows move it, + and - zoom, only while the view has focus.

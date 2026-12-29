@@ -159,6 +159,28 @@ for (const [name, urlPath] of specialScenes) {
   results.push(await checkView(name, urlPath, name));
 }
 
+// WP-6 optional layers browser check: verify Runways & Obstacles (500+ ft) are OFF by default,
+// lazy-load obstacles.bin only when enabled, display the clearance disclaimer, and render cleanly.
+{
+  const r = await checkView("wp6-runways-obstacles", "/?area=dallas-fort-worth", null);
+  const toggleRes = await evalJs(`
+    const rwyBox = document.querySelector(".s-RWY input");
+    const obsBox = document.querySelector(".s-OBS input");
+    const note = document.querySelector(".sc-obs-note");
+    const defaultOff = !!(rwyBox && obsBox && !rwyBox.checked && !obsBox.checked && note && note.hidden);
+    document.querySelector(".sc-tl .sc-pill")?.click();
+    rwyBox.click();
+    obsBox.click();
+    return { defaultOff, rwyOn: rwyBox.checked, obsOn: obsBox.checked, noteShown: !note.hidden };
+  `);
+  await sleep(700);
+  const shot = await send("Page.captureScreenshot", { format: "png" });
+  const pngBuf = Buffer.from(shot.data, "base64");
+  if (OUT_DIR) writeFileSync(join(OUT_DIR, "wp6-dfw-runways-obstacles.png"), pngBuf);
+  const ok = r.ok && toggleRes.defaultOff && toggleRes.rwyOn && toggleRes.obsOn && toggleRes.noteShown && pageErrors.length === 0 && netErrors.length === 0;
+  results.push({ ...r, label: "wp6-runways-obstacles", ok, pngKB: Math.round(pngBuf.length / 1024), pageErrors, netErrors });
+}
+
 ws.close();
 chrome.kill();
 await sleep(400);

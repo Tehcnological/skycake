@@ -49,6 +49,21 @@ export const modeOf = (c: ChartName): Mode => (c === "area" || c === "low" ? "if
 export const chartsIn = (c: Charts, m: Mode): ChartName[] => chartsOf(c).filter((x) => modeOf(x) === m);
 const IFR_TOO: readonly Kind[] = ["SFRA", "R", "P", "W", "MOA", "A", "TFR", "ADIZ"];
 export const shownIn = (m: Mode, k: Kind) => m === "vfr" || IFR_TOO.includes(k);
+/** Surveyed FAA runway pavement polygon (public domain, FAA ADDS Runways FeatureServer), WGS84 lat/lon. */
+export type Runway = {
+  id: string;
+  ring: Ring;
+  length?: number;
+  width?: number;
+  surface?: string;
+};
+/** Optional FAA Digital Obstacle File (DOF) binary layer metadata (visualization only; not for obstacle clearance). */
+export type Obstacles = {
+  url: string;
+  count: number;
+  minAgl: number;
+  date: string;
+};
 /**
  * edition: the charts' 56-day edition. cycle: the 28-day procedure cycle (CIFP, d-TPP) the area was built from.
  * dem: representative terrain surface (NAVD88 feet). maxDem: optional separate conservative cell-maximum elevation
@@ -68,6 +83,8 @@ export type AirspaceFile = {
   airports: Airport[];
   airways: Airway[];
   waypoints: Waypoint[];
+  runways?: Runway[];
+  obstacles?: Obstacles;
   plates?: true;
 };
 

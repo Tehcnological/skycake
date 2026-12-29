@@ -107,6 +107,30 @@ export function freeRoam(c: Context): Promise<void> {
     return [k, { row, box }] as const;
   }));
   const kindList = h("div", { class: "sc-panel sc-kinds", id: `sc-kinds-${uid}` }, ...[...rows.values()].map((x) => x.row));
+  // Optional surface/obstacle overlay toggles at the foot of the Airspace panel (both OFF by default, zero clutter).
+  if (data.runways?.length || data.obstacles?.count) {
+    kindList.append(h("hr", { class: "sc-sep", "aria-hidden": "true" }));
+    if (data.runways?.length) {
+      const box = h("input", { type: "checkbox" });
+      const row = h("label", { class: "sc-row s-RWY" }, h("i", { "aria-hidden": "true" }), h("span", {}, L.runways), box);
+      box.addEventListener("change", () => {
+        row.classList.toggle("on", box.checked);
+        v.runways(box.checked);
+      });
+      kindList.append(row);
+    }
+    if (data.obstacles?.count) {
+      const box = h("input", { type: "checkbox" });
+      const row = h("label", { class: "sc-row s-OBS" }, h("i", { "aria-hidden": "true" }), h("span", {}, L.obstacles), box);
+      const note = h("p", { class: "sc-obs-note", hidden: true }, L.obstaclesNote);
+      box.addEventListener("change", () => {
+        row.classList.toggle("on", box.checked);
+        note.hidden = !box.checked;
+        void v.obstacles(box.checked);
+      });
+      kindList.append(row, note);
+    }
+  }
   const kindButton = h("button", { type: "button", class: "sc-pill", "aria-expanded": "false", "aria-controls": `sc-kinds-${uid}` }, icon(ICONS.layers), L.airspace);
   // In view (accessibility mode): what is on the map, numbered as on the map; picking an area raises or lowers it, an
   // airport lists its procedures. The picker (and its badges) lives only while the panel is open.
