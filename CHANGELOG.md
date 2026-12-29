@@ -2,7 +2,7 @@
 
 Notable changes. Sites install skycake from GitHub, so a version here is the `version` in `package.json`, not an npm release.
 
-## 1.3.0 (unreleased)
+## 1.3.0 (2026-12-29)
 
 - Procedures: legs follow WGS84 geodesics, and curved legs (RF, DME arcs), holds and procedure turns are drawn as published. Legs that depend on the airplane or on ATC (climb to an altitude, headings, vectors, timed holds) draw dotted in light blue, with a `conditional` legend under the procedure. Every region and both national maps are rebuilt this way. More NDB approaches are read (KCXO NDB RWY 14 and others on the USA map).
 - `importOpenFlightNavProcedures()` reads OpenFlightNav Schema v2 procedure GeoJSON.
