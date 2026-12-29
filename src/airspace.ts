@@ -6,11 +6,14 @@ import { geodesicDirect } from "./geodesic.js";
 import type { Airport } from "./procedure.js";
 
 /** One toggle each. Order is the legend order. */
-export const KINDS = ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "ADIZ", "DC60"] as const;
+export const KINDS = ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "DC60"] as const;
 export type Kind = (typeof KINDS)[number];
-/** Drawn as a sheet (E700: 700 ft above the ground; EFLOOR: Class E from any other floor) or a line (Mode C veils, the ADIZ,
+/** Not drawn: the chart under it shows where Class E starts at 700 ft (E700) or any other floor (EFLOOR). Kept for the
+ * class of a place (airclass.ts). */
+export const drawn = (k: Kind) => k !== "E700" && k !== "EFLOOR";
+/** Drawn as a line (Mode C veils,
  * the 60 NM ring around the DCA VOR/DME), not a volume: nothing to tap. */
-export const tappable = (k: Kind) => !["E700", "EFLOOR", "MODEC", "ADIZ", "DC60"].includes(k);
+export const tappable = (k: Kind) => !["E700", "EFLOOR", "MODEC", "DC60"].includes(k);
 export type Ring = [lat: number, lon: number][];
 /** Vertical datum reference for an airspace floor or ceiling. */
 export type AltRef = "SFC" | "AGL" | "MSL" | "UNLTD";
@@ -32,6 +35,8 @@ export type Area = {
   floorAgl?: number;
   ceilAgl?: number;
   groundRange?: [low: number, high: number];
+  /** The surface under it, on a map too wide for one height; left out, the file's. */
+  ground?: number;
 };
 export type Bounds = { s: number; w: number; n: number; e: number };
 /** Terrain: rows north to south, 16-bit little-endian feet MSL (raw Int16Array or lossless SCD1 compressed). */
@@ -47,7 +52,7 @@ export const pickChart = (c: Charts, wanted?: ChartName): ChartName => (wanted &
 export type Mode = "vfr" | "ifr";
 export const modeOf = (c: ChartName): Mode => (c === "area" || c === "low" ? "ifr" : "vfr");
 export const chartsIn = (c: Charts, m: Mode): ChartName[] => chartsOf(c).filter((x) => modeOf(x) === m);
-const IFR_TOO: readonly Kind[] = ["SFRA", "R", "P", "W", "MOA", "A", "TFR", "ADIZ"];
+const IFR_TOO: readonly Kind[] = ["SFRA", "R", "P", "W", "MOA", "A", "TFR"];
 export const shownIn = (m: Mode, k: Kind) => m === "vfr" || IFR_TOO.includes(k);
 /** Surveyed FAA runway pavement polygon (public domain, FAA ADDS Runways FeatureServer), WGS84 lat/lon. */
 export type Runway = {
@@ -91,7 +96,8 @@ export type AirspaceFile = {
 /** Class E reaches 17,999 MSL; the view stops walls here so the chart stays readable. */
 export const TOP = 18000;
 
-/** NASR class airspace record to a kind. Class E with a 1,200 ft floor is everywhere and not drawn, as on the chart. */
+/** NASR class airspace record to a kind. Class E shows from 700 and 14,500 ft only. 1,200 is nearly everywhere, and the
+ * other floors (9,500 MSL in the mountains) lie inside it and say nothing. */
 export function classKind(cls: string | null, localType: string | null, lowerVal: number, lowerCode: string | null): Kind | null {
   if (cls === "B" || cls === "C" || cls === "D") return cls;
   if (localType === "MODE C") return "MODEC";
@@ -112,13 +118,12 @@ export function suaKind(typeCode: string | null): Kind | null {
 }
 
 /** Boundary airspace record (TYPE_CODE, LOCAL_TYPE) to a kind: TRSAs, SFRAs, special air traffic rule areas, offshore
- * Class E, permanent national defense TFRs, national security areas and the ADIZ. */
-export function boundaryKind(typeCode: string | null, localType: string | null): Kind | null {
+ * Class E, permanent national defense TFRs and national security areas. The ADIZ is left out. */
+export function boundaryKind(typeCode: string | null, localType: string | null, lowerVal = NaN): Kind | null {
   if (typeCode === "TRSA") return "TRSA";
-  if (localType === "CLASS_E7") return "EFLOOR";
+  if (localType === "CLASS_E7") return lowerVal === 700 ? "E700" : "EFLOOR";
   if (localType === "NDA_TFR") return "TFR";
   if (typeCode === "NSA") return "NSA";
-  if (typeCode === "ADIZ") return "ADIZ";
   if (typeCode !== "SATA") return null;
   return localType === "SFRA" ? "SFRA" : localType === "SPEC_AT_RULES" ? "SATR" : null;
 }
@@ -130,6 +135,8 @@ export function feet(val: number, uom: string | null, code: string | null, groun
   return uom === "FL" ? val * 100 : val;
 }
 
+/** The surface under an area: its own on a whole-country map, else the file's one height. */
+export const groundOf = (a: Pick<Area, "ground">, f: Pick<AirspaceFile, "ground">) => a.ground ?? f.ground;
 /** Whether an area starts at the surface (uses explicit floorRef when present, falling back to legacy floor <= ground). */
 export const isSurface = (a: Pick<Area, "floor" | "floorRef">, ground: number): boolean =>
   a.floorRef !== undefined ? a.floorRef === "SFC" : a.floor <= ground;
@@ -192,7 +199,7 @@ export function areaIds(areas: Omit<Area, "id">[], ground: number): string[] {
   const base = areas.map(slug);
   const baseN = count(base);
   const mid = areas.map((a, i) =>
-    baseN.get(base[i])! > 1 ? `${base[i]}-${idFeet(a.floor, ground, a.floorRef)}-${idFeet(a.ceiling, ground, a.ceilRef)}`.toLowerCase() : base[i],
+    baseN.get(base[i])! > 1 ? `${base[i]}-${idFeet(a.floor, a.ground ?? ground, a.floorRef)}-${idFeet(a.ceiling, a.ground ?? ground, a.ceilRef)}`.toLowerCase() : base[i],
   );
   const midN = count(mid);
   const centre = (a: Omit<Area, "id">) => {

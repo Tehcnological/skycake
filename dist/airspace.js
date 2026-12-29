@@ -1,20 +1,24 @@
 import { geodesicDirect } from "./geodesic.js";
 /** One toggle each. Order is the legend order. */
-export const KINDS = ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "ADIZ", "DC60"];
-/** Drawn as a sheet (E700: 700 ft above the ground; EFLOOR: Class E from any other floor) or a line (Mode C veils, the ADIZ,
+export const KINDS = ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "DC60"];
+/** Not drawn: the chart under it shows where Class E starts at 700 ft (E700) or any other floor (EFLOOR). Kept for the
+ * class of a place (airclass.ts). */
+export const drawn = (k) => k !== "E700" && k !== "EFLOOR";
+/** Drawn as a line (Mode C veils,
  * the 60 NM ring around the DCA VOR/DME), not a volume: nothing to tap. */
-export const tappable = (k) => !["E700", "EFLOOR", "MODEC", "ADIZ", "DC60"].includes(k);
+export const tappable = (k) => !["E700", "EFLOOR", "MODEC", "DC60"].includes(k);
 /** An area's charts in the chart button's order. The area chart only covers its own map, so it needs the low around it. */
 export const chartsOf = (c) => [...(c.tac ? ["tac"] : []), "sectional", ...(c.low && c.area ? ["area"] : []), ...(c.low ? ["low"] : [])];
 /** The chart asked for if the area has it, else its first. */
 export const pickChart = (c, wanted) => (wanted && chartsOf(c).includes(wanted) ? wanted : chartsOf(c)[0]);
 export const modeOf = (c) => (c === "area" || c === "low" ? "ifr" : "vfr");
 export const chartsIn = (c, m) => chartsOf(c).filter((x) => modeOf(x) === m);
-const IFR_TOO = ["SFRA", "R", "P", "W", "MOA", "A", "TFR", "ADIZ"];
+const IFR_TOO = ["SFRA", "R", "P", "W", "MOA", "A", "TFR"];
 export const shownIn = (m, k) => m === "vfr" || IFR_TOO.includes(k);
 /** Class E reaches 17,999 MSL; the view stops walls here so the chart stays readable. */
 export const TOP = 18000;
-/** NASR class airspace record to a kind. Class E with a 1,200 ft floor is everywhere and not drawn, as on the chart. */
+/** NASR class airspace record to a kind. Class E shows from 700 and 14,500 ft only. 1,200 is nearly everywhere, and the
+ * other floors (9,500 MSL in the mountains) lie inside it and say nothing. */
 export function classKind(cls, localType, lowerVal, lowerCode) {
     if (cls === "B" || cls === "C" || cls === "D")
         return cls;
@@ -39,18 +43,16 @@ export function suaKind(typeCode) {
     return { R: "R", P: "P", W: "W", MOA: "MOA", A: "A" }[typeCode ?? ""] ?? null;
 }
 /** Boundary airspace record (TYPE_CODE, LOCAL_TYPE) to a kind: TRSAs, SFRAs, special air traffic rule areas, offshore
- * Class E, permanent national defense TFRs, national security areas and the ADIZ. */
-export function boundaryKind(typeCode, localType) {
+ * Class E, permanent national defense TFRs and national security areas. The ADIZ is left out. */
+export function boundaryKind(typeCode, localType, lowerVal = NaN) {
     if (typeCode === "TRSA")
         return "TRSA";
     if (localType === "CLASS_E7")
-        return "EFLOOR";
+        return lowerVal === 700 ? "E700" : "EFLOOR";
     if (localType === "NDA_TFR")
         return "TFR";
     if (typeCode === "NSA")
         return "NSA";
-    if (typeCode === "ADIZ")
-        return "ADIZ";
     if (typeCode !== "SATA")
         return null;
     return localType === "SFRA" ? "SFRA" : localType === "SPEC_AT_RULES" ? "SATR" : null;
@@ -63,6 +65,8 @@ export function feet(val, uom, code, ground) {
         return ground + val;
     return uom === "FL" ? val * 100 : val;
 }
+/** The surface under an area: its own on a whole-country map, else the file's one height. */
+export const groundOf = (a, f) => a.ground ?? f.ground;
 /** Whether an area starts at the surface (uses explicit floorRef when present, falling back to legacy floor <= ground). */
 export const isSurface = (a, ground) => a.floorRef !== undefined ? a.floorRef === "SFC" : a.floor <= ground;
 /** Point-local floor altitude in feet MSL for an area, honoring SFC, AGL, and MSL semantics. */
@@ -126,7 +130,7 @@ export function areaIds(areas, ground) {
     const count = (xs) => xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map());
     const base = areas.map(slug);
     const baseN = count(base);
-    const mid = areas.map((a, i) => baseN.get(base[i]) > 1 ? `${base[i]}-${idFeet(a.floor, ground, a.floorRef)}-${idFeet(a.ceiling, ground, a.ceilRef)}`.toLowerCase() : base[i]);
+    const mid = areas.map((a, i) => baseN.get(base[i]) > 1 ? `${base[i]}-${idFeet(a.floor, a.ground ?? ground, a.floorRef)}-${idFeet(a.ceiling, a.ground ?? ground, a.ceilRef)}`.toLowerCase() : base[i]);
     const midN = count(mid);
     const centre = (a) => {
         const r = a.rings[0];

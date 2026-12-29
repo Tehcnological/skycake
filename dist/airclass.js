@@ -1,5 +1,5 @@
 // Class of airspace at a point, and what that class requires of an ordinary airplane (14 CFR 91.129, 91.130, 91.131, 91.215). Pure: no DOM.
-import { ceilingFtAt, floorFtAt, inArea, isSurface } from "./airspace.js";
+import { ceilingFtAt, floorFtAt, groundOf, inArea, isSurface } from "./airspace.js";
 import { geodesicNm } from "./geodesic.js";
 /** Ground height in feet: bilinear over the representative DEM (row 0 north, column 0 west, over the bounds), or the field elevation without a grid. */
 export function groundFt(data, grid, lat, lon) {
@@ -16,15 +16,16 @@ export function groundFt(data, grid, lat, lon) {
 const within = (a, lat, lon) => inArea(a, lat, lon);
 /** Class E floor in feet MSL at a point (14 CFR 71.71): surface inside surface Class E, else lowest of E700 (700 AGL)
  * and any published EFLOOR floor when present, else default 1,200 AGL; capped at 14,500 MSL. */
-function classEFloorMsl(ins, localGround, dataGround) {
-    if (ins.some((a) => a.kind === "E" && isSurface(a, dataGround)))
+function classEFloorMsl(ins, localGround, data) {
+    if (ins.some((a) => a.kind === "E" && isSurface(a, groundOf(a, data))))
         return localGround;
     const floors = [];
     if (ins.some((a) => a.kind === "E700"))
         floors.push(localGround + 700);
+    // An "E" left here is a surface area's extension from a set height (Honolulu's, from 1,800 MSL).
     for (const a of ins)
-        if (a.kind === "EFLOOR")
-            floors.push(floorFtAt(a, localGround, dataGround));
+        if (a.kind === "EFLOOR" || a.kind === "E")
+            floors.push(floorFtAt(a, localGround, groundOf(a, data)));
     if (floors.length)
         return Math.min(14500, ...floors);
     return Math.min(localGround + 1200, 14500);
@@ -33,11 +34,11 @@ export function classAt(data, grid, lat, lon, ft) {
     const g = groundFt(data, grid, lat, lon);
     const agl = ft - g;
     const ins = data.areas.filter((a) => within(a, lat, lon));
-    const slab = (a) => floorFtAt(a, g, data.ground) <= ft && ft < ceilingFtAt(a, g);
+    const slab = (a) => floorFtAt(a, g, groundOf(a, data)) <= ft && ft < ceilingFtAt(a, g);
     // 91.215(b)(4): above the ceiling and within the lateral boundaries of a B or C area, outer shelves included.
     const overBC = ins.some((a) => (a.kind === "B" || a.kind === "C") && ft >= ceilingFtAt(a, g));
     const veil = ins.some((a) => a.kind === "MODEC" && slab(a));
-    const hit = (k) => ins.find((a) => a.kind === k && slab(a) && (k !== "E" || isSurface(a, data.ground)));
+    const hit = (k) => ins.find((a) => a.kind === k && slab(a) && (k !== "E" || isSurface(a, groundOf(a, data))));
     if (ft >= 18000)
         return { kind: "A", area: null, veil, overBC, agl }; // 71.33: Class A from 18,000 MSL
     for (const k of ["B", "C", "D", "E"]) {
@@ -45,7 +46,7 @@ export function classAt(data, grid, lat, lon, ft) {
         if (a)
             return { kind: k, area: a.id, veil, overBC, agl };
     }
-    const eFloor = classEFloorMsl(ins, g, data.ground);
+    const eFloor = classEFloorMsl(ins, g, data);
     return { kind: ft >= eFloor ? "E" : "G", area: null, veil, overBC, agl };
 }
 export function needs(c, ft) {
@@ -83,9 +84,9 @@ export function nearBoundary(data, grid, lat, lon, ft) {
     const levels = [14500, 10000];
     for (const a of ins) {
         if (["B", "C", "D", "E"].includes(a.kind))
-            levels.push(floorFtAt(a, g, data.ground), ceilingFtAt(a, g));
+            levels.push(floorFtAt(a, g, groundOf(a, data)), ceilingFtAt(a, g));
     }
-    levels.push(classEFloorMsl(ins, g, data.ground));
+    levels.push(classEFloorMsl(ins, g, data));
     if (ft >= 10000)
         levels.push(g + 2500);
     return levels.some((l) => Math.abs(ft - l) <= 300);

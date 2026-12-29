@@ -6,7 +6,7 @@
 export const airportBlock = (meta, id) => meta.split("<airport_name").find((b) => new RegExp(`(icao_ident|apt_ident)="${id}"`).test(b.slice(0, b.indexOf(">"))));
 const tag = (r, t) => r.match(new RegExp(`<${t}>([^<]*)</${t}>`))?.[1] ?? "";
 /** Every record of an airport's block, in metafile order. */
-export const chartRecords = (block) => block.split("<record>").slice(1).map((r) => ({ code: tag(r, "chart_code"), name: tag(r, "chart_name"), pdf: tag(r, "pdf_name"), action: tag(r, "useraction") }))
+export const chartRecords = (block) => block.split("<record>").slice(1).map((r) => ({ code: tag(r, "chart_code"), name: tag(r, "chart_name"), pdf: tag(r, "pdf_name"), action: tag(r, "useraction"), computer: tag(r, "faanfd18") }))
     // pdf_name becomes a download and a file name (pageFile): a plain name or nothing.
     .filter((r) => /^[A-Z0-9_-]+\.PDF$/i.test(r.pdf));
 // Graphic obstacle departures (ODP) are departures too.
@@ -25,6 +25,16 @@ export function chartGroups(recs) {
     }
     return [...groups.values()];
 }
+/** An airport's charts as links to the FAA's own PDFs, departures and arrivals matched by the metafile's computer codes: nothing downloaded. */
+export function chartLinks(block, base, procedures) {
+    const recs = chartRecords(block);
+    return chartGroups(recs).map((g) => ({ name: g.name, kind: g.kind, pages: g.pdfs.map((pdf) => `${base}/${pdf}`), procedures: proceduresOn(g.kind, g.name, `(${recs.find((r) => r.pdf === g.pdfs[0]).computer})`, procedures) }));
+}
+/** The FAA's PDF of the airport's diagram. */
+export const diagramLink = (block, base) => {
+    const r = chartRecords(block).find((x) => x.code === "APD" && x.action !== "D");
+    return r && `${base}/${r.pdf}`;
+};
 /** A page's image file: "00322IL7R.PDF" to "00322il7r.png". */
 export const pageFile = (pdf) => pdf.toLowerCase().replace(/\.pdf$/, ".png");
 // An approach name's types and its tail: " RWY <n>" (runway padded to two digits) or "-<letter>" (circling).

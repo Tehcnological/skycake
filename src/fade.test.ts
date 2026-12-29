@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fadeOf } from "../scripts/charts.js";
+import { chartMask, fadeOf } from "../scripts/charts.js";
 import { CELLS, cellAt, fadeSize, onMap, roots, strengthAt } from "./fade.js";
 import { box, kids } from "./tiles.js";
 
@@ -15,28 +15,38 @@ test("land is never darkened", () => {
   for (let k = 0; k < W * H; k++) if (land[k]) assert.equal(o[k * 2], 255);
 });
 
-test("strength is full near land, gone far off, and falls all the way between", () => {
+test("strength is full by land, gone 40 NM off, and falls all the way between", () => {
   const o = fadeOf(grid((x) => x < 40), grid(() => true), none, W, H, NM);
-  assert.ok(strength(o, 39 + 6) >= 250); // 12 NM off, less what smoothing takes
-  for (let x = 39 + 43; x < W; x++) assert.equal(strength(o, x), 0); // 86 NM and on
-  for (let x = 47; x < 81; x++) assert.ok(strength(o, x) <= strength(o, x - 1));
-  assert.ok(strength(o, 60) > 60 && strength(o, 60) < 200);
+  assert.ok(strength(o, 39 + 1) >= 235);
+  for (let x = 39 + 24; x < W; x++) assert.equal(strength(o, x), 0); // 48 NM and on
+  for (let x = 41; x < W; x++) assert.ok(strength(o, x) <= strength(o, x - 1));
 });
 
-test("the Gulf measures from the chart's end", () => {
-  const land = grid((x) => x < 40), chart = grid((x) => x < 95), o = fadeOf(land, chart, grid(() => true), W, H, NM);
-  assert.equal(strength(o, 39 + 50), 255); // 100 NM off land, still on the chart
-  assert.equal(strength(fadeOf(land, chart, none, W, H, NM), 39 + 50), 0);
+test("the edge is the same where the chart ends as where it goes on", () => {
+  const land = grid((x) => x < 40), at = (chart: Uint8Array) => fadeOf(land, chart, none, W, H, NM).filter((_, k) => k % 2 === 0);
+  assert.deepEqual(at(grid((x) => x < 42)), at(grid(() => true)));
 });
 
-test("markings: whole on land beside the chart's end, easing out over sea", () => {
+test("a strait between our shores is filled, open sea is not", () => {
+  const o = fadeOf(grid((x) => x < 30 || (x > 55 && x < 80)), grid(() => true), none, W, H, NM);
+  assert.ok(strength(o, 42) >= 235); // 25 NM from either
+  assert.equal(strength(o, 115), 0);
+});
+
+test("the Gulf shows to the chart's end", () => {
+  const land = grid((x) => x < 40), chart = grid((x) => x < 95);
+  assert.ok(strength(fadeOf(land, chart, grid(() => true), W, H, NM), 39 + 40) >= 235); // 80 NM off land
+  assert.equal(strength(fadeOf(land, chart, none, W, H, NM), 39 + 40), 0);
+});
+
+test("markings: only where there is chart, easing out over sea", () => {
   const land = grid((x) => x < 40);
-  assert.equal(markings(fadeOf(land, grid((x) => x < 41), none, W, H, NM), 38), 255);
+  assert.equal(markings(fadeOf(land, grid((x) => x < 40), none, W, H, NM), 39), 255); // our land, to the chart's last cell
+  assert.equal(markings(fadeOf(land, grid((x) => x < 30), none, W, H, NM), 35), 0); // our land that no chart shows
   const sea = fadeOf(land, grid((x) => x < 70), none, W, H, NM);
   assert.equal(markings(sea, 70), 0);
-  assert.ok(markings(sea, 62) > 0 && markings(sea, 62) < 255); // 14 NM in
-  assert.equal(markings(sea, 52), 255); // 34 NM in
-  assert.equal(markings(fadeOf(land, grid((x) => x < 70), grid(() => true), W, H, NM), 63), 255); // 12 NM in, in the Gulf
+  assert.ok(markings(sea, 67) > 0 && markings(sea, 67) < 255); // 4 NM in
+  assert.equal(markings(sea, 64), 255); // 10 NM in
 });
 
 test("white inland is paper of the chart, white from the map's edge is not", () => {
@@ -64,4 +74,31 @@ test("cells and tiles agree, past the date line too", () => {
   assert.ok(strengthAt(fade, "alaska", 52.71, 174.11 - 360) > 0.2);
   assert.equal(strengthAt(fade, "alaska", 52.71, 174.11), strengthAt(fade, "alaska", 52.71, 174.11 - 360));
   assert.equal(strengthAt(fade, "alaska", 10, -150), 0);
+});
+
+test("a TAC's edge: paper reached from outside goes, white inside the chart stays", () => {
+  // Two tiles of 16; a chart from x 4 to 27, with a white hole across the join; paper round it.
+  const S = 16, chart = (x: number, y: number) => x >= 4 && x < 28 && y >= 3 && y < 13 && !(x >= 12 && x < 20 && y >= 6 && y < 9);
+  const tile = (tx: number) => Uint8Array.from({ length: S * S }, (_, i) => +!chart(tx * S + (i % S), Math.floor(i / S)));
+  const m = chartMask(new Map([["0/0", tile(0)], ["1/0", tile(1)]]), S), at = (x: number, y: number) => m.get(`${Math.floor(x / S)}/0`)![y * S + (x % S)];
+  assert.equal(at(1, 8), 0); // paper
+  assert.equal(at(15, 7), 1); // the hole, on both tiles
+  assert.equal(at(16, 7), 1);
+  assert.equal(at(4, 8), 0); // the chart's outermost pixel
+  assert.equal(at(5, 8), 1);
+  assert.equal(at(26, 8), 1);
+  assert.equal(at(27, 8), 0);
+});
+
+test("a TAC's edge: small print on the paper goes, across tiles too", () => {
+  // The chart as above, and a line of print 6 by 4 across the join, under it.
+  const S = 16, ink = (x: number, y: number) => (x >= 4 && x < 28 && y >= 1 && y < 8) || (x >= 13 && x < 19 && y >= 11 && y < 15);
+  const tile = (tx: number) => Uint8Array.from({ length: S * S }, (_, i) => +!ink(tx * S + (i % S), Math.floor(i / S)));
+  const white = new Map([["0/0", tile(0)], ["1/0", tile(1)]]), at = (m: Map<string, Uint8Array>, x: number, y: number) => m.get(`${Math.floor(x / S)}/0`)![y * S + (x % S)];
+  const all = chartMask(white, S), kept = chartMask(white, S, 20);
+  for (const x of [15, 16]) {
+    assert.equal(at(all, x, 12), 1);
+    assert.equal(at(kept, x, 12), 0);
+    assert.equal(at(kept, x, 4), 1);
+  }
 });

@@ -87,7 +87,8 @@ export type Airport = {
     diagram?: {
         url: string;
         bounds: Bounds;
-    };
+    }; /** The FAA's own PDF of it, where there is no picture to lay on the ground. */
+    diagramPdf?: string;
 };
 export type StyledPathPiece = {
     seg: Segment;

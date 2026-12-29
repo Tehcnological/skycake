@@ -28,7 +28,7 @@
   world.scale.y = Number(query.get("height") ?? 3);
   scene.add(world);
   const [terrain, fade] = await Promise.all([openTerrain(base, map), fetch(`${base}fade.bin`).then(async (r) => new Uint8Array(await r.arrayBuffer()))]);
-  const ground = await streamGround({ renderer, world, projection, charts: query.get("charts") ?? `/charts/${map}/`, map, terrain, fade, changed: () => {} });
+  const ground = await streamGround({ renderer, world, projection, charts: { sectional: query.get("charts") ?? `/charts/${map}/` }, map, terrain, fade, changed: () => {} });
 
   // The view: a point on the map, NM; the camera's distance from it, NM; tilt and azimuth, degrees.
   const [x0, z0] = map === "usa" ? projection.toMap(37.6, -96) : projection.toMap(59.5, -163);

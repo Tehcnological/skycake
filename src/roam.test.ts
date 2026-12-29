@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Procedure } from "./procedure.js";
 import type { Scene } from "./scene.js";
-import { add, fixHit, fixTags, liftOver, pickAirport, placeOrder, raiseNow, remove, sceneOf, start, TAGS_OPEN_NM, tagOpen, toggleDiagram } from "./roam.js";
+import { add, fixHit, fixTags, liftOver, pickAirport, placeOrder, raiseNow, remove, sceneOf, start, TAGS_OPEN_NM, tagOpen, tipSpot, toggleDiagram } from "./roam.js";
 
 const phx: Procedure[] = JSON.parse(readFileSync(new URL("../data/phoenix/procedures/KPHX.json", import.meta.url), "utf8"));
 const first: Scene = { raise: ["B", "C", "D"], camera: "fit" };
@@ -144,4 +144,14 @@ test("a tap on a shown tag picks its fix, even with another fix's point nearer",
 
 test("a tap more than 24 px from every fix and off every tag picks none", () => {
   assert.equal(fixHit([100, 100], [{ at: [0, 0], tag: [-30, -40, 30, -20] }]), -1);
+});
+
+test("a label by the pointer goes to the first side clear of the tags, inside the view", () => {
+  const at = (taken: number[][], p = [200, 200]) => tipSpot(p, [60, 40], [400, 400], taken);
+  assert.deepEqual(at([]), [212, 152]);
+  assert.deepEqual(at([[220, 160, 260, 180]]), [128, 152]);
+  assert.deepEqual(at([[100, 100, 300, 190]]), [212, 216]);
+  // Covered on every side: the least.
+  assert.deepEqual(at([[0, 0, 400, 400], [0, 0, 400, 230], [0, 0, 190, 400]]), [212, 216]);
+  assert.deepEqual(at([], [395, 5]), [332, 8]);
 });

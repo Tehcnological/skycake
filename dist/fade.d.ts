@@ -8,6 +8,23 @@ export declare const WINDOW: Record<Streamed, {
     y1: number;
     finest: number;
 }>;
+/** The window of world.webp, the coastlines round each map, in zoom 7 tiles too. */
+export declare const WORLD: Record<Streamed, {
+    x0: number;
+    x1: number;
+    y0: number;
+    y1: number;
+}>;
+/** Pixels of world.webp along a zoom 7 tile, and its levels a pixel's way from a coast: 128 is the coast, more is land. */
+export declare const COAST: {
+    px: number;
+    step: number;
+};
+/** The middle of each map and its breadth and depth, NM: what the farthest view shows. */
+export declare const EXTENT: Record<Streamed, {
+    at: [lat: number, lon: number];
+    size: [w: number, d: number];
+}>;
 /** Cells along a zoom 7 tile, about 4 NM each at 40 N. */
 export declare const CELLS = 32;
 export declare const fadeSize: (map: Streamed) => {

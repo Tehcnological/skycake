@@ -20,3 +20,5 @@ www/
 .DS_Store
 Thumbs.db
 /charts/
+/charts-low/
+/charts-tac/

@@ -21,12 +21,13 @@ export type Slot = {
 };
 /**
  * sunk: the quarters, in kids' order, that finer tiles cover in full; they drop below the finer ground so it can't be poked
- * through. depth: writes depth. over: lies on a coarser tile, so it may fade in; otherwise it shows at once.
+ * through. fading: the quarters a finer tile is fading in over; there it writes no depth, and the finer tile does. over: lies on a coarser tile, so it may fade in; otherwise it shows at once.
  */
+type Quarters = [boolean, boolean, boolean, boolean];
 export type Draw = {
     tile: Tile;
-    sunk: [boolean, boolean, boolean, boolean];
-    depth: boolean;
+    sunk: Quarters;
+    fading: Quarters;
     over: boolean;
 };
 export type Load = {
@@ -49,3 +50,4 @@ export declare function choose(roots: Tile[], view: {
     draw: Draw[];
     load: Load[];
 };
+export {};

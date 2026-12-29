@@ -13,7 +13,7 @@ const DAY = 864e5;
 
 await rm(out, { recursive: true, force: true });
 await build({ entryPoints: ["app/main.ts"], bundle: true, splitting: true, format: "esm", target: "es2022", minify: true, outdir: out, logLevel: "warning" });
-for (const f of ["index.html", "help.html", "privacy.html", "terms.html", "accessibility.html", "404.html", "app.css", "a11y.js", "manifest.webmanifest", "_headers"]) await cp(`app/${f}`, `${out}/${f}`);
+for (const f of ["index.html", "help.html", "privacy.html", "terms.html", "accessibility.html", "404.html", "app.css", "a11y.js", "manifest.webmanifest", "_headers", "preview-usa.webp", "preview-alaska.webp"]) await cp(`app/${f}`, `${out}/${f}`);
 await cp("style.css", `${out}/style.css`);
 // The icons all come from the Icon Composer Liquid Glass render (design/icon). Android, desktop and the favicon use it
 // with its own rounded corners; iOS's apple-touch-icon (icon-180.png) is flattened onto #0c0c0c, as iOS rounds it.
@@ -32,6 +32,7 @@ for (const surface of ["page", "card"]) {
   await writeFile(`${out}/contours-${surface}-still.svg`, still);
 }
 await cp("data", `${out}/data`, { recursive: true });
+await cp("maps", `${out}/maps`, { recursive: true });
 
 // The data manifest: per area, its edition, the date it is current through, a revision that changes with any file,
 // and its files for an offline copy.
@@ -58,7 +59,13 @@ for (const id of (await readdir("data")).sort()) {
 }
 assert.ok(Object.keys(areas).length >= 16 && "phoenix" in areas, "every area built");
 for (const a of Object.values(areas)) assert.ok(a.files.includes("area.json") && a.files.includes("sectional.webp"));
-await writeFile(`${out}/data/manifest.json`, JSON.stringify({ areas }));
+// The whole-country maps: streamed, so no files to save.
+const maps = {};
+for (const id of ["usa", "alaska"]) {
+  const { edition, cycle } = JSON.parse(await readFile(`maps/${id}/area.json`, "utf8"));
+  maps[id] = { edition, through: new Date(Date.parse(cycle) + 27 * DAY).toISOString().slice(0, 10) };
+}
+await writeFile(`${out}/data/manifest.json`, JSON.stringify({ areas, maps }));
 
 // The service worker caches the top-level shell files and data manifest. Changing any of them updates VERSION.
 // _headers is Cloudflare's, never served; 404.html is what a missing file gets, not a page to keep.

@@ -1,15 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { chartsOf, type AirspaceFile } from "./airspace.js";
+import { chartsOf, drawn, type AirspaceFile } from "./airspace.js";
 import { SceneError, firstScene, framedOnly, freeRoamScene, inheritedPlate, resolve, shorthand, stripPlayback, usable } from "./scene.js";
 
 const data: AirspaceFile = JSON.parse(readFileSync(new URL("../data/phoenix/area.json", import.meta.url), "utf8"));
 
-test("free roam starts with every type in the area raised, framed on the whole chart", () => {
+test("free roam starts with every type drawn in the area raised, framed on the whole chart", () => {
   const r = resolve(freeRoamScene(data), data);
   assert.equal(r.camera, "fit");
-  assert.equal(r.raised.size, data.areas.length);
+  assert.equal(r.raised.size, data.areas.filter((a) => drawn(a.kind)).length);
   assert.deepEqual([r.diagram, r.height, r.tags, r.procedures], [null, 1, true, []]);
 });
 

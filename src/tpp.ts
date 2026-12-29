@@ -3,10 +3,11 @@
  * continuation pages, and matched to the procedures skycake builds from the CIFP. Pure; scripts/build-area.ts does the I/O.
  */
 
-/** A chart in data/<area>/charts/<airport>.json: its pages (file names, first page first) and the procedures it draws. */
+/** A chart in data/<area>/charts/<airport>.json: its pages (file names, first page first) and the procedures it draws. On the USA and Alaska maps a page is a region's file, or the FAA's own PDF (https). */
 export type ChartEntry = { name: string; kind: "IAP" | "DP" | "STR"; pages: string[]; procedures: string[] };
 /** One <record> of the metafile. */
-export type ChartRecord = { code: string; name: string; pdf: string; action: string };
+/** computer: a departure or arrival's computer code, "ARLIN.ARLIN4". */
+export type ChartRecord = { code: string; name: string; pdf: string; action: string; computer: string };
 
 /** The airport's block of the metafile, by its ICAO or FAA identifier. */
 export const airportBlock = (meta: string, id: string): string | undefined =>
@@ -16,7 +17,7 @@ const tag = (r: string, t: string) => r.match(new RegExp(`<${t}>([^<]*)</${t}>`)
 
 /** Every record of an airport's block, in metafile order. */
 export const chartRecords = (block: string): ChartRecord[] =>
-  block.split("<record>").slice(1).map((r) => ({ code: tag(r, "chart_code"), name: tag(r, "chart_name"), pdf: tag(r, "pdf_name"), action: tag(r, "useraction") }))
+  block.split("<record>").slice(1).map((r) => ({ code: tag(r, "chart_code"), name: tag(r, "chart_name"), pdf: tag(r, "pdf_name"), action: tag(r, "useraction"), computer: tag(r, "faanfd18") }))
     // pdf_name becomes a download and a file name (pageFile): a plain name or nothing.
     .filter((r) => /^[A-Z0-9_-]+\.PDF$/i.test(r.pdf));
 
@@ -36,6 +37,18 @@ export function chartGroups(recs: ChartRecord[]): { kind: ChartEntry["kind"]; na
   }
   return [...groups.values()];
 }
+
+/** An airport's charts as links to the FAA's own PDFs, departures and arrivals matched by the metafile's computer codes: nothing downloaded. */
+export function chartLinks(block: string, base: string, procedures: Parameters<typeof proceduresOn>[3]): ChartEntry[] {
+  const recs = chartRecords(block);
+  return chartGroups(recs).map((g) => ({ name: g.name, kind: g.kind, pages: g.pdfs.map((pdf) => `${base}/${pdf}`), procedures: proceduresOn(g.kind, g.name, `(${recs.find((r) => r.pdf === g.pdfs[0])!.computer})`, procedures) }));
+}
+
+/** The FAA's PDF of the airport's diagram. */
+export const diagramLink = (block: string, base: string): string | undefined => {
+  const r = chartRecords(block).find((x) => x.code === "APD" && x.action !== "D");
+  return r && `${base}/${r.pdf}`;
+};
 
 /** A page's image file: "00322IL7R.PDF" to "00322il7r.png". */
 export const pageFile = (pdf: string): string => pdf.toLowerCase().replace(/\.pdf$/, ".png");

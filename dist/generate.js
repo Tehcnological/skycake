@@ -1,6 +1,6 @@
 // Quiz questions drawn from the FAA data: seeded and pure, so the same seed asks the same questions. Every answer and
 // every wrong choice comes from the area's airspace, terrain and procedures; the class rules live in airclass.ts.
-import { areaCeilingText, areaFloorText, ceilingFtAt, deepest, floorFtAt, hundreds, inArea, isSurface, KINDS, tappable as canTap } from "./airspace.js";
+import { areaCeilingText, areaFloorText, ceilingFtAt, deepest, floorFtAt, groundOf, hundreds, inArea, isSurface, KINDS, tappable as canTap } from "./airspace.js";
 import { classAt, groundFt, nearBoundary, needs } from "./airclass.js";
 import { flightLine } from "./fly.js";
 import { LABELS } from "./ui.js";
@@ -30,7 +30,7 @@ function choose(right, wrong, rng) {
     return { choices, answer: choices.indexOf(right) };
 }
 /** The answer card's line for an area: its name, floor and ceiling ("CHANDLER CLASS D · SFC to 3,900"). */
-export const areaFacts = (facts, data, a) => facts(a.name, areaFloorText(a, data.ground), areaCeilingText(a, data.ground));
+export const areaFacts = (facts, data, a) => facts(a.name, areaFloorText(a, groundOf(a, data)), areaCeilingText(a, groundOf(a, data)));
 const factsOf = (g, a) => areaFacts(g.facts ?? LABELS.facts, g.data, a);
 const allowed = (g) => g.data.areas.filter((a) => (g.kinds ?? KINDS).includes(a.kind));
 const procs = (g) => g.procedures.filter((p) => !g.airports || g.airports.includes(p.airport));
@@ -64,13 +64,13 @@ function find(g, rng) {
             return { type: "find", prompt: g.ask.findArea(name), answer: { area: pieces[0].id }, facts: factsOf(g, pieces[0]) };
         const lowPiece = pieces.reduce((a, b) => (b.floor < a.floor ? b : a));
         const highPiece = pieces.reduce((a, b) => (b.ceiling > a.ceiling ? b : a));
-        const floorStr = pieces.some((x) => isSurface(x, g.data.ground)) ? "SFC" : areaFloorText(lowPiece, g.data.ground);
-        const ceilStr = pieces.some((x) => x.ceilRef === "UNLTD") ? "UNLTD" : areaCeilingText(highPiece, g.data.ground);
+        const floorStr = pieces.some((x) => isSurface(x, groundOf(x, g.data))) ? "SFC" : areaFloorText(lowPiece, groundOf(lowPiece, g.data));
+        const ceilStr = pieces.some((x) => x.ceilRef === "UNLTD") ? "UNLTD" : areaCeilingText(highPiece, groundOf(highPiece, g.data));
         return { type: "find", prompt: g.ask.findArea(name), answer: { area: pieces[0].id }, ...others(pieces, pieces[0]), facts: (g.facts ?? LABELS.facts)(name, floorStr, ceilStr) };
     }
     const p = pieces[Math.floor(rng() * pieces.length)];
     const same = pieces.filter((x) => x.floor === p.floor && x.ceiling === p.ceiling);
-    return { type: "find", prompt: g.ask.findPiece(name, areaFloorText(p, g.data.ground), areaCeilingText(p, g.data.ground)), answer: { area: p.id }, ...others(same, p), facts: factsOf(g, p) };
+    return { type: "find", prompt: g.ask.findPiece(name, areaFloorText(p, groundOf(p, g.data)), areaCeilingText(p, groundOf(p, g.data))), answer: { area: p.id }, ...others(same, p), facts: factsOf(g, p) };
 }
 const middles = new WeakMap();
 const middle = (a) => middles.get(a) ?? (middles.set(a, deepest(a.rings[0], a.holes?.[0])), middles.get(a));
@@ -91,7 +91,7 @@ function read(g, rng) {
             else {
                 if (!READS[sub].includes(a.kind))
                     continue;
-                const show = (x) => hundreds(x[sub], data.ground, sub === "floor" ? x.floorRef : x.ceilRef, sub === "floor" ? x.floorAgl : x.ceilAgl);
+                const show = (x) => hundreds(x[sub], groundOf(x, data), sub === "floor" ? x.floorRef : x.ceilRef, sub === "floor" ? x.floorAgl : x.ceilAgl);
                 const [y, x] = middle(a);
                 const away = (o) => Math.hypot(middle(o)[0] - y, middle(o)[1] - x);
                 const near = data.areas.filter((o) => o.kind === a.kind && o !== a).sort((p, q) => away(p) - away(q));

@@ -10,6 +10,8 @@
  *   diagrams/*.webp    FAA airport diagrams (d-TPP), north up, placed by their own ticks
  *   charts/*.png       FAA approach, departure and arrival charts (d-TPP), one greyscale page per PDF, turned to read left to right
  *   charts/*.json      each airport's charts and the procedures they draw (src/tpp.ts)
+ * and into maps/<map>/ for the USA and Alaska: area.json, procedures/*.json and charts/*.json, whose charts are the regions' own
+ * pictures where a region holds the airport and links to the FAA's PDFs elsewhere
  *
  *   npm run data                     # every area, current chart edition
  *   npm run data -- miami            # one area
@@ -20,14 +22,14 @@
  * Downloads go to .cache/ (git-ignored) and are reused. Airspace comes from the FAA's ADDS open data service
  * (same NASR data, already in lat/lon). Charts change every 56 days and procedures every 28; rerun this then.
  */
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { unzipSync } from "fflate";
 import { createCanvas } from "@napi-rs/canvas";
-import { fromArrayBuffer, fromUrl } from "geotiff";
+import { fromUrl } from "geotiff";
 import polygonClipping, { type MultiPolygon as PcMultiPoly, type Polygon as PcPoly, type Ring as PcRing } from "polygon-clipping";
-import proj4 from "proj4";
 import sharp from "sharp";
 import simplify from "simplify-js";
 import { TOP, areaIds, boundaryKind, circle, classKind, feet, inArea, suaKind, type AirspaceFile, type AltRef, type Area, type Bounds, type Kind, type Obstacles, type Ring, type Runway } from "../src/airspace.js";
@@ -36,8 +38,10 @@ import { encodeObstacles, type Obstacle } from "../src/obstacles.js";
 import { parseAirways } from "../src/airway.js";
 import { cifpPositions } from "../src/cifp.js";
 import { boundsOf, fitLabels, frame, labelValue, northUp, readOutlines, snapLabels, squareUp, turn, type Glyph, type Label, type Stroke } from "../src/diagram.js";
+import type { Streamed } from "../src/fade.js";
 import { airportsOffMap, parseProcedures, type Airport } from "../src/procedure.js";
-import { airportBlock, chartGroups, chartRecords, noChart, pageFile, pageTurn, proceduresOn, type ChartEntry } from "../src/tpp.js";
+import { BLOCK, FAR, FAR_PER_DEGREE, blockShape } from "../src/terrain.js";
+import { airportBlock, chartGroups, chartLinks, chartRecords, diagramLink, noChart, pageFile, pageTurn, proceduresOn, type ChartEntry } from "../src/tpp.js";
 
 const ROOT = join(import.meta.dirname, "..");
 const DAY = 86_400_000;
@@ -53,11 +57,9 @@ const KNOWN_EDITION = Date.UTC(2026, 9, 29); // VFR charts repeat every 56 days.
 // The panels and boxes were read off the charts of the 2026-10-29 edition; the FAA keeps sheet layouts between editions.
 // frame: a chart printed at a slant, its map's four corners in pixels, clockwise; what lies outside is legend.
 type Source = [name: string, box?: Partial<Bounds>, frame?: Corner[]];
-type Corner = [c: number, r: number];
 type Sheet = [name: string, ...panels: Panel[]];
 type AreaSetup = { bounds: Bounds; ground: number; dem: { nx: number; ny: number }; sea?: boolean; lake?: number; sectional: Source[]; sectionalBlank?: Rgb; tac?: [name: string, bounds: Bounds, inset?: { zip: string; tif: string }]; ifrArea?: { zip: string; tif: string; bounds: Bounds }; low: Sheet[] };
 type Rgb = [number, number, number];
-type Panel = [c0: number, r0: number, c1: number, r1: number];
 // Low sheet map panels, between the sheet's neatlines. L-34's top right corner is its Boston inset, not drawn where Boston is.
 const L: Record<string, Sheet> = {
   L01: ["L01", [2205, 265, 21791, 7733]], L02: ["L02", [2205, 267, 19795, 7735]], L03: ["L03", [2205, 265, 21795, 7735]], L04: ["L04", [4204, 265, 21795, 7735]],
@@ -105,11 +107,16 @@ const AREAS: Record<string, AreaSetup> = {
   // stands in, cut short of the inset's slanted corner.
   hawaii: { bounds: { s: 18.75, w: -160.45, n: 22.45, e: -154.3 }, ground: 14, dem: { nx: 862, ny: 555 }, sea: true, sectional: [["Hawaiian_Islands", {}, [[4866, 1014], [18599, 10227], [15585, 14721], [1852, 5505]]]], sectionalBlank: [216, 232, 246], tac: ["Honolulu", { s: 20.92, w: -158.48, n: 21.6, e: -157.52 }, { zip: "sectional-files/Hawaiian_Islands", tif: "Honolulu Inset SEC.tif" }], low: [L.P02] },
 };
+import { sheet, type Corner, type Panel } from "./sheet.js";
+
 // The longer side of each chart image; 4096 is the largest texture every phone takes.
 const SIDE = 4096;
 
+// The whole lower 48 and Alaska: airspace, airways and procedures as a region has, into maps/. Their ground is streamed
+// (npm run charts, npm run terrain, once before this).
+const MAPS: Streamed[] = ["usa", "alaska"];
 const args = process.argv.slice(2).filter((a) => !a.startsWith("--"));
-const date = args.find((a) => !(a in AREAS));
+const date = args.find((a) => !(a in AREAS) && !MAPS.includes(a as Streamed));
 const now = date ? Date.parse(date) : Date.now();
 // The edition in effect on that date.
 const edition = new Date(KNOWN_EDITION + Math.floor((now - KNOWN_EDITION) / (56 * DAY)) * 56 * DAY);
@@ -118,6 +125,8 @@ const ADDS = "https://services6.arcgis.com/ssFJjBXIUyZDrSYZ/arcgis/rest/services
 const cache = join(ROOT, ".cache", "charts", `${y}-${m}-${d}`);
 // The area being built.
 let BOUNDS: Bounds, GROUND: number, DEM: { nx: number; ny: number }, SEA: boolean, LAKE: number, OUT: string;
+/** On a map no one height is the ground: each area keeps the lowest ground under it. */
+let MAP = false;
 
 async function download(url: string, dir = cache): Promise<Uint8Array> {
   // The file's own name only: a name from a remote listing must not reach outside the cache.
@@ -152,37 +161,8 @@ async function chart(sources: ChartSource[], area: Bounds, name: string, blank: 
     const zip = unzipSync(await download(url), { filter: (f) => f.name.endsWith(tifName) && (tifName !== "SEC.tif" || !f.name.includes("Inset")) });
     const tif = Object.values(zip)[0];
     if (!tif) throw new Error(`no ${tifName} in ${url}`);
-    const img = await (await fromArrayBuffer(tif.buffer.slice(tif.byteOffset, tif.byteOffset + tif.byteLength) as ArrayBuffer)).getImage();
-    const k = img.getGeoKeys();
-    if (k.ProjCoordTransGeoKey !== 8) throw new Error("expected a Lambert conformal conic chart");
-    const lcc = `+proj=lcc +lat_1=${k.ProjStdParallel1GeoKey} +lat_2=${k.ProjStdParallel2GeoKey} +lat_0=${k.ProjFalseOriginLatGeoKey} +lon_0=${k.ProjFalseOriginLongGeoKey} +x_0=0 +y_0=0 +datum=NAD83 +units=m +no_defs`;
-    const toChart = proj4("EPSG:4326", lcc);
-    const [ox, oy] = img.getOrigin();
-    const [rx, ry] = img.getResolution();
-    // World from pixel: x = t0 c + t1 r + t3, y = t4 c + t5 r + t7. The VFR charts are north up; the IFR sheets carry a tilt.
-    const tf: number[] = img.fileDirectory.ModelTransformation ?? [rx, 0, 0, ox, 0, ry, 0, oy];
-    const det = tf[0] * tf[5] - tf[1] * tf[4];
-    const toPixel = ([x, y]: number[]) => [(tf[5] * (x - tf[3]) - tf[1] * (y - tf[7])) / det, (tf[0] * (y - tf[7]) - tf[4] * (x - tf[3])) / det];
-    // Only the window the part needs: a sectional is 18,000 pixels across.
-    const edge: [number, number][] = [];
-    for (let t = 0; t <= 1; t += 0.125) edge.push([part.w + t * (part.e - part.w), part.s], [part.w + t * (part.e - part.w), part.n], [part.w, part.s + t * (part.n - part.s)], [part.e, part.s + t * (part.n - part.s)]);
-    const at = edge.map((p) => toChart.forward(p)).map(toPixel);
-    const c0 = Math.max(0, Math.floor(Math.min(...at.map((p) => p[0]))) - 2), r0 = Math.max(0, Math.floor(Math.min(...at.map((p) => p[1]))) - 2);
-    const c1 = Math.min(img.getWidth(), Math.ceil(Math.max(...at.map((p) => p[0]))) + 2), r1 = Math.min(img.getHeight(), Math.ceil(Math.max(...at.map((p) => p[1]))) + 2);
-    if (c1 <= c0 || r1 <= r0) continue;
-    const src = (await img.readRasters({ interleave: true, window: [c0, r0, c1, r1] })) as Uint8Array;
-    const cmap = img.fileDirectory.ColorMap as Uint16Array | undefined; // R, G, B planes of 256, 16-bit; the IFR sheets are RGB
-    const n = cmap ? cmap.length / 3 : 0, sw = c1 - c0, sh = r1 - r0;
-    const inside = panels ?? [[0, 0, img.getWidth(), img.getHeight()]];
-    charts.push((lon, lat) => {
-      if (lat < part.s || lat > part.n || lon < part.w || lon > part.e) return;
-      const [c, row] = toPixel(toChart.forward([lon, lat]));
-      if (!inside.some((p) => c >= p[0] && row >= p[1] && c <= p[2] && row <= p[3])) return;
-      if (frame?.some(([c0, r0], k) => ((c1, r1) => (c1 - c0) * (row - r0) - (r1 - r0) * (c - c0) < 0)(...frame[(k + 1) % frame.length]))) return;
-      const i = Math.min(sh - 1, Math.max(0, Math.floor(row - r0))) * sw + Math.min(sw - 1, Math.max(0, Math.floor(c - c0)));
-      if (!cmap) return [src[i * 3], src[i * 3 + 1], src[i * 3 + 2]];
-      return [cmap[src[i]] >> 8, cmap[src[i] + n] >> 8, cmap[src[i] + 2 * n] >> 8];
-    });
+    const at = await sheet(tif, part, panels, frame);
+    if (at) charts.push(at);
   }
   if (!charts.length) throw new Error(`${name}: no source covers the area`);
 
@@ -218,37 +198,70 @@ async function chart(sources: ChartSource[], area: Bounds, name: string, blank: 
 // ---- Airspace from ADDS, as GeoJSON in lat/lon.
 type Feature = { properties: Record<string, string | number | null>; geometry: { type: "Polygon" | "MultiPolygon"; coordinates: number[][][] | number[][][][] } | null };
 async function query(layer: string, url = `${ADDS}/${layer}/FeatureServer/0`, where = "1=1", outFields = "*", geometryPrecision = "5"): Promise<Feature[]> {
+  // Past the date line, the rest of the bounds is a second box.
+  if (BOUNDS.w < -180) {
+    const boxes = [[-180, BOUNDS.e], [BOUNDS.w + 360, 180]], got = new Map<unknown, Feature>();
+    for (const [w, e] of boxes) for (const f of await box(layer, url, where, outFields, geometryPrecision, w, e)) got.set(f.properties.OBJECTID ?? f.properties.GLOBAL_ID ?? f, f);
+    return [...got.values()];
+  }
+  return box(layer, url, where, outFields, geometryPrecision, BOUNDS.w, BOUNDS.e);
+}
+async function box(layer: string, url: string, where: string, outFields: string, geometryPrecision: string, w: number, e: number): Promise<Feature[]> {
+  const q = new URLSearchParams({
+    where,
+    geometry: `${w},${BOUNDS.s},${e},${BOUNDS.n}`,
+    geometryType: "esriGeometryEnvelope",
+    inSR: "4326",
+    outSR: "4326",
+    spatialRel: "esriSpatialRelIntersects",
+    outFields,
+    geometryPrecision,
+    f: "geojson",
+    // A map's thousands come in pages, which need an order, without the detail shapes() drops anyway.
+    ...(MAP && { orderByFields: "OBJECTID", resultRecordCount: "250", maxAllowableOffset: "0.0001" }),
+  });
   const all: Feature[] = [];
-  for (let offset = 0; ; ) {
-    const q = new URLSearchParams({
-      where,
-      geometry: `${BOUNDS.w},${BOUNDS.s},${BOUNDS.e},${BOUNDS.n}`,
-      geometryType: "esriGeometryEnvelope",
-      inSR: "4326",
-      outSR: "4326",
-      spatialRel: "esriSpatialRelIntersects",
-      outFields,
-      geometryPrecision,
-      ...(offset > 0 ? { resultOffset: String(offset) } : {}),
-      f: "geojson",
-    });
-    // ArcGIS answers a busy moment with an error body and status 200; three tries, then stop.
-    let body: { features?: Feature[]; exceededTransferLimit?: boolean; error?: unknown } = {};
-    for (let attempt = 1; ; attempt++) {
-      const res = await fetch(`${url}/query?${q}`);
-      body = (res.ok ? await res.json().catch(() => ({})) : {}) as typeof body;
-      if (body.features) break;
-      if (attempt === 3) throw new Error(`${layer}: ${res.status} ${JSON.stringify(body.error ?? body).slice(0, 200)}`);
-      await new Promise((done) => setTimeout(done, 5000 * attempt));
-    }
+  for (;;) {
+    // Asked for even at 0, it changes the order areas come in, and with it which of two twins gives its name (Tucson's Class C).
+    if (MAP || all.length) q.set("resultOffset", String(all.length));
+    const body = await page(layer, `${url}/query?${q}`);
     all.push(...body.features!);
-    if (!body.exceededTransferLimit || !body.features!.length) return all;
-    offset += body.features!.length;
+    if (!body.exceededTransferLimit && !body.properties?.exceededTransferLimit) return all;
+  }
+}
+type Page = { features?: Feature[]; exceededTransferLimit?: boolean; properties?: { exceededTransferLimit?: boolean }; error?: { code?: number } };
+// ArcGIS answers a busy moment with an error body and status 200; three tries, then stop. Its limit is by the minute (429),
+// and a map's pages, kept until the next cycle, are asked for once.
+async function page(layer: string, url: string): Promise<Page> {
+  const kept = join(ROOT, ".cache", "adds", cycleDate.toISOString().slice(0, 10), `${createHash("sha256").update(url).digest("hex").slice(0, 24)}.json`);
+  if (MAP && existsSync(kept)) return JSON.parse(await readFile(kept, "utf8"));
+  for (let attempt = 1, waits = 0; ; attempt++) {
+    const res = await fetch(url, { signal: AbortSignal.timeout(60_000) }).catch((e) => new Response(String(e), { status: 599 }));
+    const text = await res.text();
+    let body: Page = {};
+    try {
+      if (res.ok) body = JSON.parse(text);
+    } catch { /* cut short: tried again */ }
+    if (body.features) {
+      if (MAP) {
+        await mkdir(dirname(kept), { recursive: true });
+        await writeFile(kept, text);
+      }
+      return body;
+    }
+    if ((body.error?.code === 429 || res.status === 429) && ++waits <= 10) {
+      await new Promise((done) => setTimeout(done, 60_000));
+      attempt = 0;
+      continue;
+    }
+    if (attempt === 3) throw new Error(`${layer}: ${res.status} ${text.slice(0, 200)}`);
+    await new Promise((done) => setTimeout(done, 5000 * attempt));
   }
 }
 
+// All of the US lies west of Greenwich; what is past the date line runs on below -180.
 const polygons = (g: NonNullable<Feature["geometry"]>): PcMultiPoly =>
-  (g.type === "Polygon" ? [g.coordinates as PcPoly] : (g.coordinates as PcMultiPoly));
+  (g.type === "Polygon" ? [g.coordinates as PcPoly] : (g.coordinates as PcMultiPoly)).map((poly) => poly.map((ring) => ring.map(([x, y]) => [x > 0 ? x - 360 : x, y] as [number, number])));
 
 /** Signed shoelace area in deg^2 (absolute value). */
 function ringAreaDeg2(ring: Ring): number {
@@ -367,7 +380,7 @@ function clipMultiPoly(mp: PcMultiPoly): { rings: Ring[]; holes?: Ring[][] } {
       return h.length >= 3 && ringAreaDeg2(h) >= 1e-9;
     });
     let chosen: { outer: Ring; holes: Ring[] } | null = null;
-    for (const tol of [12, 4, 0]) {
+    for (const tol of MAP ? [33, 12, 4, 0] : [12, 4, 0]) { // meters; a map's thousands of areas are drawn from farther
       const outer = simplifyAt(poly[0], lat0, lon0, tol);
       const holes = rawHoles.map((r) => simplifyAt(r, lat0, lon0, tol));
       if (validPolygon(outer, holes)) {
@@ -397,18 +410,33 @@ function clipSingleRing(ring: Ring): { rings: Ring[]; holes?: Ring[][] } {
 }
 
 // The lowest and highest representative ground under an area (respecting holes!), from the terrain grid.
-function groundRange(ft: Int16Array, shape: { rings: Ring[]; holes?: Ring[][] }): [low: number, high: number] {
+type Shape = { rings: Ring[]; holes?: Ring[][] };
+const ranges = new WeakMap<Shape, [low: number, high: number]>(); // asked for up to three times an area
+function groundRange(ft: Int16Array, shape: Shape): [low: number, high: number] {
+  if (!ranges.has(shape)) ranges.set(shape, rangeOf(ft, shape));
+  return ranges.get(shape)!;
+}
+function rangeOf(ft: Int16Array, shape: Shape): [low: number, high: number] {
   let top = -Infinity, low = Infinity;
-  for (const ring of shape.rings) {
+  for (const [idx, ring] of shape.rings.entries()) {
     const lats = ring.map((p) => p[0]), lons = ring.map((p) => p[1]);
     const j0 = Math.max(0, Math.floor(((BOUNDS.n - Math.max(...lats)) / (BOUNDS.n - BOUNDS.s)) * (DEM.ny - 1)));
     const j1 = Math.min(DEM.ny - 1, Math.ceil(((BOUNDS.n - Math.min(...lats)) / (BOUNDS.n - BOUNDS.s)) * (DEM.ny - 1)));
     const i0 = Math.max(0, Math.floor(((Math.min(...lons) - BOUNDS.w) / (BOUNDS.e - BOUNDS.w)) * (DEM.nx - 1)));
     const i1 = Math.min(DEM.nx - 1, Math.ceil(((Math.max(...lons) - BOUNDS.w) / (BOUNDS.e - BOUNDS.w)) * (DEM.nx - 1)));
     for (let j = j0; j <= j1; j++) {
-      for (let i = i0; i <= i1; i++) {
-        const lat = BOUNDS.n - (j / (DEM.ny - 1)) * (BOUNDS.n - BOUNDS.s), lon = BOUNDS.w + (i / (DEM.nx - 1)) * (BOUNDS.e - BOUNDS.w);
-        if (inArea(shape, lat, lon)) [low, top] = [Math.min(low, ft[j * DEM.nx + i]), Math.max(top, ft[j * DEM.nx + i])];
+      const lat = BOUNDS.n - (j / (DEM.ny - 1)) * (BOUNDS.n - BOUNDS.s);
+      // Where the ring and its cutouts cross this row; a point with an odd number of crossings east of it is inside.
+      const cross: number[] = [];
+      for (const edge of [ring, ...(shape.holes?.[idx] ?? [])]) for (let k = 0, m = edge.length - 1; k < edge.length; m = k++) {
+        const [ya, xa] = edge[k], [yb, xb] = edge[m];
+        if (ya > lat !== yb > lat) cross.push(((xb - xa) * (lat - ya)) / (yb - ya) + xa);
+      }
+      cross.sort((a, b) => a - b);
+      for (let i = i0, past = 0; i <= i1; i++) {
+        const lon = BOUNDS.w + (i / (DEM.nx - 1)) * (BOUNDS.e - BOUNDS.w);
+        while (past < cross.length && cross[past] <= lon) past++;
+        if ((cross.length - past) % 2) [low, top] = [Math.min(low, ft[j * DEM.nx + i]), Math.max(top, ft[j * DEM.nx + i])];
       }
     }
   }
@@ -421,14 +449,15 @@ function classifyVertical(
   code: string | null,
   gRange: [number, number],
   end: 0 | 1,
+  surface: number,
 ): { ft: number; ref: AltRef; agl?: number } {
   if (code === "UNLTD") return { ft: TOP, ref: "UNLTD" };
-  if (val === -9998) return end === 0 ? { ft: GROUND, ref: "SFC" } : { ft: TOP, ref: "MSL" };
+  if (val === -9998) return end === 0 ? { ft: surface, ref: "SFC" } : { ft: TOP, ref: "MSL" };
   if (code === "SFC") {
-    if (val <= 0) return { ft: GROUND, ref: "SFC" };
+    if (val <= 0) return { ft: surface, ref: "SFC" };
     return { ft: gRange[end] + val, ref: "AGL", agl: val };
   }
-  return { ft: Math.min(TOP, feet(val, uom, code, GROUND)), ref: "MSL" };
+  return { ft: Math.min(TOP, feet(val, uom, code, surface)), ref: "MSL" };
 }
 
 /** Apply FAA TNI ("up to but not including") -1 ft adjustment only when not already encoded as *99 (e.g. 1299). */
@@ -436,23 +465,27 @@ const applyTni = (ft: number, isTni: boolean) => (isTni && ft % 100 !== 99 ? ft 
 
 async function airspace(ground: Int16Array): Promise<Area[]> {
   const areas: Omit<Area, "id">[] = [];
+  const base = (s: Shape) => (MAP ? groundRange(ground, s)[0] : GROUND), own = (g: number) => (MAP ? { ground: g } : {});
   // US records only: Mexico's and Canada's come as TMA, CTR and the like (Tijuana's TCA, as Class D).
   for (const f of await query("Class_Airspace", undefined, "TYPE_CODE IN ('CLASS','MODE-C')")) {
     const p = f.properties;
-    const kind = classKind(p.CLASS as string, p.LOCAL_TYPE as string, Number(p.LOWER_VAL), p.LOWER_CODE as string);
+    let kind = classKind(p.CLASS as string, p.LOCAL_TYPE as string, Number(p.LOWER_VAL), p.LOWER_CODE as string);
     if (!kind) continue;
     const shape = shapes(f.geometry);
     if (!shape.rings.length) continue;
-    const gRange = groundRange(ground, shape);
+    const gRange = groundRange(ground, shape), surface = base(shape);
     const lowerVal = Number(p.LOWER_VAL), upperVal = Number(p.UPPER_VAL);
     const lowerCode = p.LOWER_CODE as string | null, upperCode = p.UPPER_CODE as string | null;
     const lo =
       lowerCode === "SFC" && lowerVal === 0
-        ? { ft: GROUND, ref: "SFC" as AltRef }
+        ? { ft: surface, ref: "SFC" as AltRef }
         : lowerCode === "SFC" && lowerVal > 0
-          ? { ft: GROUND + lowerVal, ref: "AGL" as AltRef, agl: lowerVal }
-          : { ft: feet(lowerVal, p.LOWER_UOM as string, lowerCode, GROUND), ref: "MSL" as AltRef };
+          ? { ft: surface + lowerVal, ref: "AGL" as AltRef, agl: lowerVal }
+          : { ft: feet(lowerVal, p.LOWER_UOM as string, lowerCode, surface), ref: "MSL" as AltRef };
     // TNI: up to but not including, charted with a minus (-30, under a Class B floor at 3,000): the ceiling is 2,999.
+    // One standing in for a part-time Class D keeps the ceiling it publishes, its extension from a set height too (Honolulu's,
+    // 1,800 to 3,300). One with no ceiling (Aurora's, from 1,500 MSL) is Class E from another floor.
+    if (kind === "EFLOOR" && /^CLASS_E[234]$/.test(String(p.LOCAL_TYPE)) && upperVal !== -9998) kind = "E";
     const isTni = p.UPPER_DESC === "TNI" && ["B", "C", "D", "E"].includes(kind);
     let hi: { ft: number; ref: AltRef; agl?: number };
     if (kind === "E" && upperVal === -9998) {
@@ -464,7 +497,7 @@ async function airspace(ground: Int16Array): Promise<Area[]> {
     } else if (kind === "EFLOOR") {
       hi = { ft: TOP, ref: "MSL" };
     } else {
-      const c = classifyVertical(upperVal, p.UPPER_UOM as string, upperCode, gRange, 1);
+      const c = classifyVertical(upperVal, p.UPPER_UOM as string, upperCode, gRange, 1, surface);
       hi = { ...c, ft: c.ref === "UNLTD" ? TOP : applyTni(c.ft, isTni) };
     }
     areas.push({
@@ -476,6 +509,7 @@ async function airspace(ground: Int16Array): Promise<Area[]> {
       ceilRef: hi.ref,
       ...(lo.agl !== undefined && { floorAgl: lo.agl }),
       ...(hi.agl !== undefined && { ceilAgl: hi.agl }),
+      ...own(surface),
       ...(lo.ref === "SFC" || lo.ref === "AGL" || hi.ref === "AGL" ? { groundRange: gRange } : {}),
       ...shape,
     });
@@ -488,9 +522,9 @@ async function airspace(ground: Int16Array): Promise<Area[]> {
       const shape = shapes(f.geometry);
       if (!shape.rings.length) continue;
       const gRange = groundRange(ground, shape);
-      const lo = classifyVertical(Number(p.LOWER_VAL), p.LOWER_UOM as string, p.LOWER_CODE as string, gRange, 0);
+      const lo = classifyVertical(Number(p.LOWER_VAL), p.LOWER_UOM as string, p.LOWER_CODE as string, gRange, 0, base(shape));
       const isTni = p.UPPER_DESC === "TNI";
-      const hiRaw = classifyVertical(Number(p.UPPER_VAL), p.UPPER_UOM as string, p.UPPER_CODE as string, gRange, 1);
+      const hiRaw = classifyVertical(Number(p.UPPER_VAL), p.UPPER_UOM as string, p.UPPER_CODE as string, gRange, 1, base(shape));
       const hi = { ...hiRaw, ft: hiRaw.ref === "UNLTD" ? TOP : applyTni(Math.min(TOP, hiRaw.ft), isTni) };
       // Some records carry a placeholder SFC-to-SFC shape; nothing to draw.
       if (hi.ft <= lo.ft) continue;
@@ -503,6 +537,7 @@ async function airspace(ground: Int16Array): Promise<Area[]> {
         ceilRef: hi.ref,
         ...(lo.agl !== undefined && { floorAgl: lo.agl }),
         ...(hi.agl !== undefined && { ceilAgl: hi.agl }),
+        ...own(base(shape)),
         ...(lo.ref === "SFC" || lo.ref === "AGL" || hi.ref === "AGL" ? { groundRange: gRange } : {}),
         ...shape,
       });
@@ -510,21 +545,21 @@ async function airspace(ground: Int16Array): Promise<Area[]> {
   };
   await special("Special_Use_Airspace", "COUNTRY = 'UNITED STATES'", (p) => suaKind(p.TYPE_CODE as string), (p) => String(p.NAME));
   // TRSAs, SFRAs (DC's, with its flight restricted zone) and special air traffic rule areas (Luke's sectors, DCA's).
-  // Offshore Class E, permanent national defense TFRs, national security areas and the ADIZ are there too.
-  await special("Boundary_Airspace", "COUNTRY IS NULL OR COUNTRY IN ('', 'United States')", (p) => boundaryKind(p.TYPE_CODE as string, p.LOCAL_TYPE as string), (p) => (p.TYPE_CODE === "SATA" && p.SECTOR ? `${p.NAME} (${p.SECTOR})` : String(p.NAME)));
+  // Offshore Class E, permanent national defense TFRs, national security areas are there too (the ADIZ as well, which is not drawn).
+  await special("Boundary_Airspace", "COUNTRY IS NULL OR COUNTRY IN ('', 'United States')", (p) => boundaryKind(p.TYPE_CODE as string, p.LOCAL_TYPE as string, Number(p.LOWER_VAL)), (p) => (p.TYPE_CODE === "SATA" && p.SECTOR ? `${p.NAME} (${p.SECTOR})` : String(p.NAME)));
   // VFR pilots within 60 NM of the DCA VOR/DME need the FAA's special awareness training (14 CFR 91.161). The sectional
   // prints the ring; it is in no airspace layer, so it comes from the VOR's position in the CIFP.
   const dca = cifpPositions((await cifp()).split("\n")).get("D |DCA|K6");
   if (dca) {
     const shape = clipSingleRing(circle(dca[0], dca[1], 60));
-    if (shape.rings.length) areas.push({ kind: "DC60", name: "DCA VOR/DME 60 NM", floor: GROUND, ceiling: GROUND, floorRef: "SFC", ceilRef: "SFC", ...shape });
+    if (shape.rings.length) areas.push({ kind: "DC60", name: "DCA VOR/DME 60 NM", floor: base(shape), ceiling: base(shape), ...own(base(shape)), floorRef: "SFC", ceilRef: "SFC", ...shape });
   }
   // Disneyland's permanent TFR (14 CFR 99.7) is a NOTAM, not in any airspace layer: FDC 6/6925 (tfr.faa.gov, November 2026),
   // 3 NM around 33°48'05"N 117°55'17"W, the surface to 3,000 ft AGL. The FAA reissues it now and then under a new number.
   const disney = clipSingleRing(circle(33 + 48 / 60 + 5 / 3600, -(117 + 55 / 60 + 17 / 3600), 3));
   if (disney.rings.length) {
     const dRange = groundRange(ground, disney);
-    areas.push({ kind: "TFR", name: "DISNEYLAND THEME PARK TFR", floor: GROUND, ceiling: dRange[1] + 3000, floorRef: "SFC", ceilRef: "AGL", ceilAgl: 3000, groundRange: dRange, ...disney });
+    areas.push({ kind: "TFR", name: "DISNEYLAND THEME PARK TFR", floor: base(disney), ...own(base(disney)), ceiling: dRange[1] + 3000, floorRef: "SFC", ceilRef: "AGL", ceilAgl: 3000, groundRange: dRange, ...disney });
   }
   // A shelf two airports share can come twice, once under each name (Tucson International and Davis-Monthan's
   // Class C); the first one is kept.
@@ -911,8 +946,65 @@ async function plates(airports: Airport[], { base, dir, meta }: Dtpp): Promise<b
   return texts.size > 0;
 }
 
-const named = args.filter((a) => a in AREAS);
-for (const name of named.length ? named : Object.keys(AREAS)) {
+/** A map's charts and diagrams: a region's own pictures where one holds the airport, else links to the FAA's PDFs. */
+async function mapPlates(airports: Airport[], { base, meta }: Dtpp) {
+  const out = join(OUT, "charts"), cycle = cycleDate.toISOString().slice(0, 10), region = new Map<string, { name: string; airport: Airport }>();
+  await rm(out, { recursive: true, force: true });
+  await mkdir(out, { recursive: true });
+  for (const name of Object.keys(AREAS)) {
+    const f = join(ROOT, "data", name, "area.json"), of: AirspaceFile | null = existsSync(f) ? JSON.parse(await readFile(f, "utf8")) : null;
+    if (of?.cycle === cycle) for (const airport of of.airports) if (!region.has(airport.id)) region.set(airport.id, { name, airport });
+  }
+  const blocks = new Map<string, string>();
+  for (const b of meta.split("<airport_name").slice(1)) for (const [, id] of b.slice(0, b.indexOf(">")).matchAll(/(?:icao_ident|apt_ident)="([^"]+)"/g)) if (!blocks.has(id)) blocks.set(id, b);
+  let own = 0, linked = 0, pdfs = 0;
+  const lost: string[] = [];
+  for (const a of airports) {
+    const r = region.get(a.id), block = blocks.get(a.id), from = r && join(ROOT, "data", r.name, "charts", `${a.id}.json`);
+    let entries: ChartEntry[] = [];
+    if (r && existsSync(from!)) {
+      entries = (JSON.parse(await readFile(from!, "utf8")) as ChartEntry[]).map((e) => ({ ...e, pages: e.pages.map((p) => `../../../data/${r.name}/charts/${p}`) }));
+      own++;
+    } else if (block) {
+      entries = chartLinks(block, base, a.procedures);
+      linked++;
+    }
+    if (entries.length) await writeFile(join(out, `${a.id}.json`), JSON.stringify(entries));
+    lost.push(...noChart(entries, a.procedures).map((p) => `${a.id} ${p}`));
+    const pdf = block && diagramLink(block, base);
+    if (r?.airport.diagram) a.diagram = { ...r.airport.diagram, url: `../../data/${r.name}/${r.airport.diagram.url}` };
+    else if (pdf) a.diagramPdf = pdf, pdfs++;
+  }
+  console.log(`charts: ${own} airports from the regions, ${linked} linked to the FAA; diagrams: ${airports.filter((a) => a.diagram).length} from the regions, ${pdfs} linked; procedures with no chart: ${lost.length}${lost.length ? ` (${lost.slice(0, 40).join(", ")})` : ""}`);
+}
+
+/** A map's ground as one grid, for the heights under its airspace: every 30 seconds, as its blocks have it. */
+async function mapGround(map: Streamed): Promise<Int16Array> {
+  const { cols, rows } = blockShape(map), dir = join(OUT, "terrain"), nx = ((BOUNDS.e - BOUNDS.w) / BLOCK) * (cols - 1) + 1, ny = ((BOUNDS.n - BOUNDS.s) / BLOCK) * (rows - 1) + 1;
+  DEM = { nx, ny };
+  const all = new Int16Array(nx * ny);
+  for (const f of await readdir(dir)) {
+    const [s, w] = f.replace(".bin", "").split("_").map(Number), g = await decodeDem(await readFile(join(dir, f)));
+    const x = ((w - BOUNDS.w) / BLOCK) * (cols - 1), y = ((BOUNDS.n - s - BLOCK) / BLOCK) * (rows - 1);
+    for (let j = 0; j < rows; j++) all.set(g.subarray(j * cols, (j + 1) * cols), (y + j) * nx + x);
+  }
+  return all;
+}
+async function buildMap(map: Streamed) {
+  console.log(map);
+  [BOUNDS, GROUND, SEA, LAKE, OUT, MAP] = [FAR[map], 0, true, -Infinity, join(ROOT, "maps", map), true];
+  const areas = await airspace(await mapGround(map)), { airports, airways, waypoints } = await procedures();
+  await mapPlates(airports, await dtpp());
+  MAP = false;
+  const dem = { url: "far.bin", nx: (BOUNDS.e - BOUNDS.w) * FAR_PER_DEGREE + 1, ny: (BOUNDS.n - BOUNDS.s) * FAR_PER_DEGREE + 1 };
+  const file: AirspaceFile = { edition: `${y}-${m}-${d}`, cycle: cycleDate.toISOString().slice(0, 10), bounds: BOUNDS, projection: map, ground: 0, charts: { sectional: `https://skycake-${map === "alaska" ? "alaska" : "charts"}.pages.dev/${map}/`, tac: { url: `https://skycake-tac.pages.dev/${map}/`, bounds: BOUNDS }, low: `https://skycake-ifr.pages.dev/${map}/` }, dem, areas, airports, airways, waypoints, plates: true };
+  await writeFile(join(OUT, "area.json"), JSON.stringify(file));
+  console.log([...new Set(areas.map((a) => a.kind))].map((k) => `${k} ${areas.filter((a) => a.kind === k).length}`).join(", "));
+  console.log(`${airports.length} airports, ${airports.reduce((n, a) => n + a.procedures.length, 0)} procedures, ${airways.length} airways, ${waypoints.length} waypoints`);
+}
+
+const named = args.filter((a) => a in AREAS), maps = MAPS.filter((a) => args.includes(a));
+for (const name of named.length || maps.length ? named : Object.keys(AREAS)) {
   const area = AREAS[name];
   console.log(name);
   [BOUNDS, GROUND, DEM, SEA, LAKE, OUT] = [area.bounds, area.ground, area.dem, !!area.sea, area.lake ?? -Infinity, join(ROOT, "data", name)];
@@ -978,3 +1070,5 @@ for (const name of named.length ? named : Object.keys(AREAS)) {
   for (const t of ["IAP", "SID", "STAR"]) console.log(`${t} ${airports.reduce((n, a) => n + a.procedures.filter((p) => p.type === t).length, 0)}`);
   console.log(`${airports.length} airports, ${airports.filter((a) => a.diagram).length} diagrams`);
 }
+// After the regions, whose charts they point at. A map's terrain has its own build (npm run terrain).
+if (!process.argv.includes("--terrain-only")) for (const map of named.length || maps.length ? maps : MAPS) await buildMap(map);
