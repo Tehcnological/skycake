@@ -9,6 +9,7 @@ import { areaCeilingHundreds, areaFloorHundreds, circle, classKind, hundreds, in
 import { nm } from "./cifp.js";
 import { decodeDem } from "./dem.js";
 import { generate, seeded } from "./generate.js";
+import type { Procedure } from "./procedure.js";
 import { LABELS } from "./ui.js";
 
 async function loadRegion(name: string): Promise<{ data: AirspaceFile; grid: Int16Array; maxGrid: Int16Array | null }> {
@@ -202,5 +203,12 @@ test("WP-3: circle() and nm() match MATLAB R2026b WGS84 ellipsoidal reference wi
   for (const [la, lo] of ak) {
     const r = nm(65.0, -148.0, la, lo);
     assert.ok(Math.abs(r - 60.0) < 0.002, `Alaska 65N radius ${r} NM deviates from 60.0 NM`);
+  }
+});
+
+test("every region's procedure files are built by the v2 parser: curved legs and conditional legs are marked", () => {
+  for (const id of readdirSync("data")) {
+    const paths = readdirSync(`data/${id}/procedures`).flatMap((f) => (JSON.parse(readFileSync(`data/${id}/procedures/${f}`, "utf8")) as Procedure[]).flatMap((p) => p.paths));
+    assert.ok(paths.some((p) => p.spans?.length) && paths.some((p) => p.status === "conditional" || p.spans?.some((s) => s.status === "conditional")), id);
   }
 });

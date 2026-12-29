@@ -2,6 +2,15 @@
 
 Notable changes. Sites install skycake from GitHub, so a version here is the `version` in `package.json`, not an npm release.
 
+## 1.3.0 (unreleased)
+
+- Procedures: legs follow WGS84 geodesics, and curved legs (RF, DME arcs), holds and procedure turns are drawn as published. Legs that depend on the airplane or on ATC (climb to an altitude, headings, vectors, timed holds) draw fine-dashed and translucent, with a note under the procedure. Every region and both national maps are rebuilt this way. More NDB approaches are read (KCXO NDB RWY 14 and others on the USA map).
+- `importOpenFlightNavProcedures()` reads OpenFlightNav Schema v2 procedure GeoJSON.
+- Airspace: floors and ceilings keep their reference (surface, AGL, MSL, unlimited), cutouts inside an area are kept (Dallas-Fort Worth's 700 ft area), and floors written AGL over uneven ground follow the terrain. Class E by its floor stays undrawn, but the class of a place counts it again.
+- Optional layers in the Airspace panel of a region, off at first: surveyed FAA runways, and FAA obstacles 500 ft AGL and higher, for looking only, not for clearance.
+- Terrain files are compressed without loss: the national maps' blocks are about half their size or less. A separate highest-ground grid keeps AGL sheets clear of ridges.
+- `npm run verify` checks all of this in CI and before a data cycle's pull request. See `verification/README.md`.
+
 ## 1.2.0 (2026-12-26)
 
 - Two maps of the whole USA and Alaska, streamed: sectional, TAC and IFR low, airspace, airports, airways, procedures, plates and diagrams. They need a connection.
