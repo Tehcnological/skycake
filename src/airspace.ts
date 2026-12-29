@@ -243,21 +243,33 @@ export function inArea(a: Pick<Area, "rings" | "holes">, lat: number, lon: numbe
   return false;
 }
 
-/** The spot on a coarse grid farthest from a ring's corners (and any holes) while inside it: where its tag goes. */
-export function deepest(ring: number[][], holes?: number[][][]): number[] {
+const toEdge2 = ([x, y]: number[], [ax, ay]: number[], [bx, by]: number[]) => {
+  const [dx, dy] = [bx - ax, by - ay], t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+  return (ax + t * dx - x) ** 2 + (ay + t * dy - y) ** 2;
+};
+/**
+ * Where a ring's tag goes: well inside it, clear of its edges and holes, and of those spots the one nearest its middle.
+ * avoid: smaller areas lying over it, whose ground is theirs to tag; ignored where they leave it none of its own.
+ */
+export function deepest(ring: number[][], holes: number[][][] = [], avoid: number[][][] = []): number[] {
   const xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]);
   const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-  const corners = holes?.length ? [...ring, ...holes.flat()] : ring;
-  let best = ring[0], score = -1;
-  for (let i = 1; i < 24; i++) {
-    for (let j = 1; j < 24; j++) {
-      const p = [x0 + ((x1 - x0) * i) / 24, y0 + ((y1 - y0) * j) / 24];
-      if (!inPoly(p, ring, holes)) continue;
-      const d = Math.min(...corners.map((c) => Math.hypot(p[0] - c[0], p[1] - c[1])));
-      if (d > score) [best, score] = [p, d];
+  for (const cuts of avoid.length ? [[...holes, ...avoid], holes] : [holes]) {
+    // A coarse grid, or a finer one where a thin shape slips through it.
+    for (const n of [24, 96]) {
+      const spots: number[][] = [];
+      for (let i = 1; i < n; i++) for (let j = 1; j < n; j++) {
+        const p = [x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * j) / n];
+        if (inPoly(p, ring, cuts)) spots.push(p);
+      }
+      if (spots.length < 8) continue;
+      const edges = [ring, ...cuts].flatMap((r) => r.map((p, i) => [p, r[(i + 1) % r.length]]));
+      const room = spots.map((p) => edges.reduce((d, [a, b]) => Math.min(d, toEdge2(p, a, b)), Infinity)), most = room.reduce((a, b) => Math.max(a, b));
+      const mid = [0, 1].map((k) => spots.reduce((t, p) => t + p[k], 0) / spots.length), off = (p: number[]) => Math.hypot(p[0] - mid[0], p[1] - mid[1]);
+      return spots.filter((_, i) => room[i] >= 0.64 * most).reduce((a, b) => (off(b) < off(a) ? b : a)); // 80% of the most room, squared
     }
   }
-  return best;
+  return ring[0];
 }
 
 /** Sutherland-Hodgman: the part of a convex/simple ring inside the bounds. Fewer than 3 points means it lies outside. */

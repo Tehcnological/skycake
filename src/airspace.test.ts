@@ -59,6 +59,19 @@ test("a tag's spot stays inside its ring, even on a curved shelf", () => {
   assert.equal(inRing(deepest(c), c), true);
 });
 
+test("a tag's spot is mid-shape, not beside a long edge, and off a smaller area lying over it", () => {
+  // Corners bunched at one end: the spot farthest from them all would be beside the far edge.
+  const long = [[0, 0], [0, 1], [0, 2], [2, 2], [10, 2], [10, 0]], [x, y] = deepest(long);
+  assert.ok(Math.abs(x - 5) < 1 && Math.abs(y - 1) < 0.3, `${x} ${y}`);
+  const core = [[3, 0], [7, 0], [7, 2], [3, 2]], off = deepest(long, [], [core]);
+  assert.ok(inRing(off, long) && !inRing(off, core));
+  assert.ok(inRing(deepest(long, [], [long]), long), "covered whole, it still gets a spot");
+  for (const name of ["phoenix", "washington", "new-york"]) {
+    const { areas } = JSON.parse(readFileSync(new URL(`../data/${name}/area.json`, import.meta.url), "utf8")) as AirspaceFile;
+    for (const a of areas.filter((q) => q.kind === "B" || q.kind === "C")) assert.ok(inRing(deepest(a.rings[0], a.holes?.[0]), a.rings[0]), a.id);
+  }
+});
+
 test("hundreds of feet as the chart writes them", () => {
   assert.equal(hundreds(9000, 1135), "90");
   assert.equal(hundreds(1135, 1135), "SFC");

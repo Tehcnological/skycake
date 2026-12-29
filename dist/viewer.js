@@ -448,6 +448,17 @@ obstacleTip) {
             lives.push(live);
         }
     const livesOf = new Map(lives.map((l) => [l.area, l]));
+    // Where an area's tag goes: in its largest ring, off the smaller areas of its type lying over it (a Class B's core under a shelf).
+    const spots = new Map();
+    const tagSpot = (l) => {
+        if (!spots.has(l)) {
+            const lean = (r) => thin(r, country ? 0.5 : 0.2), sizeOf = (r) => Math.abs(r.reduce((t, p, i) => t + p[0] * r[(i + 1) % r.length][1] - p[1] * r[(i + 1) % r.length][0], 0));
+            const at = l.rings.map((_, i) => i).reduce((a, i) => (sizeOf(l.rings[i]) > sizeOf(l.rings[a]) ? i : a)), [s, n, w, e] = l.box;
+            const over = lives.filter((o) => o.area.kind === l.area.kind && o.size < l.size && o.box[0] < n && o.box[1] > s && o.box[2] < e && o.box[3] > w).flatMap((o) => o.rings);
+            spots.set(l, deepest(lean(l.rings[at]), l.holes[at].map(lean), over.map(lean)));
+        }
+        return spots.get(l);
+    };
     // Materials. A region's areas each have their own; a map's thousands share one a type and use, so the graphics card meets
     // each once. An area drawn faint has copies.
     const shared = new Map();
@@ -629,16 +640,12 @@ obstacleTip) {
                 group.add(new LineSegments2(new LineSegmentsGeometry().setPositions(ribs), paint(`${area.kind} ribs`, () => wide(fat(s.color, 1, false, 0.45)))));
         }
         if (s.walls) {
-            // The chart's own form: ceiling over floor, on the widest ring (clear of any holes).
-            let widestIdx = 0;
-            for (let i = 1; i < rings.length; i++)
-                if (rings[i].length > rings[widestIdx].length)
-                    widestIdx = i;
-            const [x, z] = deepest(country ? thin(rings[widestIdx], 0.5) : rings[widestIdx], holes[widestIdx]);
+            // The chart's own form: ceiling over floor, centered on the area's roof.
+            const [x, z] = tagSpot(live);
             const node = fraction(area, surface);
             node.classList.add("tag");
             tagged.set(node, live);
-            addTag(node, new THREE.Vector3(x, nm(area.ceiling), z), 5 - Math.min(4, Math.log10(live.size + 1)), () => live.t === 1 && inMode(live), shelfTags);
+            addTag(node, new THREE.Vector3(x, nm(area.ceiling), z), 5 - Math.min(4, Math.log10(live.size + 1)), () => live.t === 1 && inMode(live), shelfTags, { centered: true });
         }
     };
     if (!country)
@@ -1141,11 +1148,7 @@ obstacleTip) {
             const l = lives.find((x) => x.area.id === c.area);
             if (!l)
                 return null;
-            let widestIdx = 0;
-            for (let i = 1; i < l.rings.length; i++)
-                if (l.rings[i].length > l.rings[widestIdx].length)
-                    widestIdx = i;
-            const [x, z] = deepest(l.rings[widestIdx], l.holes[widestIdx]);
+            const [x, z] = tagSpot(l);
             return new THREE.Vector3(x, l.goal ? nm(l.area.ceiling) : groundAt(x, z), z);
         }
         const [lat, lon] = c.at;

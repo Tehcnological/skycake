@@ -140,7 +140,10 @@ export declare function inRing(p: number[], ring: number[][]): boolean;
 export declare function inPoly(p: number[], outer: number[][], holes?: number[][][]): boolean;
 /** Point-in-area across all outer rings, excluding any interior cutout holes. */
 export declare function inArea(a: Pick<Area, "rings" | "holes">, lat: number, lon: number): boolean;
-/** The spot on a coarse grid farthest from a ring's corners (and any holes) while inside it: where its tag goes. */
-export declare function deepest(ring: number[][], holes?: number[][][]): number[];
+/**
+ * Where a ring's tag goes: well inside it, clear of its edges and holes, and of those spots the one nearest its middle.
+ * avoid: smaller areas lying over it, whose ground is theirs to tag; ignored where they leave it none of its own.
+ */
+export declare function deepest(ring: number[][], holes?: number[][][], avoid?: number[][][]): number[];
 /** Sutherland-Hodgman: the part of a convex/simple ring inside the bounds. Fewer than 3 points means it lies outside. */
 export declare function clipRing(ring: Ring, b: Bounds): Ring;
