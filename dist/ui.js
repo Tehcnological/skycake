@@ -16,9 +16,9 @@ export const LABELS = {
     viewTab: "view",
     controls: "controls",
     diagram: "diagram",
-    runways: "Runways",
-    obstacles: "Obstacles (500+ ft)",
-    obstaclesNote: "FAA DOF >= 500 ft AGL · visualization only, not for obstacle clearance",
+    obstacles: "Obstacles 500+ ft",
+    obstacle: (msl, agl) => `Obstacle ${msl} MSL, ${agl} AGL`,
+    conditional: "conditional",
     tags: "tags",
     heightScale: (n) => `height scale ${n}×`,
     height: "height",
@@ -221,7 +221,7 @@ export async function mount(host, o) {
             if (!obs)
                 return;
             tip.textContent = "";
-            tip.append(Object.assign(document.createElement("span"), { className: "name", textContent: `OBSTACLE · ${obs.agl.toLocaleString("en-US")} AGL` }), h("span", {}, `${obs.amsl.toLocaleString("en-US")} MSL · not for clearance`));
+            tip.append(h("span", { class: "name" }, L.obstacle(obs.amsl.toLocaleString("en-US"), obs.agl.toLocaleString("en-US"))));
             tip.style.transform = `translate(${Math.min(x + 12, view.clientWidth - tip.offsetWidth - 8)}px, ${Math.max(y - tip.offsetHeight - 8, 8)}px)`;
         };
         const v = await build(view, data, show, (kind, on) => fig.dispatchEvent(new CustomEvent("skycake-raised", { detail: { kind, on } })), (airport) => fig.dispatchEvent(new CustomEvent("skycake-airport", { detail: { airport } })), a11y.on, showObstacle);

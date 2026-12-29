@@ -248,6 +248,8 @@ const problems = await validateQuiz(quiz, data, files, "phoenix", charts);
 npm run app && npm run demo
 ```
 
+Saved files are stored with the data format in their address (`DATA_FORMAT` in `scripts/app.mjs`). Raise it whenever an older viewer could not read new area files: after a rollback, that viewer then loads the area again instead of opening files it can't read.
+
 Then open `http://localhost:5179/www/`.
 
 `npm run app` (`scripts/app.mjs`) bundles `app/main.ts` and `three.js` with esbuild into `www/`. It copies `style.css`, `data/`, and the app icons, and generates four contour SVGs (`scripts/contours.mjs`). It then writes `www/data/manifest.json` (edition, current-through date, SHA-256 revision hash, file list, and byte size per area) and builds `www/sw.js`. `www/` is git-ignored and excluded from `package.json` `files`, so sites installing `skycake` never download it.

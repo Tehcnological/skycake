@@ -66,11 +66,11 @@ export const STYLE: Record<Kind, Style> = {
   DC60: { color: RING_BLUE, wall: 0, roof: 0, line: "dashed", walls: false },
 };
 // Approaches: white transitions, green final, yellow missed. Departures and arrivals: white transitions, green common route.
-// Radar vectors between the field and a departure or arrival: white and black dashes.
+// Radar vectors between the field and a departure or arrival are conditional (below).
 const PATH: Record<Segment, number> = { transition: 0xffffff, final: 0x22d36b, common: 0x22d36b, missed: 0xffc21a, vectors: 0xffffff };
-// Conditional / aircraft-dependent display approximations use distinct fine-dashed translucent tones so they can never
-// be mistaken for resolved published trajectories.
-const PATH_CONDITIONAL: Record<Segment, number> = { transition: 0x7dd3fc, final: 0x7dd3fc, common: 0x7dd3fc, missed: 0xffd978, vectors: 0xd8e2ec };
+// A leg whose path depends on the airplane or on ATC, in any segment: one color no other path has, dotted, so it can't be
+// taken for a published path or a missed approach. style.css has the same color for its legend.
+const CONDITIONAL = 0x7dd3fc;
 const AIRWAY = 0x00a7c4;
 const RAISE_SECONDS = 0.35;
 // In one pass: three's default for see-through surfaces draws each side apart and sets its shader up again every frame.
@@ -116,8 +116,10 @@ function el(tag: string, cls: string, ...kids: (Node | string)[]): HTMLElement {
   e.append(...kids);
   return e;
 }
-/** Ceiling over floor, as the chart prints them. */
-export const fraction = (a: Area, ground: number) => el("div", `frac ${STYLE[a.kind].color === MAGENTA ? "m" : "b"}`, el("b", "", areaCeilingHundreds(a, ground)), el("b", "", areaFloorHundreds(a, ground)));
+/** One altitude of a tag. AGL is set small, so the tag stays about as narrow as the chart's hundreds. */
+const altitude = (t: string) => el("b", "", ...(t.endsWith(" AGL") ? [t.slice(0, -4).replace(",", ""), el("small", "", " AGL")] : [t]));
+/** Ceiling over floor, as the chart prints them. Surface Class E mostly publishes no ceiling: its floor alone. */
+export const fraction = (a: Area, ground: number) => el("div", `frac ${STYLE[a.kind].color === MAGENTA ? "m" : "b"}`, ...(a.kind === "E" && a.ceilRef === "UNLTD" ? [] : [altitude(areaCeilingHundreds(a, ground))]), altitude(areaFloorHundreds(a, ground)));
 
 export type View = {
   /** Raises or lowers every area of a type. */
@@ -160,8 +162,6 @@ export type View = {
   dem(): Int16Array | null;
   /** The separate conservative cell-maximum elevation grid (area.json's maxDem), or null when unavailable. Not for operational obstacle clearance. */
   maxDem(): Int16Array | null;
-  /** Shows or hides optional surveyed FAA runway polygons (OFF by default). */
-  runways(on: boolean): void;
   /** Shows or hides optional FAA DOF obstacles >= 500 ft AGL (lazy-loaded, OFF by default; visualization only). */
   obstacles(on: boolean): Promise<void>;
   /** Accessibility mode: no motion, forgiving taps, wider area rims and walls, airport tags out of the tab order. */
@@ -714,52 +714,6 @@ export async function build(
   };
   if (!country) for (const a of data.airports) if (a.procedures.length) airportTag(a);
   const tappable = lives.filter((l) => canTap(l.area.kind)).sort((a, c) => a.size - c.size);
-
-  // Optional surveyed FAA runway polygons (public domain FAA ADDS Runways), built on demand in 2 draw calls total
-  // (1 merged fill geometry + 1 merged crisp edge outline), draped onto representative ground; OFF by default.
-  const runwayGroup = new THREE.Group();
-  runwayGroup.visible = false;
-  world.add(runwayGroup);
-  let runwaysBuilt = false;
-  const ensureRunways = () => {
-    if (runwaysBuilt) return;
-    runwaysBuilt = true;
-    const list = data.runways;
-    if (!list?.length) return;
-    const fillVerts: number[] = [];
-    const edgeVerts: number[] = [];
-    for (const rwy of list) {
-      if (rwy.ring.length < 3) continue;
-      const pts = rwy.ring.map(([lat, lon]) => toMap(lat, lon));
-      const v2 = pts.map(([x, z]) => new THREE.Vector2(x, z));
-      const tris = THREE.ShapeUtils.triangulateShape(v2, []);
-      for (const [ia, ib, ic] of tris) {
-        const [a, b, c] = [pts[ia], pts[ib], pts[ic]];
-        if (!a || !b || !c) continue;
-        fillVerts.push(
-          a[0], groundAt(a[0], a[1]) + nm(14), a[1],
-          b[0], groundAt(b[0], b[1]) + nm(14), b[1],
-          c[0], groundAt(c[0], c[1]) + nm(14), c[1],
-        );
-      }
-      for (let i = 0; i < pts.length; i++) {
-        const p = pts[i], n = pts[(i + 1) % pts.length];
-        edgeVerts.push(p[0], groundAt(p[0], p[1]) + nm(16), p[1], n[0], groundAt(n[0], n[1]) + nm(16), n[1]);
-      }
-    }
-    if (fillVerts.length) {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute("position", new THREE.Float32BufferAttribute(fillVerts, 3));
-      const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0x1c222b, transparent: true, opacity: 0.88, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
-      mesh.renderOrder = 0.08;
-      runwayGroup.add(mesh);
-    }
-    if (edgeVerts.length) {
-      const line = new LineSegments2(new LineSegmentsGeometry().setPositions(edgeVerts), wide(fat(0xe2e8f0, 1.2, false, 0.85)));
-      line.renderOrder = 0.09;
-      runwayGroup.add(line);
-    }
-  };
 
   // Optional FAA Digital Obstacle File (DOF >= 500 ft AGL) visualization layer: lazy-loaded on demand and rendered in
   // 2 InstancedMesh draw calls total (slender hazard masts + pinnacle beacons); OFF by default.
@@ -1596,11 +1550,6 @@ export async function build(
   const view: View = {
     dem: () => dem,
     maxDem: () => maxDem,
-    runways: (on) => {
-      if (on) ensureRunways();
-      runwayGroup.visible = on;
-      dirty = true;
-    },
     obstacles: async (on) => {
       if (on) await ensureObstacles();
       obstacleGroup.visible = on;
@@ -1721,17 +1670,16 @@ export async function build(
             const main = piece.seg === "final" || piece.seg === "common";
             const isCond = piece.approx || piece.status === "conditional" || piece.seg === "vectors";
             const isNominal = !isCond && piece.status === "nominal";
-            const color = isCond ? PATH_CONDITIONAL[piece.seg] : PATH[piece.seg];
+            const color = isCond ? CONDITIONAL : PATH[piece.seg];
             const curtainOpacity = isCond ? o * 0.06 : isNominal ? o * 0.12 : o * (main ? 0.28 : 0.14);
-            const lineOpacity = isCond ? o * 0.78 : o;
-            const dashed = isCond || isNominal || piece.seg === "missed";
+                        const dashed = isCond || isNominal || piece.seg === "missed";
             const style = isCond
-              ? { linewidth: 3.0, outlineWidth: 5.0, dashSize: 0.25, gapSize: 0.45 }
+              ? { dashSize: 0.3, gapSize: 0.3 }
               : isNominal
                 ? { linewidth: 4.0, outlineWidth: 6.8, dashSize: 0.55, gapSize: 0.35 }
                 : {};
             const c = curtain(pts, color, curtainOpacity);
-            const lines = path(pts, color, dashed, lineOpacity, style);
+            const lines = path(pts, color, dashed, o, style);
             if (draw && lines.length) grows.push({ from: subFrom, to: subTo, pts, run, lines, curtain: c.mesh, quads: c.quads });
           }
           if (!draw) return;

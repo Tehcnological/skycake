@@ -101,13 +101,13 @@ export function feetText(ft, ground, ref, agl) {
         return ft.toLocaleString("en-US");
     return ft <= ground ? "SFC" : ft.toLocaleString("en-US");
 }
-/** Hundreds of feet, as the chart writes them; the ground floor reads SFC, AGL shows explicit AGL, and a ceiling up to
- * but not including an altitude (2,999) reads with a minus (-30). */
+/** Hundreds of feet, as the chart writes them; the ground floor reads SFC, unlimited UNL, a height above the ground keeps
+ * its feet (700 AGL), and a ceiling up to but not including an altitude (2,999) reads with a minus (-30). */
 export function hundreds(ft, ground, ref, agl) {
     if (ref === "SFC")
         return "SFC";
     if (ref === "UNLTD")
-        return "UNLTD";
+        return "UNL";
     if (ref === "AGL" && agl !== undefined)
         return `${agl.toLocaleString("en-US")} AGL`;
     if (ref === undefined && ft <= ground)

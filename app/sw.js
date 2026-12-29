@@ -1,4 +1,4 @@
-// skycake viewer's service worker. scripts/app.mjs puts VERSION and SHELL (the app's own files) in front of this.
+// skycake viewer's service worker. scripts/app.mjs puts VERSION, SHELL (the app's own files) and DATA_FORMAT in front of this.
 // The shell is cached per build; areas the person saved are in their own caches (app/main.ts). Every GET is answered
 // from any cache first, then the network.
 const SHELL_CACHE = `shell:${VERSION}`;
@@ -12,6 +12,15 @@ async function keep(cache, url) {
   const body = await r.blob();
   const copy = () => new Response(body, { status: r.status, statusText: r.statusText, headers: r.headers });
   await Promise.all([cache.put(url, copy()), cache.put(r.url, copy())]);
+}
+
+// A saved area file, by the format in its address (app/main.ts save()): this build's, then older ones, which it still reads.
+// A newer one, saved before a rollback, is never found, so its area comes from the network. Format 1 (1.2.0 and before) has no mark.
+async function saved(url) {
+  for (let v = DATA_FORMAT; v > 0; v--) {
+    const hit = await caches.match(v > 1 ? `${url}?format=${v}` : url);
+    if (hit) return hit;
+  }
 }
 
 self.addEventListener("install", (e) => {
@@ -35,7 +44,7 @@ self.addEventListener("fetch", (e) => {
   // Area data (charts, terrain, procedures, plates): cache-first, so saved copies load offline.
   // manifest.json stays network-first so a new FAA cycle shows as soon as it is online.
   if (path.includes("/data/") && !path.endsWith("/data/manifest.json") && e.request.mode !== "navigate") {
-    e.respondWith(caches.match(e.request).then((hit) => hit ?? fetch(e.request)));
+    e.respondWith(saved(origin + path).then((hit) => hit ?? fetch(e.request)));
     return;
   }
   // Shell (pages, JS, CSS): network first (revalidating HTTP cache), the cached copy after 2 s or offline.

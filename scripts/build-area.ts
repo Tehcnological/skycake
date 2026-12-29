@@ -32,7 +32,7 @@ import { fromUrl } from "geotiff";
 import polygonClipping, { type MultiPolygon as PcMultiPoly, type Polygon as PcPoly, type Ring as PcRing } from "polygon-clipping";
 import sharp from "sharp";
 import simplify from "simplify-js";
-import { TOP, areaIds, boundaryKind, circle, classKind, feet, inArea, suaKind, type AirspaceFile, type AltRef, type Area, type Bounds, type Kind, type Obstacles, type Ring, type Runway } from "../src/airspace.js";
+import { TOP, areaIds, boundaryKind, circle, classKind, feet, inArea, suaKind, type AirspaceFile, type AltRef, type Area, type Bounds, type Kind, type Obstacles, type Ring } from "../src/airspace.js";
 import { decodeDem, encodeDem } from "../src/dem.js";
 import { encodeObstacles, type Obstacle } from "../src/obstacles.js";
 import { parseAirways } from "../src/airway.js";
@@ -197,16 +197,16 @@ async function chart(sources: ChartSource[], area: Bounds, name: string, blank: 
 
 // ---- Airspace from ADDS, as GeoJSON in lat/lon.
 type Feature = { properties: Record<string, string | number | null>; geometry: { type: "Polygon" | "MultiPolygon"; coordinates: number[][][] | number[][][][] } | null };
-async function query(layer: string, url = `${ADDS}/${layer}/FeatureServer/0`, where = "1=1", outFields = "*", geometryPrecision = "5"): Promise<Feature[]> {
+async function query(layer: string, url = `${ADDS}/${layer}/FeatureServer/0`, where = "1=1"): Promise<Feature[]> {
   // Past the date line, the rest of the bounds is a second box.
   if (BOUNDS.w < -180) {
     const boxes = [[-180, BOUNDS.e], [BOUNDS.w + 360, 180]], got = new Map<unknown, Feature>();
-    for (const [w, e] of boxes) for (const f of await box(layer, url, where, outFields, geometryPrecision, w, e)) got.set(f.properties.OBJECTID ?? f.properties.GLOBAL_ID ?? f, f);
+    for (const [w, e] of boxes) for (const f of await box(layer, url, where, w, e)) got.set(f.properties.OBJECTID ?? f.properties.GLOBAL_ID ?? f, f);
     return [...got.values()];
   }
-  return box(layer, url, where, outFields, geometryPrecision, BOUNDS.w, BOUNDS.e);
+  return box(layer, url, where, BOUNDS.w, BOUNDS.e);
 }
-async function box(layer: string, url: string, where: string, outFields: string, geometryPrecision: string, w: number, e: number): Promise<Feature[]> {
+async function box(layer: string, url: string, where: string, w: number, e: number): Promise<Feature[]> {
   const q = new URLSearchParams({
     where,
     geometry: `${w},${BOUNDS.s},${e},${BOUNDS.n}`,
@@ -214,8 +214,8 @@ async function box(layer: string, url: string, where: string, outFields: string,
     inSR: "4326",
     outSR: "4326",
     spatialRel: "esriSpatialRelIntersects",
-    outFields,
-    geometryPrecision,
+    outFields: "*",
+    geometryPrecision: "5",
     f: "geojson",
     // A map's thousands come in pages, which need an order, without the detail shapes() drops anyway.
     ...(MAP && { orderByFields: "OBJECTID", resultRecordCount: "250", maxAllowableOffset: "0.0001" }),
@@ -572,43 +572,6 @@ async function airspace(ground: Int16Array): Promise<Area[]> {
   });
   const ids = areaIds(kept, GROUND);
   return kept.map((a, i) => ({ id: ids[i], ...a }));
-}
-
-// ---- Surveyed FAA runway pavement polygons (public domain, FAA ADDS Runways FeatureServer, 6-decimal WGS84 ~0.11 m).
-async function runways(): Promise<Runway[]> {
-  const feats = await query(
-    "Runways",
-    `${ADDS}/Runways/FeatureServer/0`,
-    "LENGTH >= 1000 AND (DESIGNATOR IS NULL OR DESIGNATOR NOT LIKE 'H%') AND (COMP_CODE IS NULL OR COMP_CODE <> 'WATER')",
-    "DESIGNATOR,LENGTH,WIDTH,COMP_CODE",
-    "6",
-  );
-  const out: Runway[] = [];
-  const round6 = (v: number) => Math.round(v * 1e6) / 1e6;
-  for (const f of feats) {
-    if (!f.geometry) continue;
-    const p = f.properties;
-    const polys = polygons(f.geometry);
-    for (const poly of polys) {
-      if (!poly.length) continue;
-      const ring = cleanRing(poly[0].map(([lon, lat]) => [round6(lat), round6(lon)] as [number, number]));
-      if (ring.length < 3 || ringAreaDeg2(ring) < 1e-11 || ringSelfIntersects(ring)) continue;
-      // Keep runways whose centroid falls inside BOUNDS.
-      const clat = ring.reduce((s, q) => s + q[0], 0) / ring.length;
-      const clon = ring.reduce((s, q) => s + q[1], 0) / ring.length;
-      if (clat < BOUNDS.s || clat > BOUNDS.n || clon < BOUNDS.w || clon > BOUNDS.e) continue;
-      const len = Number(p.LENGTH), wid = Number(p.WIDTH);
-      const surf = typeof p.COMP_CODE === "string" && p.COMP_CODE.trim() ? p.COMP_CODE.trim() : undefined;
-      out.push({
-        id: String(p.DESIGNATOR ?? "").trim() || "RWY",
-        ring,
-        ...(Number.isFinite(len) && len > 0 ? { length: Math.round(len) } : {}),
-        ...(Number.isFinite(wid) && wid > 0 ? { width: Math.round(wid) } : {}),
-        ...(surf ? { surface: surf } : {}),
-      });
-    }
-  }
-  return out;
 }
 
 // ---- Optional FAA Digital Obstacle File (DAILY_DOF_CSV.ZIP, public domain, >= 500 ft AGL for visualization only).
@@ -1026,21 +989,19 @@ for (const name of named.length || maps.length ? named : Object.keys(AREAS)) {
   if (process.argv.includes("--terrain-only")) continue;
   const hasMaxDem = existsSync(join(OUT, "max.bin"));
   const areas = await airspace(ground);
-  const rwyList = await runways();
   const obsMeta = await obstacles();
   if (airspaceOnly) {
     const prev = JSON.parse(await readFile(join(OUT, "area.json"), "utf8")) as AirspaceFile;
-    const { maxDem: _oldMax, runways: _oldRwy, obstacles: _oldObs, ...rest } = prev;
+    const { maxDem: _oldMax, obstacles: _oldObs, ...rest } = prev;
     const updated: AirspaceFile = {
       ...rest,
       dem: { url: "dem.bin", ...DEM },
       ...(hasMaxDem ? { maxDem: { url: "max.bin", ...DEM } } : {}),
       areas,
-      ...(rwyList.length ? { runways: rwyList } : {}),
       ...(obsMeta ? { obstacles: obsMeta } : {}),
     };
     await writeFile(join(OUT, "area.json"), JSON.stringify(updated));
-    console.log(`${name}: updated ${areas.length} areas (${areas.filter((a) => a.holes?.length).length} with holes), ${rwyList.length} runways, ${obsMeta?.count ?? 0} obstacles (>=500 ft AGL)`);
+    console.log(`${name}: updated ${areas.length} areas (${areas.filter((a) => a.holes?.length).length} with holes), ${obsMeta?.count ?? 0} obstacles (>=500 ft AGL)`);
     continue;
   }
   const { airports, airways, waypoints } = await procedures();
@@ -1060,7 +1021,6 @@ for (const name of named.length || maps.length ? named : Object.keys(AREAS)) {
     airports,
     airways,
     waypoints,
-    ...(rwyList.length ? { runways: rwyList } : {}),
     ...(obsMeta ? { obstacles: obsMeta } : {}),
     ...(hasPlates && { plates: true as const }),
   };

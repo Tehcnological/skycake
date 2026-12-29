@@ -4,10 +4,13 @@ Notable changes. Sites install skycake from GitHub, so a version here is the `ve
 
 ## 1.3.0 (unreleased)
 
-- Procedures: legs follow WGS84 geodesics, and curved legs (RF, DME arcs), holds and procedure turns are drawn as published. Legs that depend on the airplane or on ATC (climb to an altitude, headings, vectors, timed holds) draw fine-dashed and translucent, with a note under the procedure. Every region and both national maps are rebuilt this way. More NDB approaches are read (KCXO NDB RWY 14 and others on the USA map).
+- Procedures: legs follow WGS84 geodesics, and curved legs (RF, DME arcs), holds and procedure turns are drawn as published. Legs that depend on the airplane or on ATC (climb to an altitude, headings, vectors, timed holds) draw dotted in light blue, with a `conditional` legend under the procedure. Every region and both national maps are rebuilt this way. More NDB approaches are read (KCXO NDB RWY 14 and others on the USA map).
 - `importOpenFlightNavProcedures()` reads OpenFlightNav Schema v2 procedure GeoJSON.
-- Airspace: floors and ceilings keep their reference (surface, AGL, MSL, unlimited), cutouts inside an area are kept (Dallas-Fort Worth's 700 ft area), and floors written AGL over uneven ground follow the terrain. Class E by its floor stays undrawn, but the class of a place counts it again.
-- Optional layers in the Airspace panel of a region, off at first: surveyed FAA runways, and FAA obstacles 500 ft AGL and higher, for looking only, not for clearance.
+- Airspace: floors and ceilings keep their reference (surface, AGL, MSL, unlimited), cutouts inside an area are kept (Dallas-Fort Worth's 700 ft area), and floors written AGL over uneven ground follow the terrain. Tags give those as published: `UNL`, feet with a small `AGL`, and surface Class E with no published ceiling as `SFC` alone. Class E by its floor stays undrawn, but the class of a place counts it again.
+- A region's Airspace panel has an optional layer, off at first: FAA obstacles 500 ft AGL and higher, for looking only, not for clearance.
+- New labels: `obstacles`, `obstacle` and `conditional`.
+- SkyCake Viewer: a saved area's files carry their format, so a viewer that can't read them never opens them. Copies saved by 1.2.0 still open.
+- Phone: an open sheet's rows no longer run under the caption.
 - Terrain files are compressed without loss: the national maps' blocks are about half their size or less. A separate highest-ground grid keeps AGL sheets clear of ridges.
 - `npm run verify` checks all of this in CI and before a data cycle's pull request. See `verification/README.md`.
 

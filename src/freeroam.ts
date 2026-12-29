@@ -108,29 +108,15 @@ export function freeRoam(c: Context): Promise<void> {
     return [k, { row, box }] as const;
   }));
   const kindList = h("div", { class: "sc-panel sc-kinds", id: `sc-kinds-${uid}` }, ...[...rows.values()].map((x) => x.row));
-  // Optional surface/obstacle overlay toggles at the foot of the Airspace panel (both OFF by default, zero clutter).
-  if (data.runways?.length || data.obstacles?.count) {
-    kindList.append(h("hr", { class: "sc-sep", "aria-hidden": "true" }));
-    if (data.runways?.length) {
-      const box = h("input", { type: "checkbox" });
-      const row = h("label", { class: "sc-row s-RWY" }, h("i", { "aria-hidden": "true" }), h("span", {}, L.runways), box);
-      box.addEventListener("change", () => {
-        row.classList.toggle("on", box.checked);
-        v.runways(box.checked);
-      });
-      kindList.append(row);
-    }
-    if (data.obstacles?.count) {
-      const box = h("input", { type: "checkbox" });
-      const row = h("label", { class: "sc-row s-OBS" }, h("i", { "aria-hidden": "true" }), h("span", {}, L.obstacles), box);
-      const note = h("p", { class: "sc-obs-note", hidden: true }, L.obstaclesNote);
-      box.addEventListener("change", () => {
-        row.classList.toggle("on", box.checked);
-        note.hidden = !box.checked;
-        void v.obstacles(box.checked);
-      });
-      kindList.append(row, note);
-    }
+  // Obstacles, off at first, under the airspace.
+  if (data.obstacles?.count) {
+    const box = h("input", { type: "checkbox" });
+    const row = h("label", { class: "sc-row s-OBS" }, h("i", { "aria-hidden": "true" }), h("span", {}, L.obstacles), box);
+    box.addEventListener("change", () => {
+      row.classList.toggle("on", box.checked);
+      void v.obstacles(box.checked);
+    });
+    kindList.append(h("hr", { class: "sc-sep", "aria-hidden": "true" }), row);
   }
   const kindButton = h("button", { type: "button", class: "sc-pill", "aria-expanded": "false", "aria-controls": `sc-kinds-${uid}` }, icon(ICONS.layers), L.airspace);
   // In view (accessibility mode): what is on the map, numbered as on the map; picking an area raises or lowers it, an
@@ -443,7 +429,7 @@ export function freeRoam(c: Context): Promise<void> {
       const chip = h("div", { class: "sc-chip" }, h("span", { class: "sc-apt" }, p.airport), h("span", { class: "sc-name" }, p.name), x);
       const hasCond = !!file && ((file.conditionalLegs?.length ?? 0) > 0 || file.paths.some(isConditionalPath));
       const condNote = hasCond
-        ? [h("p", { class: "sc-cond-note" }, h("i", { "aria-hidden": "true" }), "Fine-dashed: aircraft-dependent / conditional")]
+        ? [h("p", { class: "sc-cond-note" }, h("i", { "aria-hidden": "true" }), L.conditional)]
         : [];
       if (file?.type !== "IAP") return hasCond ? h("div", { class: "sc-panel sc-procedure" }, chip, ...condNote) : chip;
       const fact = (label: string, value: string | null) => (value === null ? [] : [h("div", {}, h("dt", {}, label), h("dd", {}, value))]);

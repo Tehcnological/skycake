@@ -54,14 +54,6 @@ export const modeOf = (c: ChartName): Mode => (c === "area" || c === "low" ? "if
 export const chartsIn = (c: Charts, m: Mode): ChartName[] => chartsOf(c).filter((x) => modeOf(x) === m);
 const IFR_TOO: readonly Kind[] = ["SFRA", "R", "P", "W", "MOA", "A", "TFR"];
 export const shownIn = (m: Mode, k: Kind) => m === "vfr" || IFR_TOO.includes(k);
-/** Surveyed FAA runway pavement polygon (public domain, FAA ADDS Runways FeatureServer), WGS84 lat/lon. */
-export type Runway = {
-  id: string;
-  ring: Ring;
-  length?: number;
-  width?: number;
-  surface?: string;
-};
 /** Optional FAA Digital Obstacle File (DOF) binary layer metadata (visualization only; not for obstacle clearance). */
 export type Obstacles = {
   url: string;
@@ -88,7 +80,6 @@ export type AirspaceFile = {
   airports: Airport[];
   airways: Airway[];
   waypoints: Waypoint[];
-  runways?: Runway[];
   obstacles?: Obstacles;
   plates?: true;
 };
@@ -166,11 +157,11 @@ export function feetText(ft: number, ground: number, ref?: AltRef, agl?: number)
   return ft <= ground ? "SFC" : ft.toLocaleString("en-US");
 }
 
-/** Hundreds of feet, as the chart writes them; the ground floor reads SFC, AGL shows explicit AGL, and a ceiling up to
- * but not including an altitude (2,999) reads with a minus (-30). */
+/** Hundreds of feet, as the chart writes them; the ground floor reads SFC, unlimited UNL, a height above the ground keeps
+ * its feet (700 AGL), and a ceiling up to but not including an altitude (2,999) reads with a minus (-30). */
 export function hundreds(ft: number, ground: number, ref?: AltRef, agl?: number): string {
   if (ref === "SFC") return "SFC";
-  if (ref === "UNLTD") return "UNLTD";
+  if (ref === "UNLTD") return "UNL";
   if (ref === "AGL" && agl !== undefined) return `${agl.toLocaleString("en-US")} AGL`;
   if (ref === undefined && ft <= ground) return "SFC";
   return ft % 100 === 99 ? `-${(ft + 1) / 100}` : String(Math.round(ft / 100));

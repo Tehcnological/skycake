@@ -13,7 +13,7 @@ type Style = {
 };
 export declare const STYLE: Record<Kind, Style>;
 export declare const START_SCALE = 1;
-/** Ceiling over floor, as the chart prints them. */
+/** Ceiling over floor, as the chart prints them. Surface Class E mostly publishes no ceiling: its floor alone. */
 export declare const fraction: (a: Area, ground: number) => HTMLElement;
 export type View = {
     /** Raises or lowers every area of a type. */
@@ -59,8 +59,6 @@ export type View = {
     dem(): Int16Array | null;
     /** The separate conservative cell-maximum elevation grid (area.json's maxDem), or null when unavailable. Not for operational obstacle clearance. */
     maxDem(): Int16Array | null;
-    /** Shows or hides optional surveyed FAA runway polygons (OFF by default). */
-    runways(on: boolean): void;
     /** Shows or hides optional FAA DOF obstacles >= 500 ft AGL (lazy-loaded, OFF by default; visualization only). */
     obstacles(on: boolean): Promise<void>;
     /** Accessibility mode: no motion, forgiving taps, wider area rims and walls, airport tags out of the tab order. */

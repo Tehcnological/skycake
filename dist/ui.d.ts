@@ -17,9 +17,11 @@ export type Labels = {
     viewTab: string;
     controls: string;
     diagram: string;
-    runways: string;
     obstacles: string;
-    obstaclesNote: string;
+    /** An obstacle's top and height, feet, pointed at. */
+    obstacle: (msl: string, agl: string) => string;
+    /** The legend for legs whose path depends on the airplane or on ATC. */
+    conditional: string;
     tags: string;
     heightScale: (n: number) => string;
     /** The height button's name in words, on hover and on phones. */

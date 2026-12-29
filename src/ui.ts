@@ -24,9 +24,11 @@ export type Labels = {
   viewTab: string;
   controls: string;
   diagram: string;
-  runways: string;
   obstacles: string;
-  obstaclesNote: string;
+  /** An obstacle's top and height, feet, pointed at. */
+  obstacle: (msl: string, agl: string) => string;
+  /** The legend for legs whose path depends on the airplane or on ATC. */
+  conditional: string;
   tags: string;
   heightScale: (n: number) => string;
   /** The height button's name in words, on hover and on phones. */
@@ -165,9 +167,9 @@ export const LABELS: Labels = {
   viewTab: "view",
   controls: "controls",
   diagram: "diagram",
-  runways: "Runways",
-  obstacles: "Obstacles (500+ ft)",
-  obstaclesNote: "FAA DOF >= 500 ft AGL · visualization only, not for obstacle clearance",
+  obstacles: "Obstacles 500+ ft",
+  obstacle: (msl, agl) => `Obstacle ${msl} MSL, ${agl} AGL`,
+  conditional: "conditional",
   tags: "tags",
   heightScale: (n) => `height scale ${n}×`,
   height: "height",
@@ -393,10 +395,7 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
       tip.hidden = !obs;
       if (!obs) return;
       tip.textContent = "";
-      tip.append(
-        Object.assign(document.createElement("span"), { className: "name", textContent: `OBSTACLE · ${obs.agl.toLocaleString("en-US")} AGL` }),
-        h("span", {}, `${obs.amsl.toLocaleString("en-US")} MSL · not for clearance`),
-      );
+      tip.append(h("span", { class: "name" }, L.obstacle(obs.amsl.toLocaleString("en-US"), obs.agl.toLocaleString("en-US"))));
       tip.style.transform = `translate(${Math.min(x + 12, view.clientWidth - tip.offsetWidth - 8)}px, ${Math.max(y - tip.offsetHeight - 8, 8)}px)`;
     };
     const v = await build(

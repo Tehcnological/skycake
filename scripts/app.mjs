@@ -10,9 +10,12 @@ import { contours } from "./contours.mjs";
 
 const out = "www";
 const DAY = 864e5;
+// The format of data/. Raise it when an older viewer could not read the new files, so a rollback leaves nobody with them
+// (app/sw.js). 2: compressed terrain, 1.3.0.
+const DATA_FORMAT = 2;
 
 await rm(out, { recursive: true, force: true });
-await build({ entryPoints: ["app/main.ts"], bundle: true, splitting: true, format: "esm", target: "es2022", minify: true, outdir: out, logLevel: "warning" });
+await build({ entryPoints: ["app/main.ts"], bundle: true, splitting: true, format: "esm", target: "es2022", minify: true, define: { DATA_FORMAT: String(DATA_FORMAT) }, outdir: out, logLevel: "warning" });
 for (const f of ["index.html", "help.html", "privacy.html", "terms.html", "accessibility.html", "404.html", "app.css", "a11y.js", "manifest.webmanifest", "_headers", "preview-usa.webp", "preview-alaska.webp"]) await cp(`app/${f}`, `${out}/${f}`);
 await cp("style.css", `${out}/style.css`);
 // The icons all come from the Icon Composer Liquid Glass render (design/icon). Android, desktop and the favicon use it
@@ -72,7 +75,7 @@ await writeFile(`${out}/data/manifest.json`, JSON.stringify({ areas, maps }));
 const shell = ["./", "data/manifest.json", ...(await readdir(out, { withFileTypes: true })).filter((d) => d.isFile() && !["_headers", "404.html"].includes(d.name)).map((d) => d.name).sort()];
 const hash = createHash("sha256");
 for (const f of shell.slice(1)) hash.update(f).update(await readFile(`${out}/${f}`));
-const sw = `const VERSION = ${JSON.stringify(hash.digest("hex").slice(0, 12))};\nconst SHELL = ${JSON.stringify(shell)};\n${await readFile("app/sw.js", "utf8")}`;
+const sw = `const VERSION = ${JSON.stringify(hash.digest("hex").slice(0, 12))};\nconst SHELL = ${JSON.stringify(shell)};\nconst DATA_FORMAT = ${DATA_FORMAT};\n${await readFile("app/sw.js", "utf8")}`;
 await writeFile(`${out}/sw.js`, sw);
 assert.ok(!shell.includes("_headers") && shell.includes("a11y.js"));
 assert.ok(shell.includes("index.html") && shell.includes("main.js") && shell.includes("help.html") && shell.includes("privacy.html") && shell.includes("terms.html") && shell.includes("accessibility.html"));

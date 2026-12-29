@@ -61,7 +61,7 @@ function ringsIntersect(r1: Ring, r2: Ring): boolean {
 
 const failures: string[] = [];
 let regions = 0, totalAreas = 0, totalOuter = 0, totalHoles = 0, totalDemBytes = 0, totalMaxBytes = 0;
-let totalRunways = 0, totalObstacles = 0, totalObstacleBytes = 0, cifpAirportsMatched = 0, cifpAirportsTotal = 0;
+let totalObstacles = 0, totalObstacleBytes = 0;
 let efloorChecks = 0, drapeChecks = 0;
 let builtDcaMaxErrFt: number | null = null, builtDisneyMaxErrFt: number | null = null;
 
@@ -208,28 +208,6 @@ for (const name of readdirSync(DATA).sort()) {
     }
   }
 
-  // Verify surveyed FAA runway polygons (WP-6 Priority 1)
-  if (!data.runways?.length) {
-    failures.push(`${name}: missing surveyed FAA runway polygons`);
-  } else {
-    const rwyCenters: [number, number][] = [];
-    for (let i = 0; i < data.runways.length; i++) {
-      const rwy = data.runways[i];
-      totalRunways++;
-      if (rwy.ring.length < 3 || ringSelfIntersects(rwy.ring)) failures.push(`${name}/runway[${i}] (${rwy.id}): invalid or self-intersecting ring`);
-      const clat = rwy.ring.reduce((s, p) => s + p[0], 0) / rwy.ring.length;
-      const clon = rwy.ring.reduce((s, p) => s + p[1], 0) / rwy.ring.length;
-      if (clat < data.bounds.s - 1e-4 || clat > data.bounds.n + 1e-4 || clon < data.bounds.w - 1e-4 || clon > data.bounds.e + 1e-4) {
-        failures.push(`${name}/runway[${i}] (${rwy.id}): centroid outside bounds`);
-      }
-      rwyCenters.push([clat, clon]);
-    }
-    for (const apt of data.airports) {
-      cifpAirportsTotal++;
-      if (rwyCenters.some(([la, lo]) => geodesicNm(apt.lat, apt.lon, la, lo) <= 2.5)) cifpAirportsMatched++;
-    }
-  }
-
   // Verify optional FAA DOF obstacle binary layer (WP-6 Priority 2)
   if (data.obstacles) {
     const obsPath = join(dir, data.obstacles.url);
@@ -293,8 +271,6 @@ console.log(JSON.stringify({
   builtDisneyMaxErrFt,
   totalDemMB: Number((totalDemBytes / 1e6).toFixed(2)),
   totalMaxDemMB: Number((totalMaxBytes / 1e6).toFixed(2)),
-  totalRunways,
-  cifpAirportsWithRunway: `${cifpAirportsMatched}/${cifpAirportsTotal}`,
   totalObstacles,
   totalObstaclesKB: Number((totalObstacleBytes / 1024).toFixed(1)),
   totalSiteFiles,

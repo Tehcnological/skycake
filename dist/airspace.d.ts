@@ -68,14 +68,6 @@ export type Mode = "vfr" | "ifr";
 export declare const modeOf: (c: ChartName) => Mode;
 export declare const chartsIn: (c: Charts, m: Mode) => ChartName[];
 export declare const shownIn: (m: Mode, k: Kind) => boolean;
-/** Surveyed FAA runway pavement polygon (public domain, FAA ADDS Runways FeatureServer), WGS84 lat/lon. */
-export type Runway = {
-    id: string;
-    ring: Ring;
-    length?: number;
-    width?: number;
-    surface?: string;
-};
 /** Optional FAA Digital Obstacle File (DOF) binary layer metadata (visualization only; not for obstacle clearance). */
 export type Obstacles = {
     url: string;
@@ -102,7 +94,6 @@ export type AirspaceFile = {
     airports: Airport[];
     airways: Airway[];
     waypoints: Waypoint[];
-    runways?: Runway[];
     obstacles?: Obstacles;
     plates?: true;
 };
@@ -128,8 +119,8 @@ export declare function floorFtAt(a: Pick<Area, "floor" | "floorRef" | "floorAgl
 export declare function ceilingFtAt(a: Pick<Area, "ceiling" | "ceilRef" | "ceilAgl">, localGround: number): number;
 /** An altitude as the answer card says it: SFC at the surface, AGL when given, else feet with a thousands comma (5,000). */
 export declare function feetText(ft: number, ground: number, ref?: AltRef, agl?: number): string;
-/** Hundreds of feet, as the chart writes them; the ground floor reads SFC, AGL shows explicit AGL, and a ceiling up to
- * but not including an altitude (2,999) reads with a minus (-30). */
+/** Hundreds of feet, as the chart writes them; the ground floor reads SFC, unlimited UNL, a height above the ground keeps
+ * its feet (700 AGL), and a ceiling up to but not including an altitude (2,999) reads with a minus (-30). */
 export declare function hundreds(ft: number, ground: number, ref?: AltRef, agl?: number): string;
 export declare const areaFloorText: (a: Pick<Area, "floor" | "floorRef" | "floorAgl">, ground: number) => string;
 export declare const areaCeilingText: (a: Pick<Area, "ceiling" | "ceilRef" | "ceilAgl">, ground: number) => string;
