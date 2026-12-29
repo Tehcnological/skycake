@@ -4,9 +4,46 @@ export type ProcType = "IAP" | "SID" | "STAR";
 /** Approaches: transition, final, missed. Departures and arrivals: transition, the common route, and vectors to or from the field. */
 /** Vectors: radar vectors joining the field to a departure that starts away from it, or an arrival that ends away from it. */
 export type Segment = "transition" | "final" | "missed" | "common" | "vectors";
+/**
+ * Epistemic geometry classification aligned with OpenFlightNav Schema v2:
+ * - "resolved": geodetically defined published trajectory (TF, CF, RF, AF, FC, FD, CD, CI, CR, anchored DF).
+ * - "nominal": published leg distance with nominal turn radius (distance-coded HM/HF holds).
+ * - "conditional": aircraft-dependent or ATC-vectored display approximation (CA, VA, FA, FM, VM, VI, VD, VR, HA, time-coded HM/HF, PI, synthetic vectors).
+ */
+export type PathStatus = "resolved" | "nominal" | "conditional";
+/** Vertex-index range [from, to] (inclusive) within a contiguous Path carrying one epistemic status. */
+export type PathSpan = {
+    from: number;
+    to: number;
+    status: PathStatus;
+    /** True ONLY for display approximations of conditional/aircraft-dependent legs. */
+    approx?: boolean;
+    /** ARINC 424-18 path terminator (e.g. "TF", "RF", "AF", "CA", "VI", "HM"). */
+    pathTerm: string;
+};
+/** Structured metadata for conditional/aircraft-dependent legs (never conflated with resolved trajectories). */
+export type ConditionalLeg = {
+    seg: Segment;
+    pathTerm: string;
+    fix?: string | null;
+    courseDeg?: number | null;
+    courseIsTrue?: boolean;
+    alt?: string | null;
+    altFt?: number | null;
+    turn?: "L" | "R" | null;
+    reason: string;
+};
 export type Path = {
     seg: Segment;
     pts: Point[];
+    /** Whole-path epistemic status (omitted on legacy pre-v2 JSON files). */
+    status?: PathStatus;
+    /** True ONLY when this Path is a display approximation of a conditional/aircraft-dependent leg. */
+    approx?: boolean;
+    /** ARINC 424-18 path terminator when this Path represents a single leg. */
+    pathTerm?: string;
+    /** Per-leg epistemic status spans within a multi-leg contiguous Path. */
+    spans?: PathSpan[];
 };
 /** A fix's chart symbol: fly-by or fly-over RNAV waypoint, VOR, NDB, or ground-based intersection. */
 export type FixKind = "flyby" | "flyover" | "vor" | "ndb" | "int";
@@ -34,6 +71,8 @@ export type Procedure = {
     glidepath: number | null;
     /** Nautical miles. */
     fafToMap: number | null;
+    /** Structured metadata for conditional/aircraft-dependent legs in this procedure (additive Schema v2). */
+    conditionalLegs?: ConditionalLeg[];
 };
 export type Airport = {
     id: string;
@@ -50,21 +89,42 @@ export type Airport = {
         bounds: Bounds;
     };
 };
+export type StyledPathPiece = {
+    seg: Segment;
+    pts: Point[];
+    status: PathStatus;
+    approx: boolean;
+    pathTerm?: string;
+};
+/** True when a Path (or any span within it) represents a conditional/aircraft-dependent display approximation. */
+export declare function isConditionalPath(p: Path): boolean;
+/**
+ * Splits a Path into uniformly styled pieces by epistemic status (`resolved`, `nominal`, `conditional`).
+ * Legacy pre-v2 Paths without `status` or `spans` stay single pieces (`vectors` -> `conditional`, others -> `resolved`).
+ */
+export declare function splitPathByStatus(p: Path): StyledPathPiece[];
 type Row = {
     fix: string;
     pos?: [number, number];
     pt: string;
     turn: string;
     course: number | null;
+    courseIsTrue: boolean;
     dist: string;
+    theta: number | null;
+    rho: number | null;
     alt: string | null;
     ft: number | null;
     role: Fix["role"];
     kind: FixKind | null;
     speed: string | null;
     angle: number | null;
-    /** Recommended navaid, for DME legs. */
+    /** Recommended navaid position (VOR/NDB/LOC). */
     nav?: [number, number];
+    /** DME antenna position (honoring split VOR/DME antennas). */
+    dme?: [number, number];
+    /** Station declination of recommended navaid or localizer (deg, east positive). */
+    navDecl: number | null;
     /** Arc center, for RF legs. */
     center?: [number, number];
 };
@@ -77,19 +137,18 @@ export declare function constraint(l: string): {
 export declare function legSpeed(l: string): string | null;
 /** The chart symbol for a leg's fix, from its section, its waypoint description code and its waypoint record's type. */
 export declare function legKind(l: string, types: Map<string, string>, airport: string): FixKind | null;
-/** A flat local grid: nautical miles east and north of the airport. */
-declare function grid(airport: [number, number], variation: number): {
-    to: (lat: number, lon: number) => [number, number];
-    back: (x: number, y: number, ft: number) => Point;
-    dir: (magnetic: number) => [number, number];
+export type WalkResult = {
+    pts: Point[];
+    spans: PathSpan[];
+    conditionalLegs: Omit<ConditionalLeg, "seg">[];
 };
-type Grid = ReturnType<typeof grid>;
 /**
- * Walks legs into a path. Heights come from the constraints; between them the path runs straight, by distance flown,
- * so a climb or descent spreads over the legs between two constraints. Before the first constraint the path holds
- * `seed` (or the first constraint), after the last it holds the last.
+ * Walks legs into a WGS84 ellipsoidal 3D path with per-leg epistemic status spans.
+ * Heights come from constraints; between them altitude interpolates linearly by WGS84 ground distance.
  */
-export declare function walk(rows: Row[], g: Grid, start?: Point, seed?: number): Point[];
+export declare function walkDetailed(rows: Row[], airportVar: number, start?: Point, seed?: number): WalkResult;
+/** Compatibility wrapper returning only points. */
+export declare function walk(rows: Row[], airportVar: number, start?: Point, seed?: number): Point[];
 /** Liang-Barsky, piece by piece: the parts of a path inside the bounds, cut exactly at the edge. */
 export declare function clipPath(pts: Point[], b: Bounds): Point[][];
 /** Every airport inside the bounds with its approaches, departures and arrivals, each cut to the bounds. */

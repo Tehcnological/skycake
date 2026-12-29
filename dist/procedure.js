@@ -1,14 +1,66 @@
-import { approachName, cifpFixKey, cifpPositions, cifpRole, cifpWaypointTypes, nm } from "./cifp.js";
-// shortcut: climb legs assume this gradient and turns are corners, since the file gives no speed; true fly-by paths
-// need a performance model.
+import { approachName, cifpDmePositions, cifpFixKey, cifpNavaidDeclinations, cifpPositions, cifpRole, cifpWaypointTypes, nm, } from "./cifp.js";
+import { geodesicArcPoints, geodesicDirect, geodesicInverse, geodesicRayCircleIntersection, geodesicRayIntersection, } from "./geodesic.js";
+/** True when a Path (or any span within it) represents a conditional/aircraft-dependent display approximation. */
+export function isConditionalPath(p) {
+    if (p.approx === true || p.status === "conditional" || p.seg === "vectors")
+        return true;
+    return p.spans?.some((s) => s.status === "conditional" || s.approx === true) ?? false;
+}
+/**
+ * Splits a Path into uniformly styled pieces by epistemic status (`resolved`, `nominal`, `conditional`).
+ * Legacy pre-v2 Paths without `status` or `spans` stay single pieces (`vectors` -> `conditional`, others -> `resolved`).
+ */
+export function splitPathByStatus(p) {
+    if (p.pts.length < 2)
+        return [];
+    if (!p.spans?.length) {
+        const cond = p.approx === true || p.status === "conditional" || p.seg === "vectors";
+        const status = p.status ?? (cond ? "conditional" : "resolved");
+        return [{ seg: p.seg, pts: p.pts, status, approx: cond, pathTerm: p.pathTerm }];
+    }
+    const out = [];
+    for (const s of p.spans) {
+        const lo = Math.max(0, Math.min(p.pts.length - 1, s.from));
+        const hi = Math.max(lo, Math.min(p.pts.length - 1, s.to));
+        if (hi <= lo)
+            continue;
+        const cond = s.approx === true || s.status === "conditional" || p.seg === "vectors";
+        const status = cond ? "conditional" : s.status;
+        const pts = p.pts.slice(lo, hi + 1);
+        const prev = out[out.length - 1];
+        // Merge adjacent spans that share the same epistemic status & share the connecting vertex.
+        if (prev &&
+            prev.status === status &&
+            prev.approx === cond &&
+            prev.pts[prev.pts.length - 1][0] === pts[0][0] &&
+            prev.pts[prev.pts.length - 1][1] === pts[0][1]) {
+            prev.pts = [...prev.pts, ...pts.slice(1)];
+        }
+        else {
+            out.push({ seg: p.seg, pts, status, approx: cond, pathTerm: s.pathTerm });
+        }
+    }
+    return out.length ? out : [{ seg: p.seg, pts: p.pts, status: p.seg === "vectors" ? "conditional" : "resolved", approx: p.seg === "vectors" }];
+}
+// Display-approximation assumptions for conditional legs (explicitly tagged status="conditional", approx=true).
 const CLIMB_FT_PER_NM = 300;
 const HOLD_NM_PER_MIN = 2.5;
 const HOLD_RADIUS_NM = 1;
-/** Legs that end in radar vectors (VM, FM) are drawn this far, then the next leg goes direct. */
+/** Legs that end in radar vectors (VM, FM) are drawn this far as conditional approximations. */
 const VECTORS_NM = 2.5;
 const tenths = (s) => (/^\d+$/.test(s.trim()) ? Number(s) / 10 : null);
 const level = (s) => (/^FL\d{3}$/.test(s) ? Number(s.slice(2)) * 100 : /^\d{5}$/.test(s) ? Number(s) : null);
 const shown = (s) => (s.startsWith("FL") ? s : String(Number(s)));
+const round5 = (v) => Math.round(v * 1e5) / 1e5;
+/** Parse ARINC 424-18 4-char magnetic/true course field (`2580` -> 258.0 mag, `258T` -> 258.0 true). */
+function parseCourse(s) {
+    const t = s.trim();
+    if (/^\d{3}T$/.test(t))
+        return { deg: Number(t.slice(0, 3)), isTrue: true };
+    if (/^\d+$/.test(t))
+        return { deg: Number(t) / 10, isTrue: false };
+    return { deg: null, isTrue: false };
+}
 /** A leg's altitude constraint as the chart gives it, and the height the path is drawn at. */
 export function constraint(l) {
     const [desc, a1, a2] = [l[82], l.slice(84, 89).trim(), l.slice(89, 94).trim()];
@@ -46,177 +98,331 @@ export function legKind(l, types, airport) {
     const type = types.get(cifpFixKey(l, airport, fix));
     return type === "R" || type === "C" ? "int" : "flyby";
 }
-function row(l, airport, at, types) {
+function row(l, airport, at, dmeAt, decls, types) {
     const fix = l.slice(29, 34).trim();
     const angle = Number(l.slice(102, 106));
-    const navId = l.slice(50, 54).trim(), navSec = l.slice(78, 80);
+    const navId = l.slice(50, 54).trim(), navSec = l.slice(78, 80), navReg = l.slice(54, 56);
     const ctrId = l.slice(106, 111).trim(), ctrSec = l.slice(114, 116);
     const key = (sec, id, region) => (sec[0] === "P" ? `${sec}|${airport}|${id}` : `${sec}|${id}|${region}`);
+    const navKey = navId ? key(navSec, navId, navReg) : null;
+    const navPos = navKey ? at.get(navKey) : undefined;
+    const dmePos = navKey ? (dmeAt.get(navKey) ?? navPos) : undefined;
+    const navDecl = navKey ? (decls.get(navKey) ?? null) : null;
+    const crs = parseCourse(l.slice(70, 74));
     return {
         fix,
         pos: fix ? at.get(cifpFixKey(l, airport, fix)) : undefined,
         pt: l.slice(47, 49),
         turn: l[43],
-        course: tenths(l.slice(70, 74)),
+        course: crs.deg,
+        courseIsTrue: crs.isTrue,
         dist: l.slice(74, 78).trim(),
+        theta: tenths(l.slice(62, 66)),
+        rho: tenths(l.slice(66, 70)),
         ...constraint(l),
         role: cifpRole(l),
         kind: legKind(l, types, airport),
         speed: legSpeed(l),
         angle: angle ? Math.abs(angle) / 100 : null,
-        nav: navId ? at.get(key(navSec, navId, l.slice(54, 56))) : undefined,
+        nav: navPos,
+        dme: dmePos,
+        navDecl,
         center: ctrId ? at.get(key(ctrSec, ctrId, l.slice(112, 114))) : undefined,
     };
 }
-/** A flat local grid: nautical miles east and north of the airport. */
-function grid(airport, variation) {
-    const k = Math.cos((airport[0] * Math.PI) / 180);
-    const to = (lat, lon) => [(lon - airport[1]) * 60 * k, (lat - airport[0]) * 60];
-    const back = (x, y, ft) => [Math.round((airport[0] + y / 60) * 1e5) / 1e5, Math.round((airport[1] + x / 60 / k) * 1e5) / 1e5, Math.round(ft)];
-    const dir = (magnetic) => {
-        const a = ((magnetic + variation) * Math.PI) / 180;
-        return [Math.sin(a), Math.cos(a)];
-    };
-    return { to, back, dir };
+/** True azimuth (deg clockwise from north) for a leg using true indicator, station declination, or airport variation. */
+function trueAzimuth(courseDeg, courseIsTrue, navDecl, airportVar) {
+    const mv = courseIsTrue ? 0 : (navDecl ?? airportVar);
+    return ((courseDeg + mv) % 360 + 360) % 360;
+}
+function legEpistemic(r, started) {
+    switch (r.pt) {
+        case "CA":
+        case "VA":
+        case "FA":
+            return { status: "conditional", approx: true, reason: `${r.pt}: altitude-terminated climb depends on aircraft climb gradient and wind` };
+        case "FM":
+        case "VM":
+            return { status: "conditional", approx: true, reason: `${r.pt}: manual/ATC radar vectors termination` };
+        case "VI":
+        case "VD":
+        case "VR":
+            return { status: "conditional", approx: true, reason: `${r.pt}: heading-to-intercept/DME/radial ground track depends on wind` };
+        case "HA":
+            return { status: "conditional", approx: true, reason: "HA: altitude-terminated hold depends on climb performance and wind" };
+        case "HM":
+        case "HF":
+            if (r.dist.startsWith("T") || !r.dist) {
+                return { status: "conditional", approx: true, reason: `${r.pt}: time-coded holding pattern size depends on TAS and wind` };
+            }
+            return { status: "nominal", approx: false, reason: `${r.pt}: published hold leg length with nominal 1.0 NM turn radius` };
+        case "PI":
+            return { status: "conditional", approx: true, reason: "PI: procedure turn maneuver depends on airspeed, bank angle, and wind" };
+        case "DF":
+            return started
+                ? { status: "resolved", approx: false, reason: "" }
+                : { status: "conditional", approx: true, reason: "DF: unanchored direct-to-fix leg" };
+        default:
+            return { status: "resolved", approx: false, reason: "" };
+    }
 }
 /**
- * Walks legs into a path. Heights come from the constraints; between them the path runs straight, by distance flown,
- * so a climb or descent spreads over the legs between two constraints. Before the first constraint the path holds
- * `seed` (or the first constraint), after the last it holds the last.
+ * Walks legs into a WGS84 ellipsoidal 3D path with per-leg epistemic status spans.
+ * Heights come from constraints; between them altitude interpolates linearly by WGS84 ground distance.
  */
-export function walk(rows, g, start, seed) {
-    const xy = [];
+export function walkDetailed(rows, airportVar, start, seed) {
+    const ll = [];
     const fts = [];
-    let [x, y] = start ? g.to(start[0], start[1]) : [0, 0];
-    let known = start ? start[2] : null; // last height set, for climb legs
-    const go = (nx, ny, ft) => {
-        if (xy.length && Math.hypot(nx - x, ny - y) < 0.01) {
+    const spans = [];
+    const conditionalLegs = [];
+    let curLat = start ? start[0] : 0;
+    let curLon = start ? start[1] : 0;
+    let known = start ? start[2] : null;
+    const go = (nLat, nLon, ft) => {
+        if (ll.length && nm(curLat, curLon, nLat, nLon) < 0.01) {
             if (ft !== null)
                 fts[fts.length - 1] = ft;
         }
         else {
-            xy.push([nx, ny]);
+            ll.push([nLat, nLon]);
             fts.push(ft);
         }
-        [x, y] = [nx, ny];
+        curLat = nLat;
+        curLon = nLon;
         if (ft !== null)
             known = ft;
     };
     if (start)
-        go(x, y, start[2]);
+        go(start[0], start[1], start[2]);
     const toFix = (r, ft = r.ft) => {
-        const [fx, fy] = g.to(r.pos[0], r.pos[1]);
-        go(fx, fy, ft);
+        go(r.pos[0], r.pos[1], ft);
     };
-    const climb = (course, target) => {
-        const [dx, dy] = g.dir(course);
-        const run = Math.max((target - (known ?? target)) / CLIMB_FT_PER_NM, 0.5);
-        go(x + dx * run, y + dy * run, target);
+    const azOf = (r, crs = r.course) => trueAzimuth(crs, r.courseIsTrue, r.navDecl, airportVar);
+    const climb = (az, target) => {
+        const distNm = Math.max((target - (known ?? target)) / CLIMB_FT_PER_NM, 0.5);
+        const [la, lo] = geodesicDirect(curLat, curLon, az, distNm);
+        go(la, lo, target);
     };
-    const run = (course, n) => {
-        const [dx, dy] = g.dir(course);
-        go(x + dx * n, y + dy * n, null);
+    const run = (az, distNm) => {
+        const [la, lo] = geodesicDirect(curLat, curLon, az, distNm);
+        go(la, lo, null);
+    };
+    // WGS84 ellipsoidal racetrack hold from current fix (curLat, curLon)
+    const hold = (r) => {
+        const fixLat = curLat, fixLon = curLon;
+        const ft = r.ft ?? known;
+        const inAz = azOf(r);
+        const outAz = (inAz + 180) % 360;
+        const side = r.turn === "L" ? -90 : 90;
+        const perpAz = (inAz + side + 360) % 360;
+        const legNm = r.dist[0] === "T" ? (Number(r.dist.slice(1)) / 10) * HOLD_NM_PER_MIN : Number(r.dist) / 10 || HOLD_NM_PER_MIN;
+        const R = HOLD_RADIUS_NM;
+        // Outbound semicircle centered at 1 R perpendicular to inbound course from fix
+        const [c1Lat, c1Lon] = geodesicDirect(fixLat, fixLon, perpAz, R);
+        const startBearing1 = (perpAz + 180) % 360;
+        const dirSign = r.turn === "L" ? -1 : 1;
+        for (let i = 1; i <= 8; i++) {
+            const b = (startBearing1 + dirSign * (i / 8) * 180 + 360) % 360;
+            const [la, lo] = geodesicDirect(c1Lat, c1Lon, b, R);
+            go(la, lo, ft);
+        }
+        // Straight outbound leg
+        const [abeamLat, abeamLon] = geodesicDirect(curLat, curLon, outAz, legNm);
+        go(abeamLat, abeamLon, ft);
+        // Inbound semicircle back to inbound course
+        const [c2Lat, c2Lon] = geodesicDirect(abeamLat, abeamLon, (perpAz + 180) % 360, R);
+        for (let i = 1; i <= 8; i++) {
+            const b = (perpAz + dirSign * (i / 8) * 180 + 360) % 360;
+            const [la, lo] = geodesicDirect(c2Lat, c2Lon, b, R);
+            go(la, lo, ft);
+        }
+        go(fixLat, fixLon, ft);
+    };
+    // WGS84 ellipsoidal constant-radius arc (RF around r.center, or AF around r.dme/r.nav)
+    const arcAround = (center, end, turn, ft) => {
+        const dir = turn === "L" ? "L" : "R";
+        const arcPts = geodesicArcPoints(center[0], center[1], curLat, curLon, end[0], end[1], dir, 5);
+        for (let i = 1; i < arcPts.length - 1; i++)
+            go(arcPts[i][0], arcPts[i][1], null);
+        go(end[0], end[1], ft);
+    };
+    // WGS84 procedure turn from fix: outbound 2 NM, 45° leg 2 NM on published course, turn back, intercept inbound
+    const procedureTurn = (r) => {
+        if (r.course === null)
+            return;
+        const fixLat = curLat, fixLon = curLon;
+        const ft = r.ft ?? known;
+        const crsAz = azOf(r);
+        const inAz = ((r.turn === "L" ? crsAz - 45 : crsAz + 45) + 180 + 360) % 360;
+        const outAz = (inAz + 180) % 360;
+        const [aLat, aLon] = geodesicDirect(fixLat, fixLon, outAz, 2);
+        go(aLat, aLon, ft);
+        const [bLat, bLon] = geodesicDirect(aLat, aLon, crsAz, 2);
+        go(bLat, bLon, ft);
+        const sideAz = (crsAz + (r.turn === "R" ? 90 : -90) + 360) % 360;
+        const [oLat, oLon] = geodesicDirect(bLat, bLon, sideAz, 1);
+        go(oLat, oLon, ft);
+        const recipAz = (crsAz + 180) % 360;
+        const hit = geodesicRayIntersection(oLat, oLon, recipAz, fixLat, fixLon, outAz, true);
+        if (hit)
+            go(hit[0], hit[1], ft);
     };
     rows.forEach((r, i) => {
-        const started = xy.length > 0;
-        // A path that starts with a leg from a fix (FA, FC, FM, PI, holds) starts at that fix.
-        if (!started && r.pos && r.pt !== "VI" && r.pt !== "VA" && r.pt !== "CA" && r.pt !== "VM" && r.pt !== "VD")
+        const started = ll.length > 0;
+        const ep = legEpistemic(r, started);
+        if (ep.status === "conditional") {
+            conditionalLegs.push({
+                pathTerm: r.pt,
+                fix: r.fix || null,
+                courseDeg: r.course,
+                courseIsTrue: r.courseIsTrue,
+                alt: r.alt,
+                altFt: r.ft,
+                turn: r.turn === "L" || r.turn === "R" ? r.turn : null,
+                reason: ep.reason,
+            });
+        }
+        // A path that starts with a leg anchored at a fix starts there.
+        if (!started && r.pos && r.pt !== "VI" && r.pt !== "VA" && r.pt !== "CA" && r.pt !== "VM" && r.pt !== "VD" && r.pt !== "VR") {
             toFix(r);
+        }
+        const spanFrom = Math.max(0, ll.length - 1);
         switch (r.pt) {
             case "CA":
             case "VA":
-                if (r.course !== null && r.ft !== null)
-                    climb(r.course, r.ft);
-                return;
             case "FA":
-                // From the fix when the path starts there; after a runway, a fix far away is only the course's reference.
                 if (r.course !== null && r.ft !== null)
-                    climb(r.course, r.ft);
-                return;
+                    climb(azOf(r), r.ft);
+                break;
             case "FC": {
                 const d = tenths(r.dist);
                 if (started && r.pos)
                     toFix(r, null);
                 if (r.course !== null && d)
-                    run(r.course, d);
-                if (r.ft !== null)
+                    run(azOf(r), d);
+                if (r.ft !== null && fts.length)
                     fts[fts.length - 1] = r.ft;
-                return;
+                break;
             }
             case "VD":
-            case "CD": {
+            case "CD":
+            case "FD": {
                 const d = tenths(r.dist);
+                if (r.pt === "FD" && started && r.pos)
+                    toFix(r, null);
                 if (r.course === null || !d)
-                    return;
-                const [dx, dy] = g.dir(r.course);
-                let t = d;
-                if (r.nav) {
-                    // Out along the course until the navaid is that far away.
-                    const [nx, ny] = g.to(r.nav[0], r.nav[1]);
-                    const b = dx * (x - nx) + dy * (y - ny), c = (x - nx) ** 2 + (y - ny) ** 2 - d * d;
-                    const roots = b * b - c >= 0 ? [-b - Math.sqrt(b * b - c), -b + Math.sqrt(b * b - c)].filter((v) => v > 0.05) : [];
-                    t = roots.length ? Math.min(...roots) : 1;
+                    break;
+                const az = azOf(r);
+                const dmeCenter = r.dme ?? r.nav;
+                const hit = dmeCenter ? geodesicRayCircleIntersection(curLat, curLon, az, dmeCenter[0], dmeCenter[1], d) : null;
+                if (hit) {
+                    go(hit[0], hit[1], r.ft);
                 }
-                go(x + dx * t, y + dy * t, r.ft);
-                return;
+                else {
+                    const [la, lo] = geodesicDirect(curLat, curLon, az, dmeCenter ? 1 : d);
+                    go(la, lo, r.ft);
+                }
+                break;
+            }
+            case "CR":
+            case "VR": {
+                if (r.course === null || r.theta === null || !r.nav)
+                    break;
+                const az = azOf(r);
+                const radAz = trueAzimuth(r.theta, false, r.navDecl, airportVar);
+                const hit = geodesicRayIntersection(curLat, curLon, az, r.nav[0], r.nav[1], radAz, true);
+                if (hit)
+                    go(hit[0], hit[1], r.ft);
+                break;
             }
             case "VI":
             case "CI": {
-                // Heading to the next leg's course; without a forward crossing the next leg just goes direct.
                 const next = rows[i + 1];
                 if (r.course === null || !next?.pos || next.course === null)
-                    return;
-                const [dx, dy] = g.dir(r.course);
-                const [cx, cy] = g.dir(next.course);
-                const [fx, fy] = g.to(next.pos[0], next.pos[1]);
-                const det = dx * -cy - -cx * dy;
-                const t = Math.abs(det) < 1e-6 ? -1 : ((fx - x) * -cy - -cx * (fy - y)) / det;
-                if (t > 0)
-                    go(x + dx * t, y + dy * t, null);
-                return;
+                    break;
+                const az1 = azOf(r);
+                const az2 = azOf(next);
+                const hit = geodesicRayIntersection(curLat, curLon, az1, next.pos[0], next.pos[1], az2, false);
+                if (hit)
+                    go(hit[0], hit[1], null);
+                break;
             }
             case "VM":
             case "FM":
                 if (r.pt === "FM" && started && r.pos)
                     toFix(r);
                 if (r.course !== null)
-                    run(r.course, VECTORS_NM);
-                return;
+                    run(azOf(r), VECTORS_NM);
+                break;
             case "RF":
-                if (r.pos && r.center)
-                    arc(r);
+                if (r.pos && r.center && ll.length)
+                    arcAround(r.center, r.pos, r.turn, r.ft);
                 else if (r.pos)
                     toFix(r);
-                return;
+                break;
+            case "AF":
+                if (r.pos && (r.dme ?? r.nav) && ll.length)
+                    arcAround((r.dme ?? r.nav), r.pos, r.turn, r.ft);
+                else if (r.pos)
+                    toFix(r);
+                break;
             case "PI":
                 if (r.pos) {
-                    if (started)
+                    if (started) {
+                        const preSpanFrom = Math.max(0, ll.length - 1);
                         toFix(r);
+                        if (ll.length - 1 > preSpanFrom) {
+                            spans.push({ from: preSpanFrom, to: ll.length - 1, status: "resolved", pathTerm: "TF" });
+                        }
+                    }
+                    const piFrom = Math.max(0, ll.length - 1);
                     procedureTurn(r);
+                    if (ll.length - 1 > piFrom) {
+                        spans.push({ from: piFrom, to: ll.length - 1, status: "conditional", approx: true, pathTerm: "PI" });
+                    }
                 }
                 return;
             case "HM":
             case "HF":
             case "HA":
                 if (r.pos) {
-                    if (started)
+                    if (started) {
+                        const preSpanFrom = Math.max(0, ll.length - 1);
                         toFix(r);
+                        if (ll.length - 1 > preSpanFrom) {
+                            spans.push({ from: preSpanFrom, to: ll.length - 1, status: "resolved", pathTerm: "TF" });
+                        }
+                    }
+                    const hFrom = Math.max(0, ll.length - 1);
                     if (r.course !== null)
                         hold(r);
+                    if (ll.length - 1 > hFrom) {
+                        spans.push({ from: hFrom, to: ll.length - 1, status: ep.status, ...(ep.approx ? { approx: true } : {}), pathTerm: r.pt });
+                    }
                 }
                 return;
             default:
                 if (r.pos && started)
                     toFix(r);
         }
+        const spanTo = ll.length - 1;
+        if (spanTo > spanFrom) {
+            spans.push({
+                from: spanFrom,
+                to: spanTo,
+                status: ep.status,
+                ...(ep.approx ? { approx: true } : {}),
+                pathTerm: r.pt,
+            });
+        }
     });
-    // Heights between constraints, by distance flown.
+    // Heights between constraints, by exact WGS84 ground distance flown.
     const along = [0];
-    for (let i = 1; i < xy.length; i++)
-        along.push(along[i - 1] + Math.hypot(xy[i][0] - xy[i - 1][0], xy[i][1] - xy[i - 1][1]));
+    for (let i = 1; i < ll.length; i++)
+        along.push(along[i - 1] + nm(ll[i - 1][0], ll[i - 1][1], ll[i][0], ll[i][1]));
     const set = fts.map((f, i) => (f === null ? -1 : i)).filter((i) => i >= 0);
     const first = set.length ? fts[set[0]] : (seed ?? 0);
-    const out = xy.map(([px, py], i) => {
+    const pts = ll.map(([la, lo], i) => {
         let ft = fts[i];
         if (ft === null) {
             const before = set.filter((j) => j < i).pop(), after = set.find((j) => j > i);
@@ -227,87 +433,52 @@ export function walk(rows, g, start, seed) {
             else
                 ft = fts[before] + ((fts[after] - fts[before]) * (along[i] - along[before])) / (along[after] - along[before] || 1);
         }
-        return g.back(px, py, ft);
+        return [round5(la), round5(lo), Math.round(ft)];
     });
-    return out;
-    // Racetrack from the fix: turn past it, fly the outbound leg, turn back, fly inbound to it.
-    function hold(r) {
-        const [fx, fy] = [x, y];
-        const ft = r.ft ?? known;
-        const [dx, dy] = g.dir(r.course);
-        const side = r.turn === "L" ? -1 : 1;
-        const [rx, ry] = [dy * side, -dx * side]; // to the turn side of the inbound course
-        const legNm = r.dist[0] === "T" ? (Number(r.dist.slice(1)) / 10) * HOLD_NM_PER_MIN : Number(r.dist) / 10 || HOLD_NM_PER_MIN;
-        const R = HOLD_RADIUS_NM;
-        const semi = (cx, cy, sign) => {
-            for (let i = 1; i <= 8; i++) {
-                const a = (i / 8) * Math.PI;
-                go(cx + sign * (rx * R * (1 - Math.cos(a)) + dx * R * Math.sin(a)), cy + sign * (ry * R * (1 - Math.cos(a)) + dy * R * Math.sin(a)), ft);
-            }
-        };
-        semi(fx, fy, 1);
-        const [bx, by] = [fx + rx * 2 * R - dx * legNm, fy + ry * 2 * R - dy * legNm];
-        go(bx, by, ft);
-        semi(bx, by, -1);
-        go(fx, fy, ft);
-    }
-    // Radius to fix: around the center, in the leg's turn direction.
-    function arc(r) {
-        const [cx, cy] = g.to(r.center[0], r.center[1]);
-        const [ex, ey] = g.to(r.pos[0], r.pos[1]);
-        const a0 = Math.atan2(y - cy, x - cx), a1 = Math.atan2(ey - cy, ex - cx);
-        const r0 = Math.hypot(x - cx, y - cy), r1 = Math.hypot(ex - cx, ey - cy);
-        let sweep = a1 - a0;
-        // Right turns run clockwise on the map, which is a falling angle here.
-        if (r.turn === "R")
-            while (sweep > 0)
-                sweep -= 2 * Math.PI;
-        else
-            while (sweep < 0)
-                sweep += 2 * Math.PI;
-        const steps = Math.max(2, Math.ceil(Math.abs(sweep) / (Math.PI / 18)));
-        for (let i = 1; i < steps; i++) {
-            const a = a0 + (sweep * i) / steps, rr = r0 + ((r1 - r0) * i) / steps;
-            go(cx + rr * Math.cos(a), cy + rr * Math.sin(a), null);
-        }
-        go(ex, ey, r.ft);
-    }
-    // Procedure turn from the fix: outbound, the 45 degree leg on the record's course, a turn back, and in to the inbound
-    // course. The record's turn direction is the turn back, so the 45 degree turn went the other way.
-    function procedureTurn(r) {
-        if (r.course === null)
-            return;
-        const [fx, fy] = [x, y];
-        const ft = r.ft ?? known;
-        const inbound = g.dir((r.turn === "L" ? r.course - 45 : r.course + 45) + 180);
-        const [ax, ay] = [fx - inbound[0] * 2, fy - inbound[1] * 2];
-        go(ax, ay, ft);
-        const [dx, dy] = g.dir(r.course);
-        const [bx, by] = [ax + dx * 2, ay + dy * 2];
-        go(bx, by, ft);
-        const side = r.turn === "R" ? 1 : -1;
-        const [ox, oy] = [bx + dy * side, by - dx * side];
-        go(ox, oy, ft);
-        // Back on the reciprocal until the inbound course.
-        const det = -dx * -inbound[1] - -inbound[0] * -dy;
-        const t = Math.abs(det) < 1e-6 ? -1 : ((fx - ox) * -inbound[1] - -inbound[0] * (fy - oy)) / det;
-        if (t > 0)
-            go(ox - dx * t, oy - dy * t, ft);
-    }
+    return { pts, spans, conditionalLegs };
+}
+/** Compatibility wrapper returning only points. */
+export function walk(rows, airportVar, start, seed) {
+    return walkDetailed(rows, airportVar, start, seed).pts;
 }
 /** Liang-Barsky, piece by piece: the parts of a path inside the bounds, cut exactly at the edge. */
 export function clipPath(pts, b) {
+    return clipPathWithSpans(pts, undefined, b).map((c) => c.pts);
+}
+/** Bounds clipping that preserves per-segment epistemic status spans across every clipped sub-path. */
+function clipPathWithSpans(pts, spans, b) {
+    // Build per-edge metadata from spans
+    const edgeMeta = new Array(Math.max(0, pts.length - 1));
+    if (spans?.length) {
+        for (const s of spans) {
+            for (let e = Math.max(0, s.from); e < Math.min(pts.length - 1, s.to); e++)
+                edgeMeta[e] = s;
+        }
+    }
     const out = [];
-    let cur = [];
+    let curPts = [];
+    let curSpans = [];
     const lerp = (p, q, t) => [
-        Math.round((p[0] + (q[0] - p[0]) * t) * 1e5) / 1e5,
-        Math.round((p[1] + (q[1] - p[1]) * t) * 1e5) / 1e5,
+        round5(p[0] + (q[0] - p[0]) * t),
+        round5(p[1] + (q[1] - p[1]) * t),
         Math.round(p[2] + (q[2] - p[2]) * t),
     ];
+    const recordEdge = (fromIdx, toIdx, meta) => {
+        if (!meta || toIdx <= fromIdx)
+            return;
+        const prev = curSpans[curSpans.length - 1];
+        if (prev && prev.to === fromIdx && prev.status === meta.status && prev.approx === meta.approx && prev.pathTerm === meta.pathTerm) {
+            prev.to = toIdx;
+        }
+        else {
+            curSpans.push({ from: fromIdx, to: toIdx, status: meta.status, ...(meta.approx ? { approx: true } : {}), pathTerm: meta.pathTerm });
+        }
+    };
     const flush = () => {
-        if (cur.length >= 2)
-            out.push(cur);
-        cur = [];
+        if (curPts.length >= 2)
+            out.push(curSpans.length ? { pts: curPts, spans: curSpans } : { pts: curPts });
+        curPts = [];
+        curSpans = [];
     };
     for (let i = 0; i < pts.length - 1; i++) {
         const [p, q] = [pts[i], pts[i + 1]];
@@ -333,13 +504,16 @@ export function clipPath(pts, b) {
             continue;
         }
         const a = t0 === 0 ? p : lerp(p, q, t0), c = t1 === 1 ? q : lerp(p, q, t1);
-        if (!cur.length)
-            cur.push(a);
+        if (!curPts.length) {
+            curPts.push(a);
+        }
         else if (t0 > 0) {
             flush();
-            cur.push(a);
+            curPts.push(a);
         }
-        cur.push(c);
+        const fromIdx = curPts.length - 1;
+        curPts.push(c);
+        recordEdge(fromIdx, curPts.length - 1, edgeMeta[i]);
         if (t1 < 1)
             flush();
     }
@@ -352,13 +526,15 @@ const STAR_ROUTE = { enroute: "147F", common: "258M", runway: "369S" };
 export function parseProcedures(text, b) {
     const lines = text.split(/\r?\n/).filter((l) => l[0] === "S");
     const at = cifpPositions(lines);
+    const dmeAt = cifpDmePositions(lines);
+    const decls = cifpNavaidDeclinations(lines);
     const types = cifpWaypointTypes(lines);
     const inside = (lat, lon) => lat >= b.s && lat <= b.n && lon >= b.w && lon <= b.e;
     const airports = [];
     const procedures = [];
     const recs = new Map();
     for (const l of lines) {
-        if (l[4] !== "P")
+        if (l[4] !== "P" || l[5] === "N")
             continue;
         const id = l.slice(6, 10).trim();
         let r = recs.get(id);
@@ -382,9 +558,8 @@ export function parseProcedures(text, b) {
         // The airport itself, for the vectors legs that name it.
         at.set(`PA|${id}|${id}`, apt);
         const variation = (rec[51] === "W" ? -1 : 1) * (Number(rec.slice(52, 56)) / 10);
-        const g = grid(apt, variation);
         const runways = new Map(r.rwy.map((l) => [l.slice(13, 18).trim(), [coord(l.slice(32, 41)), coord(l.slice(41, 51)), Number(l.slice(66, 71)) || elev]]));
-        const mine = parse(id, r.procs, g, elev, runways, (l) => row(l, id, at, types), b, inside);
+        const mine = parse(id, r.procs, apt, variation, elev, runways, (l) => row(l, id, at, dmeAt, decls, types), b, inside);
         if (!mine.length)
             continue;
         procedures.push(...mine);
@@ -412,13 +587,14 @@ function departureEnd(rw, runways) {
     const other = runways.get(`RW${String(n).padStart(2, "0")}${{ L: "R", R: "L", C: "C" }[m[2]] ?? ""}`);
     return other ? [other[0], other[1], own[2]] : own;
 }
-function parse(airport, lines, g, elev, runways, toRow, b, inside) {
+function parse(airport, lines, apt, variation, elev, runways, toRow, b, inside) {
     const groups = new Map();
     for (const l of lines) {
         const key = `${l[12]}|${l.slice(13, 19).trim()}`;
         groups.set(key, [...(groups.get(key) ?? []), l]);
     }
     const out = [];
+    const aptPt = [round5(apt[0]), round5(apt[1]), Math.round(elev)];
     for (const [key, recs] of groups) {
         const [sub, id] = key.split("|");
         // Pieces in record order: route type and transition name.
@@ -440,21 +616,22 @@ function parse(airport, lines, g, elev, runways, toRow, b, inside) {
             if (m < 0)
                 continue;
             const finalRows = main.slice(0, m + 1), missedRows = main.slice(m + 1);
-            for (const p of all.filter((p) => p.type === "A"))
-                walked.push({ seg: "transition", rows: p.rows, pts: walk(p.rows, g, undefined, fallback), role: true });
-            const final = walk(finalRows, g, undefined, fallback);
-            walked.push({ seg: "final", rows: finalRows, pts: final, role: true });
-            if (final.length)
-                walked.push({ seg: "missed", rows: missedRows, pts: walk(missedRows, g, last(final)), role: false });
+            for (const p of all.filter((p) => p.type === "A")) {
+                const w = walkDetailed(p.rows, variation, undefined, fallback);
+                walked.push({ seg: "transition", rows: p.rows, pts: w.pts, spans: w.spans, role: true, conds: w.conditionalLegs });
+            }
+            const fin = walkDetailed(finalRows, variation, undefined, fallback);
+            walked.push({ seg: "final", rows: finalRows, pts: fin.pts, spans: fin.spans, role: true, conds: fin.conditionalLegs });
+            if (fin.pts.length) {
+                const mis = walkDetailed(missedRows, variation, last(fin.pts));
+                walked.push({ seg: "missed", rows: missedRows, pts: mis.pts, spans: mis.spans, role: false, conds: mis.conditionalLegs });
+            }
             const faf = finalRows.find((r) => r.role === "FAF" && r.pos);
             const map = finalRows[m];
             if (faf?.pos && map.pos) {
-                const [ax, ay] = g.to(faf.pos[0], faf.pos[1]), [bx, by] = g.to(map.pos[0], map.pos[1]);
-                const bearing = ((Math.atan2(bx - ax, by - ay) * 180) / Math.PI + 720) % 360;
-                // grid() turns magnetic into true; undo it for the course.
-                const variation = (Math.atan2(...g.dir(0)) * 180) / Math.PI;
-                course = map.course !== null ? Math.round(map.course) : Math.round((bearing - variation + 720) % 360);
-                fafToMap = Math.round(nm(faf.pos[0], faf.pos[1], map.pos[0], map.pos[1]) * 10) / 10;
+                const inv = geodesicInverse(faf.pos[0], faf.pos[1], map.pos[0], map.pos[1]);
+                course = map.course !== null ? Math.round(map.course) : Math.round(((inv.azimuth - variation) % 360 + 360) % 360);
+                fafToMap = Math.round(inv.nm * 10) / 10;
             }
             else if (map.course !== null)
                 course = Math.round(map.course);
@@ -472,76 +649,102 @@ function parse(airport, lines, g, elev, runways, toRow, b, inside) {
                     const start = departureEnd(n, runways);
                     if (!start)
                         continue;
-                    const pts = walk(p.rows, g, start);
-                    walked.push({ seg: "transition", rows: p.rows, pts, role: false });
-                    end ??= pts.length ? last(pts)[2] : undefined;
+                    const w = walkDetailed(p.rows, variation, start);
+                    walked.push({ seg: "transition", rows: p.rows, pts: w.pts, spans: w.spans, role: false, conds: w.conditionalLegs });
+                    end ??= w.pts.length ? last(w.pts)[2] : undefined;
                 }
             }
             for (const p of all.filter((p) => SID_ROUTE.common.includes(p.type))) {
-                // A common route that starts with a heading leg starts at the airport.
-                const start = p.rows[0]?.pos ? undefined : [...g.back(0, 0, elev)];
-                const pts = walk(p.rows, g, start, end ?? fallback);
-                walked.push({ seg: "common", rows: p.rows, pts, role: false });
-                if (pts.length)
-                    end = last(pts)[2];
+                const start = p.rows[0]?.pos ? undefined : aptPt;
+                const w = walkDetailed(p.rows, variation, start, end ?? fallback);
+                walked.push({ seg: "common", rows: p.rows, pts: w.pts, spans: w.spans, role: false, conds: w.conditionalLegs });
+                if (w.pts.length)
+                    end = last(w.pts)[2];
             }
-            for (const p of all.filter((p) => SID_ROUTE.enroute.includes(p.type)))
-                walked.push({ seg: "transition", rows: p.rows, pts: walk(p.rows, g, undefined, end ?? fallback), role: false });
-            // Many departures from the satellite fields start with radar vectors to the first fix, which the CIFP doesn't
-            // code: nothing would leave the airport. Join the field to where the coded route starts, climbing from the field.
-            const fromField = walked.some((w) => w.pts.length && Math.hypot(...g.to(w.pts[0][0], w.pts[0][1])) < 1.5);
+            for (const p of all.filter((p) => SID_ROUTE.enroute.includes(p.type))) {
+                const w = walkDetailed(p.rows, variation, undefined, end ?? fallback);
+                walked.push({ seg: "transition", rows: p.rows, pts: w.pts, spans: w.spans, role: false, conds: w.conditionalLegs });
+            }
+            // Join satellite departures that start with radar vectors to their first coded fix.
+            const fromField = walked.some((w) => w.pts.length && nm(apt[0], apt[1], w.pts[0][0], w.pts[0][1]) < 1.5);
             const first = walked.find((w) => w.seg === "common" && w.pts.length) ?? walked.find((w) => w.pts.length);
-            if (!fromField && first)
-                walked.unshift({ seg: "vectors", rows: [], pts: [g.back(0, 0, elev), first.pts[0]], role: false });
+            if (!fromField && first) {
+                walked.unshift({
+                    seg: "vectors",
+                    rows: [],
+                    pts: [aptPt, first.pts[0]],
+                    role: false,
+                    status: "conditional",
+                    approx: true,
+                    conds: [{ pathTerm: "VM", reason: "Radar vectors from departure airport to initial coded fix" }],
+                });
+            }
         }
         else {
             // Arrivals: enroute transitions, the common route, then the runway transitions.
             let end;
-            for (const p of all.filter((p) => STAR_ROUTE.enroute.includes(p.type)))
-                walked.push({ seg: "transition", rows: p.rows, pts: walk(p.rows, g, undefined, fallback), role: false });
+            for (const p of all.filter((p) => STAR_ROUTE.enroute.includes(p.type))) {
+                const w = walkDetailed(p.rows, variation, undefined, fallback);
+                walked.push({ seg: "transition", rows: p.rows, pts: w.pts, spans: w.spans, role: false, conds: w.conditionalLegs });
+            }
             const enrouteEnd = walked.map((w) => w.pts).filter((p) => p.length).map((p) => last(p)[2])[0];
             for (const p of all.filter((p) => STAR_ROUTE.common.includes(p.type))) {
-                const pts = walk(p.rows, g, undefined, enrouteEnd ?? fallback);
-                walked.push({ seg: "common", rows: p.rows, pts, role: false });
-                if (pts.length)
-                    end = last(pts)[2];
+                const w = walkDetailed(p.rows, variation, undefined, enrouteEnd ?? fallback);
+                walked.push({ seg: "common", rows: p.rows, pts: w.pts, spans: w.spans, role: false, conds: w.conditionalLegs });
+                if (w.pts.length)
+                    end = last(w.pts)[2];
             }
             const runwayWalked = [];
             for (const p of all.filter((p) => STAR_ROUTE.runway.includes(p.type))) {
-                const pts = walk(p.rows, g, undefined, end ?? enrouteEnd ?? fallback);
-                walked.push({ seg: "transition", rows: p.rows, pts, role: false });
-                if (pts.length)
-                    runwayWalked.push(pts);
+                const w = walkDetailed(p.rows, variation, undefined, end ?? enrouteEnd ?? fallback);
+                walked.push({ seg: "transition", rows: p.rows, pts: w.pts, spans: w.spans, role: false, conds: w.conditionalLegs });
+                if (w.pts.length)
+                    runwayWalked.push(w.pts);
             }
-            // An arrival ends at a fix or in vectors, usually miles out. Join each place it ends to the field, down to the
-            // field: the runway transitions where there are any, else the common route, else the enroute transitions.
             const common = walked.filter((w) => w.seg === "common" && w.pts.length).map((w) => w.pts);
             const ends = (runwayWalked.length ? runwayWalked : common.length ? common : walked.filter((w) => w.pts.length).map((w) => w.pts)).map(last);
             const joined = [];
             for (const e of ends) {
-                if (Math.hypot(...g.to(e[0], e[1])) < 1.5 || joined.some((j) => Math.hypot(...g.to(j[0], j[1]).map((v, i) => v - g.to(e[0], e[1])[i])) < 0.1))
+                if (nm(apt[0], apt[1], e[0], e[1]) < 1.5 || joined.some((j) => nm(j[0], j[1], e[0], e[1]) < 0.1))
                     continue;
                 joined.push(e);
-                walked.push({ seg: "vectors", rows: [], pts: [e, g.back(0, 0, elev)], role: false });
+                walked.push({
+                    seg: "vectors",
+                    rows: [],
+                    pts: [e, aptPt],
+                    role: false,
+                    status: "conditional",
+                    approx: true,
+                    conds: [{ pathTerm: "VM", reason: "Radar vectors from arrival terminus to airport" }],
+                });
             }
         }
         // Cut to the chart; fixes on the chart take their height from the nearest point drawn.
         const paths = [];
         const fixes = new Map();
+        const conditionalLegs = [];
         const rank = { final: 0, common: 1, transition: 2, missed: 3, vectors: 4 };
         for (const w of walked) {
-            const cut = clipPath(w.pts, b);
-            paths.push(...cut.map((pts) => ({ seg: w.seg, pts })));
-            const drawn = cut.flat();
+            for (const c of w.conds)
+                conditionalLegs.push({ seg: w.seg, ...c });
+            const cut = clipPathWithSpans(w.pts, w.spans, b);
+            for (const piece of cut) {
+                paths.push({
+                    seg: w.seg,
+                    pts: piece.pts,
+                    ...(w.status ? { status: w.status } : {}),
+                    ...(w.approx ? { approx: true } : {}),
+                    ...(piece.spans?.length ? { spans: piece.spans } : {}),
+                });
+            }
+            const drawn = cut.flatMap((c) => c.pts);
             if (!drawn.length)
                 continue;
             for (const r of w.rows) {
-                // A vectors leg names the airport only as where the vectors lead.
                 if (!r.pos || r.pt === "VM" || !inside(r.pos[0], r.pos[1]))
                     continue;
                 const near = drawn.reduce((best, p) => (Math.hypot(p[0] - r.pos[0], p[1] - r.pos[1]) < Math.hypot(best[0] - r.pos[0], best[1] - r.pos[1]) ? p : best));
                 const old = fixes.get(r.fix);
-                // The final's role and altitude win over the same fix on a transition or in a hold.
                 if (old && rank[old.seg] <= rank[w.seg] && !(old.alt === null && r.alt))
                     continue;
                 fixes.set(r.fix, { name: r.fix, lat: r.pos[0], lon: r.pos[1], ft: near[2], alt: r.alt, role: w.role ? r.role : null, seg: w.seg, kind: r.kind, speed: r.speed });
@@ -549,7 +752,17 @@ function parse(airport, lines, g, elev, runways, toRow, b, inside) {
         }
         if (!paths.length || (sub === "F" && !paths.some((p) => p.seg === "final")))
             continue;
-        out.push({ airport, type: sub === "F" ? "IAP" : sub === "D" ? "SID" : "STAR", name: sub === "F" ? approachName(id) : id, paths, fixes: [...fixes.values()], course, glidepath, fafToMap });
+        out.push({
+            airport,
+            type: sub === "F" ? "IAP" : sub === "D" ? "SID" : "STAR",
+            name: sub === "F" ? approachName(id) : id,
+            paths,
+            fixes: [...fixes.values()],
+            course,
+            glidepath,
+            fafToMap,
+            ...(conditionalLegs.length ? { conditionalLegs } : {}),
+        });
     }
     return out.sort((a, c) => a.type.localeCompare(c.type) || a.name.localeCompare(c.name));
 }

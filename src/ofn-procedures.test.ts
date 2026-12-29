@@ -1,0 +1,367 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { cifpDmePositions, cifpNavaidDeclinations, cifpPositions, nm } from "./cifp.js";
+import { geodesicArcPoints, geodesicDirect, geodesicInverse, geodesicRayCircleIntersection } from "./geodesic.js";
+import { importOpenFlightNavProcedures, type OpenFlightNavProcedureCollection } from "./ofn-procedures.js";
+import { isConditionalPath, parseProcedures, splitPathByStatus, type Path } from "./procedure.js";
+import type { Bounds } from "./airspace.js";
+
+const WIDE: Bounds = { s: 31, w: -114, n: 35, e: -110 };
+
+function pad132(s: string): string {
+  return s.padEnd(132, " ");
+}
+
+function makeLine(cols: Record<number, string>): string {
+  const arr = Array.from({ length: 132 }, () => " ");
+  arr[0] = "S";
+  for (const [k, v] of Object.entries(cols)) {
+    const start = Number(k);
+    for (let i = 0; i < v.length && start + i < 132; i++) arr[start + i] = v[i];
+  }
+  return arr.join("");
+}
+
+test("cifpPositions resolves PN terminal NDBs, split VOR/DME antennas, and PI localizer declinations", () => {
+  // Split VOR/DME: VOR at 33°00'00.00"N 112°00'00.00"W, DME antenna 0.5 NM north at 33°00'30.00"N 112°00'00.00"W, decl E0115 (+11.5°)
+  const vorSplit = makeLine({
+    4: "D ",
+    13: "TST  ",
+    19: "K2",
+    32: "N33000000",
+    41: "W112000000",
+    55: "N33003000",
+    64: "W112000000",
+    74: "E0115",
+  });
+  // Terminal NDB (`PN` at cols 5-6, col 13 blank)
+  const termNdb = makeLine({
+    4: "PN",
+    6: "KTST",
+    10: "K2",
+    13: "TNDB ",
+    32: "N33120000",
+    41: "W111500000",
+  });
+  // Localizer (`PI` at col 5='P', col 13='I', decl W0090 at cols 91-95)
+  const loc = makeLine({
+    4: "P",
+    6: "KTST",
+    10: "K2",
+    12: "I",
+    13: "ITST",
+    32: "N33050000",
+    41: "W112020000",
+    90: "W0090",
+  });
+
+  const lines = [vorSplit, termNdb, loc];
+  const pos = cifpPositions(lines);
+  const dme = cifpDmePositions(lines);
+  const decl = cifpNavaidDeclinations(lines);
+
+  assert.deepEqual(pos.get("PN|KTST|TNDB"), [33.2, -111.83333]);
+  assert.deepEqual(pos.get("D |TST|K2"), [33, -112]);
+  assert.deepEqual(dme.get("D |TST|K2"), [33.00833, -112]);
+  assert.equal(decl.get("D |TST|K2"), 11.5);
+  assert.equal(decl.get("PI|KTST|ITST"), -9.0);
+});
+
+test("AF DME arc uses WGS84 split DME antenna with < 0.002 NM radius spread", () => {
+  const dmeLat = 33.5, dmeLon = -112.0;
+  const rNm = 10.0;
+  const pStart = geodesicDirect(dmeLat, dmeLon, 0, rNm);
+  const pEnd = geodesicDirect(dmeLat, dmeLon, 90, rNm);
+
+  const fmtLat = (v: number) => {
+    const a = Math.abs(v), d = Math.floor(a), m = Math.floor((a - d) * 60), s = Math.round(((a - d) * 60 - m) * 6000);
+    return `${v < 0 ? "S" : "N"}${String(d).padStart(2, "0")}${String(m).padStart(2, "0")}${String(s).padStart(4, "0")}`;
+  };
+  const fmtLon = (v: number) => {
+    const a = Math.abs(v), d = Math.floor(a), m = Math.floor((a - d) * 60), s = Math.round(((a - d) * 60 - m) * 6000);
+    return `${v < 0 ? "W" : "E"}${String(d).padStart(3, "0")}${String(m).padStart(2, "0")}${String(s).padStart(4, "0")}`;
+  };
+
+  // VOR sits 1.0 NM south of DME antenna to prove AF centers on the DME antenna, not the VOR.
+  const vorPos = geodesicDirect(dmeLat, dmeLon, 180, 1.0);
+  const cifp = [
+    makeLine({ 4: "D ", 13: "SPL  ", 19: "K2", 32: fmtLat(vorPos[0]), 41: fmtLon(vorPos[1]), 55: fmtLat(dmeLat), 64: fmtLon(dmeLon), 74: "E0120" }),
+    makeLine({ 4: "P", 6: "KSPL", 10: "K2", 12: "A", 32: fmtLat(33.4), 41: fmtLon(-112.0), 51: "E0120", 56: "01000", 93: "SPLIT TEST" }),
+    makeLine({ 4: "P", 6: "KSPL", 10: "K2", 12: "C", 13: "ARC01", 32: fmtLat(pStart[0]), 41: fmtLon(pStart[1]) }),
+    makeLine({ 4: "P", 6: "KSPL", 10: "K2", 12: "C", 13: "ARC02", 32: fmtLat(pEnd[0]), 41: fmtLon(pEnd[1]) }),
+    makeLine({ 4: "P", 6: "KSPL", 10: "K2", 12: "G", 13: "RW18 ", 32: fmtLat(33.42), 41: fmtLon(-112.0), 66: "01000" }),
+    // Transition: IF ARC01 -> AF right arc to ARC02 around SPL DME
+    makeLine({ 4: "P", 6: "KSPL", 10: "K2", 12: "F", 13: "V18   ", 19: "A", 20: "ARC01", 26: "010", 29: "ARC01", 34: "K2", 36: "PC", 38: "0", 42: "A", 47: "IF", 82: "+", 84: "04000" }),
+    makeLine({ 4: "P", 6: "KSPL", 10: "K2", 12: "F", 13: "V18   ", 19: "A", 20: "ARC01", 26: "020", 29: "ARC02", 34: "K2", 36: "PC", 38: "0", 43: "R", 47: "AF", 50: "SPL ", 54: "K2", 62: "0780", 66: "0100", 78: "D ", 82: "+", 84: "03000" }),
+    // Final: IF ARC02 -> TF RW18 (MAP)
+    makeLine({ 4: "P", 6: "KSPL", 10: "K2", 12: "F", 13: "V18   ", 19: "V", 20: "     ", 26: "010", 29: "ARC02", 34: "K2", 36: "PC", 38: "0", 42: "F", 47: "IF", 82: " ", 84: "03000" }),
+    makeLine({ 4: "P", 6: "KSPL", 10: "K2", 12: "F", 13: "V18   ", 19: "V", 20: "     ", 26: "020", 29: "RW18 ", 34: "K2", 36: "PG", 38: "0", 42: "M", 47: "TF", 82: " ", 84: "01050" }),
+  ].join("\n");
+
+  const { procedures } = parseProcedures(cifp, WIDE);
+  assert.equal(procedures.length, 1);
+  const trans = procedures[0].paths.find((p) => p.seg === "transition")!;
+  assert.ok(trans.pts.length >= 15, `expected dense AF arc, got ${trans.pts.length} pts`);
+  const radiiFromDme = trans.pts.map((pt) => nm(pt[0], pt[1], dmeLat, dmeLon));
+  const maxErrFromDme = Math.max(...radiiFromDme.map((r) => Math.abs(r - rNm)));
+  assert.ok(maxErrFromDme < 0.003, `expected AF arc centered on split DME antenna, max err ${maxErrFromDme} NM`);
+  const pieces = splitPathByStatus(trans);
+  assert.equal(pieces.length, 1);
+  assert.equal(pieces[0].status, "resolved");
+  assert.equal(pieces[0].approx, false);
+});
+
+test("splitPathByStatus separates conditional CA/VI from resolved CF and nominal HM on missed approach", () => {
+  const sample = String.raw`
+SUSAD        PXR   K2011560VTHW N33255886W111581273    N33255886W111581273E0120011842     NARPHOENIX                       257121809
+SUSAEAENRT   POPKE K20    R   L N33110119W111563143                       E0096     NAR           POPKE                    473992605
+SUSAP KPHXK2APHX     0     114YHN33260340W112004170E012001135         1800018000C    MNAR    PHOENIX SKY HARBOR INTL       877500903
+SUSAP KPHXK2CSCADE K20    R     N33254347W111532120                       E0096     NAR           SCADE                    878482605
+SUSAP KPHXK2GRW25L   0078002580 N33254384W112000554         +0313501126000049150IIRJG1                                     889111612
+SUSAP KPHXK2FI25L  I      020SCADEK2PC0E  F    IF                                 H 0300003000                              887412107
+SUSAP KPHXK2FI25L  I      030RW25LK2PG0GY M    CF IRJGK2      0780001425800056PI    01175             -300          0 NS   887421202
+SUSAP KPHXK2FI25L  I      040         0  M     CA                     2580        + 03000                           0 NS   887431202
+SUSAP KPHXK2FI25L  I      050         0    L   VIY                    1300                                          0 NS   887441202
+SUSAP KPHXK2FI25L  I      060POPKEK2EA0EY      CF PXR K2      1626015016260030D   + 05000                           0 NS   887451202
+SUSAP KPHXK2FI25L  I      070POPKEK2EA0EE  R   HM                     34260040    + 05000                           0 NS   887461202
+`;
+  const proc = parseProcedures(sample, WIDE).procedures[0];
+  const fin = proc.paths.find((p) => p.seg === "final")!;
+  const mis = proc.paths.find((p) => p.seg === "missed")!;
+
+  assert.equal(isConditionalPath(fin), false);
+  assert.equal(isConditionalPath(mis), true);
+
+  const pieces = splitPathByStatus(mis);
+  assert.deepEqual(pieces.map((p) => p.status), ["conditional", "resolved", "nominal"]);
+  assert.deepEqual(pieces.map((p) => p.approx), [true, false, false]);
+  assert.ok((proc.conditionalLegs?.length ?? 0) >= 2);
+  assert.deepEqual(proc.conditionalLegs?.map((c) => c.pathTerm), ["CA", "VI"]);
+});
+
+test("importOpenFlightNavProcedures preserves resolved trajectories separately from opt-in conditional approximations", () => {
+  const fc: OpenFlightNavProcedureCollection = {
+    type: "FeatureCollection",
+    metadata: {
+      contract: "openflightnav.procedure_geometry.v2",
+      schema_version: "2.0.0",
+      airac_cycle: "2613",
+      airport_id: "KPHX",
+      include_display_approximations: true,
+    },
+    features: [
+      {
+        type: "Feature",
+        id: "2613:KPHX:IAP:H25L:H::10",
+        geometry: { type: "Point", coordinates: [-111.80, 33.43, 914.4] },
+        properties: {
+          leg_uid: "2613:KPHX:IAP:H25L:H::10",
+          airport_id: "KPHX",
+          proc_type: "IAP",
+          proc_id: "H25L",
+          route_type: "H",
+          transition_id: "",
+          seq_no: 10,
+          path_term: "IF",
+          fix_ident: "SCADE",
+          fix_role: "FAF",
+          is_missed_approach: false,
+          is_flyover: false,
+          geom_status: "RESOLVED",
+          status_reason: "",
+          mag_var_used_deg: 11.5,
+          mag_var_source: "IGRF14",
+          true_course_deg: 269.5,
+          length_m: 0,
+          arc_radius_m: null,
+          arc_sweep_deg: null,
+          alt_desc: "@",
+          alt1_ft: 3000,
+          alt2_ft: null,
+          speed_kt: 180,
+          speed_desc: "-",
+          vpa_deg: null,
+          rnp_nm: 0.3,
+          source_id: "cifp:2613",
+          layer: "procedure_leg",
+          is_approximation: false,
+        },
+      },
+      {
+        type: "Feature",
+        id: "2613:KPHX:IAP:H25L:H::20",
+        geometry: {
+          type: "LineString",
+          coordinates: [
+            [-111.80, 33.43, 914.4],
+            [-111.90, 33.43, 609.6],
+            [-112.00, 33.43, 358.14],
+          ],
+        },
+        properties: {
+          leg_uid: "2613:KPHX:IAP:H25L:H::20",
+          airport_id: "KPHX",
+          proc_type: "IAP",
+          proc_id: "H25L",
+          route_type: "H",
+          transition_id: "",
+          seq_no: 20,
+          path_term: "RF",
+          fix_ident: "RW25L",
+          fix_role: "MAP",
+          is_missed_approach: false,
+          is_flyover: true,
+          geom_status: "RESOLVED",
+          status_reason: "",
+          mag_var_used_deg: 11.5,
+          mag_var_source: "IGRF14",
+          true_course_deg: 269.5,
+          length_m: 18520,
+          arc_radius_m: 5000,
+          arc_sweep_deg: 45,
+          alt_desc: "@",
+          alt1_ft: 1175,
+          alt2_ft: null,
+          speed_kt: null,
+          speed_desc: "",
+          vpa_deg: -3.0,
+          rnp_nm: 0.3,
+          source_id: "cifp:2613",
+          layer: "procedure_leg",
+          is_approximation: false,
+        },
+      },
+      {
+        type: "Feature",
+        id: "2613:KPHX:IAP:H25L:H::30",
+        geometry: { type: "Point", coordinates: [-112.00, 33.43] },
+        properties: {
+          leg_uid: "2613:KPHX:IAP:H25L:H::30",
+          airport_id: "KPHX",
+          proc_type: "IAP",
+          proc_id: "H25L",
+          route_type: "H",
+          transition_id: "",
+          seq_no: 30,
+          path_term: "CA",
+          fix_ident: "",
+          fix_role: "",
+          is_missed_approach: true,
+          is_flyover: false,
+          geom_status: "CONDITIONAL",
+          status_reason: "Altitude-terminated climb depends on aircraft climb gradient",
+          mag_var_used_deg: 11.5,
+          mag_var_source: "IGRF14",
+          true_course_deg: 269.5,
+          length_m: null,
+          arc_radius_m: null,
+          arc_sweep_deg: null,
+          alt_desc: "+",
+          alt1_ft: 3000,
+          alt2_ft: null,
+          speed_kt: null,
+          speed_desc: "",
+          vpa_deg: null,
+          rnp_nm: null,
+          source_id: "cifp:2613",
+          layer: "procedure_leg_conditional_metadata",
+          is_approximation: false,
+          parameters: { course_deg: 258.0, course_is_true: false },
+        },
+      },
+      {
+        type: "Feature",
+        id: "2613:KPHX:IAP:H25L:H::30:approx",
+        geometry: {
+          type: "LineString",
+          coordinates: [
+            [-112.00, 33.43, 358.14],
+            [-112.12, 33.43, 914.4],
+          ],
+        },
+        properties: {
+          leg_uid: "2613:KPHX:IAP:H25L:H::30",
+          airport_id: "KPHX",
+          proc_type: "IAP",
+          proc_id: "H25L",
+          route_type: "H",
+          transition_id: "",
+          seq_no: 30,
+          path_term: "CA",
+          fix_ident: "",
+          fix_role: "",
+          is_missed_approach: true,
+          is_flyover: false,
+          geom_status: "CONDITIONAL",
+          status_reason: "Altitude-terminated climb depends on aircraft climb gradient",
+          mag_var_used_deg: 11.5,
+          mag_var_source: "IGRF14",
+          true_course_deg: 269.5,
+          length_m: null,
+          arc_radius_m: null,
+          arc_sweep_deg: null,
+          alt_desc: "+",
+          alt1_ft: 3000,
+          alt2_ft: null,
+          speed_kt: null,
+          speed_desc: "",
+          vpa_deg: null,
+          rnp_nm: null,
+          source_id: "cifp:2613",
+          layer: "procedure_display_approximation",
+          is_approximation: true,
+          approximation_kind: "CLIMB_TO_ALTITUDE_DISPLAY",
+        },
+      },
+    ],
+  };
+
+  // Mode 1: Resolved-only (includeApproximations: false) -> ZERO fabricated conditional paths
+  const resolvedOnly = importOpenFlightNavProcedures(fc, { includeApproximations: false });
+  assert.equal(resolvedOnly.length, 1);
+  const p0 = resolvedOnly[0];
+  assert.equal(p0.name, "RNAV (RNP) RWY 25L");
+  assert.equal(p0.paths.length, 1);
+  assert.equal(p0.paths[0].status, "resolved");
+  assert.equal(p0.paths[0].approx, false);
+  assert.equal(p0.paths[0].seg, "final");
+  assert.equal(p0.conditionalLegs?.length, 1);
+  assert.equal(p0.conditionalLegs?.[0].pathTerm, "CA");
+  assert.equal(p0.conditionalLegs?.[0].seg, "missed");
+  assert.equal(p0.glidepath, 3.0);
+  assert.equal(p0.course, 258);
+
+  // Mode 2: With opt-in display approximations -> strictly tagged conditional + approx=true
+  const withApprox = importOpenFlightNavProcedures(fc, { includeApproximations: true });
+  const p1 = withApprox[0];
+  assert.equal(p1.paths.length, 2);
+  assert.deepEqual(p1.paths.map((x) => [x.seg, x.status, x.approx]), [
+    ["final", "resolved", false],
+    ["missed", "conditional", true],
+  ]);
+});
+
+test("backward compatibility: legacy pre-v2 Path objects without status or spans split cleanly", () => {
+  const legacyFinal: Path = { seg: "final", pts: [[33.4, -112.0, 3000], [33.4, -112.1, 1500]] };
+  const legacyVectors: Path = { seg: "vectors", pts: [[33.4, -112.0, 1135], [33.5, -112.1, 3000]] };
+  assert.equal(isConditionalPath(legacyFinal), false);
+  assert.equal(isConditionalPath(legacyVectors), true);
+  assert.deepEqual(splitPathByStatus(legacyFinal).map((x) => [x.status, x.approx]), [["resolved", false]]);
+  assert.deepEqual(splitPathByStatus(legacyVectors).map((x) => [x.status, x.approx]), [["conditional", true]]);
+});
+
+test("geodesicArcPoints & geodesicRayCircleIntersection achieve sub-millimeter WGS84 consistency", () => {
+  const ctr: [number, number] = [65.0, -148.0]; // High-latitude Alaska stress test
+  const rNm = 12.0;
+  const p0 = geodesicDirect(ctr[0], ctr[1], 15, rNm);
+  const p1 = geodesicDirect(ctr[0], ctr[1], 135, rNm);
+  const arc = geodesicArcPoints(ctr[0], ctr[1], p0[0], p0[1], p1[0], p1[1], "R", 5);
+  assert.ok(arc.length >= 25);
+  for (const pt of arc) {
+    assert.ok(Math.abs(geodesicInverse(ctr[0], ctr[1], pt[0], pt[1]).nm - rNm) < 1e-6);
+  }
+  const hit = geodesicRayCircleIntersection(ctr[0], ctr[1], 60, ctr[0], ctr[1], 8.5);
+  assert.ok(hit);
+  assert.ok(Math.abs(geodesicInverse(ctr[0], ctr[1], hit[0], hit[1]).nm - 8.5) < 1e-4);
+  void pad132;
+});

@@ -135,3 +135,131 @@ export function geodesicInverse(lat1: number, lon1: number, lat2: number, lon2: 
 /** Exact WGS84 ellipsoidal distance in nautical miles. */
 export const geodesicNm = (lat1: number, lon1: number, lat2: number, lon2: number): number =>
   geodesicInverse(lat1, lon1, lat2, lon2).nm;
+
+/**
+ * Sample a WGS84 ellipsoidal arc around `(centerLat, centerLon)` from `(startLat, startLon)` to
+ * `(endLat, endLon)` turning in `turnDir` ("R" = clockwise, "L" = counter-clockwise).
+ * Linearly blends radius from start to end if they differ slightly, matching OpenFlightNav v2.
+ */
+export function geodesicArcPoints(
+  centerLat: number,
+  centerLon: number,
+  startLat: number,
+  startLon: number,
+  endLat: number,
+  endLon: number,
+  turnDir: "L" | "R",
+  maxStepDeg = 5,
+): [lat: number, lon: number][] {
+  const s0 = geodesicInverse(centerLat, centerLon, startLat, startLon);
+  const s1 = geodesicInverse(centerLat, centerLon, endLat, endLon);
+  if (s0.nm < 1e-6 || s1.nm < 1e-6) return [[startLat, startLon], [endLat, endLon]];
+  let sweep = s1.azimuth - s0.azimuth;
+  if (turnDir === "R") {
+    while (sweep <= 0) sweep += 360;
+    if (sweep > 359.999) sweep -= 360;
+  } else {
+    while (sweep >= 0) sweep -= 360;
+    if (sweep < -359.999) sweep += 360;
+  }
+  const steps = Math.max(2, Math.ceil(Math.abs(sweep) / Math.max(1, maxStepDeg)));
+  const out: [number, number][] = [[startLat, startLon]];
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const az = (s0.azimuth + sweep * t + 360) % 360;
+    const rNm = s0.nm + (s1.nm - s0.nm) * t;
+    out.push(geodesicDirect(centerLat, centerLon, az, rNm));
+  }
+  out.push([endLat, endLon]);
+  return out;
+}
+
+/**
+ * Forward intersection of two WGS84 geodesic rays:
+ * ray 1 from `(lat1, lon1)` along `az1Deg` (true), ray 2 from `(lat2, lon2)` along `az2Deg` (true).
+ * `requireForward2` defaults to true; set false when intersecting an infinite inbound course line into a fix.
+ */
+export function geodesicRayIntersection(
+  lat1: number,
+  lon1: number,
+  az1Deg: number,
+  lat2: number,
+  lon2: number,
+  az2Deg: number,
+  requireForward2 = true,
+  maxDistNm = 200,
+): [lat: number, lon: number] | null {
+  let refLat = (lat1 + lat2) / 2;
+  let refLon = (lon1 + lon2) / 2;
+  let cur: [number, number] | null = null;
+  for (let iter = 0; iter < 5; iter++) {
+    const cosLat = Math.max(1e-6, Math.cos(refLat * RAD));
+    const toXY = (la: number, lo: number): [number, number] => {
+      let dl = lo - refLon;
+      if (dl > 180) dl -= 360;
+      else if (dl < -180) dl += 360;
+      return [dl * 60 * cosLat, (la - refLat) * 60];
+    };
+    const [x1, y1] = toXY(lat1, lon1);
+    const [x2, y2] = toXY(lat2, lon2);
+    const a1 = az1Deg * RAD, a2 = az2Deg * RAD;
+    const dx1 = Math.sin(a1), dy1 = Math.cos(a1);
+    const dx2 = Math.sin(a2), dy2 = Math.cos(a2);
+    const det = dx1 * -dy2 - -dx2 * dy1;
+    if (Math.abs(det) < 1e-6) return null;
+    const t1 = ((x2 - x1) * -dy2 - -dx2 * (y2 - y1)) / det;
+    const t2 = (dx1 * (y2 - y1) - (x2 - x1) * dy1) / det;
+    if (t1 <= 0.01 || t1 > maxDistNm) return null;
+    if (requireForward2 && (t2 <= 0.01 || t2 > maxDistNm)) return null;
+    if (!requireForward2 && Math.abs(t2) > maxDistNm) return null;
+    const p1 = geodesicDirect(lat1, lon1, az1Deg, t1);
+    cur = p1;
+    refLat = p1[0];
+    refLon = p1[1];
+  }
+  return cur;
+}
+
+/**
+ * First forward intersection (dist > 0.02 NM) of a WGS84 geodesic ray from `(startLat, startLon)`
+ * along true azimuth `azDeg` with a constant-radius WGS84 circle of radius `radiusNm` around
+ * `(centerLat, centerLon)`. Used for CD/VD/FD DME-terminated legs (including split DME antennas).
+ */
+export function geodesicRayCircleIntersection(
+  startLat: number,
+  startLon: number,
+  azDeg: number,
+  centerLat: number,
+  centerLon: number,
+  radiusNm: number,
+  maxDistNm = 150,
+): [lat: number, lon: number] | null {
+  if (!(radiusNm > 0)) return null;
+  const f = (s: number) => {
+    const [la, lo] = geodesicDirect(startLat, startLon, azDeg, s);
+    return geodesicNm(la, lo, centerLat, centerLon) - radiusNm;
+  };
+  const step = 0.25;
+  let prevS = 0.02;
+  let prevV = f(prevS);
+  for (let s = step; s <= maxDistNm; s += step) {
+    const v = f(s);
+    if ((prevV <= 0 && v >= 0) || (prevV >= 0 && v <= 0)) {
+      let lo = prevS, hi = s, vLo = prevV;
+      for (let k = 0; k < 28; k++) {
+        const mid = 0.5 * (lo + hi);
+        const vm = f(mid);
+        if ((vLo <= 0 && vm <= 0) || (vLo >= 0 && vm >= 0)) {
+          lo = mid;
+          vLo = vm;
+        } else {
+          hi = mid;
+        }
+      }
+      return geodesicDirect(startLat, startLon, azDeg, 0.5 * (lo + hi));
+    }
+    prevS = s;
+    prevV = v;
+  }
+  return null;
+}

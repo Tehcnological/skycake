@@ -28,16 +28,31 @@ function coord(s) {
     const v = Number(s.slice(1, n)) + Number(s.slice(n, n + 2)) / 60 + Number(s.slice(n + 2)) / 360000;
     return Math.round((s[0] === "S" || s[0] === "W" ? -v : v) * 1e5) / 1e5;
 }
-/** Fix positions from the CIFP's waypoint, runway and navaid records. Keys come from cifpFixKey. */
+/** Parse ARINC 424-18 signed magnetic variation / station declination field (e.g. "E0120" -> +12.0, "W0085" -> -8.5). */
+function declVal(s) {
+    if (!/^[EW]\d{4}$/.test(s))
+        return null;
+    const v = Number(s.slice(1)) / 10;
+    return s[0] === "W" ? -v : v;
+}
+/** ARINC 424-18 section+subsection code, properly handling Terminal NDB (`PN` at cols 5-6). */
+export function cifpSection(l) {
+    if (l[4] === "P")
+        return l[5] === "N" ? "PN" : `P${l[12]}`;
+    return l.slice(4, 6);
+}
+/** Fix positions from the CIFP's waypoint, runway, localizer and navaid records. Keys come from cifpFixKey. */
 export function cifpPositions(lines) {
     const at = new Map();
     for (const l of lines) {
         if (l[0] !== "S")
             continue;
-        const sec = l[4] === "P" ? `P${l[12]}` : l.slice(4, 6);
+        const sec = cifpSection(l);
         let key = null;
         if (sec === "PC" || sec === "PG" || sec === "PN")
             key = `${sec}|${l.slice(6, 10).trim()}|${l.slice(13, 18).trim()}`;
+        else if (sec === "PI")
+            key = `PI|${l.slice(6, 10).trim()}|${l.slice(13, 17).trim()}`;
         else if (sec === "EA" || sec === "D " || sec === "DB")
             key = `${sec}|${l.slice(13, 18).trim()}|${l.slice(19, 21)}`;
         if (!key || at.has(key))
@@ -48,6 +63,57 @@ export function cifpPositions(lines) {
             at.set(key, [la, lo]);
     }
     return at;
+}
+/**
+ * DME antenna positions for VHF navaid (`D `) records, honoring split VOR/DME antennas (cols 56-74)
+ * and falling back to the VOR position (cols 33-51) when colocated.
+ */
+export function cifpDmePositions(lines) {
+    const dme = new Map();
+    for (const l of lines) {
+        if (l[0] !== "S" || l.slice(4, 6) !== "D ")
+            continue;
+        const key = `D |${l.slice(13, 18).trim()}|${l.slice(19, 21)}`;
+        if (dme.has(key))
+            continue;
+        const dla = coord(l.slice(55, 64));
+        const dlo = coord(l.slice(64, 74));
+        if (dla !== null && dlo !== null) {
+            dme.set(key, [dla, dlo]);
+        }
+        else {
+            const la = coord(l.slice(32, 41));
+            const lo = coord(l.slice(41, 51));
+            if (la !== null && lo !== null)
+                dme.set(key, [la, lo]);
+        }
+    }
+    return dme;
+}
+/**
+ * Published station declinations (degrees, east positive) for VHF navaids (`D `, cols 75-79)
+ * and ILS/LOC localizers (`PI`, cols 91-95).
+ */
+export function cifpNavaidDeclinations(lines) {
+    const decl = new Map();
+    for (const l of lines) {
+        if (l[0] !== "S")
+            continue;
+        const sec = cifpSection(l);
+        if (sec === "D ") {
+            const key = `D |${l.slice(13, 18).trim()}|${l.slice(19, 21)}`;
+            const v = declVal(l.slice(74, 79));
+            if (v !== null && !decl.has(key))
+                decl.set(key, v);
+        }
+        else if (sec === "PI") {
+            const key = `PI|${l.slice(6, 10).trim()}|${l.slice(13, 17).trim()}`;
+            const v = declVal(l.slice(90, 95));
+            if (v !== null && !decl.has(key))
+                decl.set(key, v);
+        }
+    }
+    return decl;
 }
 /** Waypoint types from the CIFP's enroute and terminal waypoint records, keyed like cifpPositions: W an RNAV waypoint,
  * R a named intersection, C both. */

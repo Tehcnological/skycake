@@ -1,5 +1,5 @@
 import { type AirspaceFile, type Area, type ChartName, type Kind } from "./airspace.js";
-import type { Procedure } from "./procedure.js";
+import { type Procedure } from "./procedure.js";
 import type { Camera, Resolved } from "./scene.js";
 /** over: drawn over the rest, without hiding what is behind it. */
 type Style = {

@@ -2,6 +2,7 @@
 // right, view buttons bottom right). Phone: a tab bar along the bottom, menus as sheets above it. One DOM for both;
 // style.css decides what shows. Every change goes through roam.ts and reaches the viewer as a scene.
 import { KINDS, areaCeilingText, areaFloorText, chartsIn, modeOf, pickChart, shownIn } from "./airspace.js";
+import { isConditionalPath } from "./procedure.js";
 import { add, pickAirport, raiseNow, remove, sceneOf, start, toggleDiagram } from "./roam.js";
 import { SceneError, framedOnly, resolve } from "./scene.js";
 import { airportList, proceduresAt, search } from "./search.js";
@@ -389,11 +390,15 @@ export function freeRoam(c) {
                 refresh();
             });
             const chip = h("div", { class: "sc-chip" }, h("span", { class: "sc-apt" }, p.airport), h("span", { class: "sc-name" }, p.name), x);
+            const hasCond = !!file && ((file.conditionalLegs?.length ?? 0) > 0 || file.paths.some(isConditionalPath));
+            const condNote = hasCond
+                ? [h("p", { class: "sc-cond-note" }, h("i", { "aria-hidden": "true" }), "Fine-dashed: aircraft-dependent / conditional")]
+                : [];
             if (file?.type !== "IAP")
-                return chip;
+                return hasCond ? h("div", { class: "sc-panel sc-procedure" }, chip, ...condNote) : chip;
             const fact = (label, value) => (value === null ? [] : [h("div", {}, h("dt", {}, label), h("dd", {}, value))]);
             const info = h("dl", { class: "sc-info" }, ...fact(L.finalCourse, file.course === null ? null : `${String(file.course).padStart(3, "0")}°`), ...fact(L.glidepath, file.glidepath === null ? null : `${file.glidepath.toFixed(2)}°`), ...fact(L.fafToMap, file.fafToMap === null ? null : `${file.fafToMap} NM`));
-            return h("div", { class: "sc-panel sc-procedure" }, chip, ...(info.children.length ? [info] : []));
+            return h("div", { class: "sc-panel sc-procedure" }, chip, ...(info.children.length ? [info] : []), ...condNote);
         }));
     };
     // Results. Typing finds procedures by name. With the box empty: the airport list, or, once an airport is picked

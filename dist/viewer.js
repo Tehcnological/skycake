@@ -17,6 +17,7 @@ import { groundFt } from "./airclass.js";
 import { areaCeilingHundreds, areaCeilingText, areaFloorHundreds, areaFloorText, deepest, inPoly, inRing, isSurface, modeOf, shownIn, tappable as canTap } from "./airspace.js";
 import { decodeDem } from "./dem.js";
 import { drapeRing } from "./drape.js";
+import { splitPathByStatus } from "./procedure.js";
 import { projectionOf } from "./projection.js";
 import { flick, isTap, twoFingers } from "./gesture.js";
 import { fixHit, fixTags, liftOver, placeOrder, tagOpen } from "./roam.js";
@@ -59,6 +60,9 @@ export const STYLE = {
 // Approaches: white transitions, green final, yellow missed. Departures and arrivals: white transitions, green common route.
 // Radar vectors between the field and a departure or arrival: white and black dashes.
 const PATH = { transition: 0xffffff, final: 0x22d36b, common: 0x22d36b, missed: 0xffc21a, vectors: 0xffffff };
+// Conditional / aircraft-dependent display approximations use distinct fine-dashed translucent tones so they can never
+// be mistaken for resolved published trajectories.
+const PATH_CONDITIONAL = { transition: 0x7dd3fc, final: 0x7dd3fc, common: 0x7dd3fc, missed: 0xffd978, vectors: 0xd8e2ec };
 const AIRWAY = 0x00a7c4;
 const RAISE_SECONDS = 0.35;
 // In one pass: three's default for see-through surfaces draws each side apart and sets its shader up again every frame.
@@ -670,14 +674,16 @@ a11y = false) {
     // A curtain drops from the path to the ground so its height reads from any angle.
     const route = new THREE.Group();
     world.add(route);
-    const path = (pts, color, dashed, opacity) => {
+    const path = (pts, color, dashed, opacity, style = {}) => {
         if (pts.length < 2)
             return [];
         const positions = pts.flatMap((p) => [p.x, p.y, p.z]);
+        const lw = style.linewidth ?? 4.5;
+        const ow = style.outlineWidth ?? 7.5;
         // The outline writes no depth: at the same depth as the color line, the two would flicker.
-        const under = new Line2(new LineGeometry().setPositions(positions), new LineMaterial({ color: 0x000000, linewidth: 7.5, transparent: true, opacity, depthWrite: false }));
+        const under = new Line2(new LineGeometry().setPositions(positions), new LineMaterial({ color: 0x000000, linewidth: ow, transparent: true, opacity: opacity * 0.9, depthWrite: false }));
         under.renderOrder = 0.1;
-        const top = new Line2(new LineGeometry().setPositions(positions), new LineMaterial({ color, linewidth: 4.5, transparent: true, opacity, dashed, dashSize: 0.7, gapSize: 0.6 }));
+        const top = new Line2(new LineGeometry().setPositions(positions), new LineMaterial({ color, linewidth: lw, transparent: true, opacity, dashed, dashSize: style.dashSize ?? 0.7, gapSize: style.gapSize ?? 0.6 }));
         top.renderOrder = 0.2;
         if (dashed)
             top.computeLineDistances();
@@ -1326,19 +1332,40 @@ a11y = false) {
                 const shares = flown && same(flown, a) ? flightShares(a) : null;
                 a.paths.forEach((p, k) => {
                     const [from, to] = shares ? (shares.get(p) ?? [0.999, 1]) : [k / n, (k + 1) / n];
-                    const pts = p.pts.map(toLocal), run = runOf(pts);
-                    const main = p.seg === "final" || p.seg === "common";
-                    const c = curtain(pts, PATH[p.seg], o * (main ? 0.28 : p.seg === "vectors" ? 0.08 : 0.14));
-                    const lines = path(pts, PATH[p.seg], p.seg === "missed" || p.seg === "vectors", o);
-                    if (draw && lines.length)
-                        grows.push({ from, to, pts, run, lines, curtain: c.mesh, quads: c.quads });
+                    const fullPts = p.pts.map(toLocal), fullRun = runOf(fullPts);
+                    const fullLen = fullRun[fullRun.length - 1] || 1;
+                    const pieces = splitPathByStatus(p);
+                    let accLen = 0;
+                    for (const piece of pieces) {
+                        const pts = piece.pts.map(toLocal), run = runOf(pts);
+                        const pieceLen = run[run.length - 1] || 0;
+                        const subFrom = from + (to - from) * (accLen / fullLen);
+                        accLen += pieceLen;
+                        const subTo = pieces.length === 1 ? to : from + (to - from) * Math.min(1, accLen / fullLen);
+                        const main = piece.seg === "final" || piece.seg === "common";
+                        const isCond = piece.approx || piece.status === "conditional" || piece.seg === "vectors";
+                        const isNominal = !isCond && piece.status === "nominal";
+                        const color = isCond ? PATH_CONDITIONAL[piece.seg] : PATH[piece.seg];
+                        const curtainOpacity = isCond ? o * 0.06 : isNominal ? o * 0.12 : o * (main ? 0.28 : 0.14);
+                        const lineOpacity = isCond ? o * 0.78 : o;
+                        const dashed = isCond || isNominal || piece.seg === "missed";
+                        const style = isCond
+                            ? { linewidth: 3.0, outlineWidth: 5.0, dashSize: 0.25, gapSize: 0.45 }
+                            : isNominal
+                                ? { linewidth: 4.0, outlineWidth: 6.8, dashSize: 0.55, gapSize: 0.35 }
+                                : {};
+                        const c = curtain(pts, color, curtainOpacity);
+                        const lines = path(pts, color, dashed, lineOpacity, style);
+                        if (draw && lines.length)
+                            grows.push({ from: subFrom, to: subTo, pts, run, lines, curtain: c.mesh, quads: c.quads });
+                    }
                     if (!draw)
                         return;
                     for (const f of a.fixes) {
-                        const [x, z] = toMap(f.lat, f.lon), j = pts.findIndex((q) => Math.hypot(q.x - x, q.z - z) < 0.05);
+                        const [x, z] = toMap(f.lat, f.lon), j = fullPts.findIndex((q) => Math.hypot(q.x - x, q.z - z) < 0.05);
                         // The earliest any path reaches it: an off-route transition can list a fix the route reaches sooner.
                         if (j >= 0)
-                            shows.set(f, Math.min(shows.get(f) ?? 1, from + (to - from) * (run[j] / (run[run.length - 1] || 1))));
+                            shows.set(f, Math.min(shows.get(f) ?? 1, from + (to - from) * (fullRun[j] / fullLen)));
                     }
                 });
                 if (draw)

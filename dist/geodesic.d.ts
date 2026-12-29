@@ -8,3 +8,21 @@ export declare function geodesicInverse(lat1: number, lon1: number, lat2: number
 };
 /** Exact WGS84 ellipsoidal distance in nautical miles. */
 export declare const geodesicNm: (lat1: number, lon1: number, lat2: number, lon2: number) => number;
+/**
+ * Sample a WGS84 ellipsoidal arc around `(centerLat, centerLon)` from `(startLat, startLon)` to
+ * `(endLat, endLon)` turning in `turnDir` ("R" = clockwise, "L" = counter-clockwise).
+ * Linearly blends radius from start to end if they differ slightly, matching OpenFlightNav v2.
+ */
+export declare function geodesicArcPoints(centerLat: number, centerLon: number, startLat: number, startLon: number, endLat: number, endLon: number, turnDir: "L" | "R", maxStepDeg?: number): [lat: number, lon: number][];
+/**
+ * Forward intersection of two WGS84 geodesic rays:
+ * ray 1 from `(lat1, lon1)` along `az1Deg` (true), ray 2 from `(lat2, lon2)` along `az2Deg` (true).
+ * `requireForward2` defaults to true; set false when intersecting an infinite inbound course line into a fix.
+ */
+export declare function geodesicRayIntersection(lat1: number, lon1: number, az1Deg: number, lat2: number, lon2: number, az2Deg: number, requireForward2?: boolean, maxDistNm?: number): [lat: number, lon: number] | null;
+/**
+ * First forward intersection (dist > 0.02 NM) of a WGS84 geodesic ray from `(startLat, startLon)`
+ * along true azimuth `azDeg` with a constant-radius WGS84 circle of radius `radiusNm` around
+ * `(centerLat, centerLon)`. Used for CD/VD/FD DME-terminated legs (including split DME antennas).
+ */
+export declare function geodesicRayCircleIntersection(startLat: number, startLon: number, azDeg: number, centerLat: number, centerLon: number, radiusNm: number, maxDistNm?: number): [lat: number, lon: number] | null;
