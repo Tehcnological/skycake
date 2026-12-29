@@ -1,6 +1,5 @@
 import { approachName, nm } from "./cifp.js";
 import { clipPath, } from "./procedure.js";
-const FT_PER_M = 1 / 0.3048;
 const SID_COMMON = "25M";
 const STAR_COMMON = "258M";
 function segmentOf(p) {
@@ -41,20 +40,28 @@ function toFixKind(p) {
         return "flyover";
     return "flyby";
 }
-function extractLineParts(geom, defaultFt) {
+function extractLineParts(geom, startFt, endFt, flatHold = false) {
     if (!geom)
         return [];
-    const toPt = (c) => [
-        Math.round(c[1] * 1e5) / 1e5,
-        Math.round(c[0] * 1e5) / 1e5,
-        Math.round(c.length >= 3 && Number.isFinite(c[2]) ? c[2] * FT_PER_M : defaultFt),
-    ];
+    const interpLine = (coords) => {
+        const ll = coords.map((c) => [Math.round(c[1] * 1e5) / 1e5, Math.round(c[0] * 1e5) / 1e5]);
+        if (ll.length < 2)
+            return [];
+        if (flatHold || Math.abs(endFt - startFt) < 1e-6) {
+            return ll.map(([la, lo]) => [la, lo, Math.round(endFt)]);
+        }
+        const along = [0];
+        for (let i = 1; i < ll.length; i++)
+            along.push(along[i - 1] + nm(ll[i - 1][0], ll[i - 1][1], ll[i][0], ll[i][1]));
+        const total = along[along.length - 1] || 1;
+        return ll.map(([la, lo], i) => [la, lo, Math.round(startFt + (endFt - startFt) * (along[i] / total))]);
+    };
     if (geom.type === "LineString") {
-        const pts = geom.coordinates.map(toPt);
+        const pts = interpLine(geom.coordinates);
         return pts.length >= 2 ? [pts] : [];
     }
     if (geom.type === "MultiLineString") {
-        return geom.coordinates.map((seg) => seg.map(toPt)).filter((pts) => pts.length >= 2);
+        return geom.coordinates.map(interpLine).filter((pts) => pts.length >= 2);
     }
     return [];
 }
@@ -103,7 +110,7 @@ export function importOpenFlightNavProcedures(fc, options = {}) {
             a.properties.seq_no - b.properties.seq_no);
         const fallbackFt = ordered.map((f) => formatAlt(f.properties.alt_desc, f.properties.alt1_ft, f.properties.alt2_ft).ft).find((v) => v !== null) ??
             elevFt + 3000;
-        // Propagate last-known altitude within each (route_type, transition_id) chain for smooth 3D Z profile
+        // Propagate altitudes along each (route_type, transition_id) chain for smooth continuous 3D profiles
         const lastAltByTrans = new Map();
         const paths = [];
         const fixes = new Map();
@@ -113,14 +120,38 @@ export function importOpenFlightNavProcedures(fc, options = {}) {
         let fafFix = null;
         let mapFix = null;
         let mapCourseDeg = null;
+        // Pre-scan per-transition explicit altitudes so multi-leg climbs/descents interpolate smoothly across unconstrained legs
+        const transSeqAlts = new Map();
+        for (const feat of ordered) {
+            const p = feat.properties;
+            if (p.layer === "procedure_display_approximation")
+                continue;
+            const { ft } = formatAlt(p.alt_desc, p.alt1_ft, p.alt2_ft);
+            if (ft !== null) {
+                const tk = `${p.route_type}|${p.transition_id}`;
+                const arr = transSeqAlts.get(tk);
+                if (arr)
+                    arr.push({ seq: p.seq_no, ft });
+                else
+                    transSeqAlts.set(tk, [{ seq: p.seq_no, ft }]);
+            }
+        }
         for (const feat of ordered) {
             const p = feat.properties;
             const seg = segmentOf(p);
             const transKey = `${p.route_type}|${p.transition_id}`;
             const { alt, ft } = formatAlt(p.alt_desc, p.alt1_ft, p.alt2_ft);
-            const effectiveFt = ft ?? lastAltByTrans.get(transKey) ?? fallbackFt;
-            if (ft !== null)
-                lastAltByTrans.set(transKey, ft);
+            const prevFt = lastAltByTrans.get(transKey);
+            const nextAltEntry = (transSeqAlts.get(transKey) ?? []).find((x) => x.seq > p.seq_no);
+            const defaultStartFt = procType === "SID" && prevFt === undefined && p.transition_id.startsWith("RW")
+                ? elevFt
+                : (prevFt ?? ft ?? nextAltEntry?.ft ?? fallbackFt);
+            const endFt = ft ?? (prevFt !== undefined && nextAltEntry ? 0.5 * (prevFt + nextAltEntry.ft) : defaultStartFt);
+            const startFt = prevFt ?? defaultStartFt;
+            if (p.layer !== "procedure_leg_conditional_metadata") {
+                lastAltByTrans.set(transKey, endFt);
+            }
+            const isFlatPattern = p.path_term === "HM" || p.path_term === "HF" || p.path_term === "HA" || p.path_term === "PI";
             if (p.vpa_deg !== null && Number.isFinite(p.vpa_deg) && seg === "final") {
                 vpas.push(Math.abs(p.vpa_deg));
             }
@@ -147,7 +178,7 @@ export function importOpenFlightNavProcedures(fc, options = {}) {
                 if (!includeApprox)
                     continue;
                 // Strict non-confusion guard: approximations must always be marked conditional & approx=true
-                const parts = extractLineParts(feat.geometry, effectiveFt);
+                const parts = extractLineParts(feat.geometry, startFt, endFt, isFlatPattern);
                 for (const rawPts of parts) {
                     const clipped = bounds ? clipPath(rawPts, bounds) : [rawPts];
                     for (const pts of clipped) {
@@ -168,7 +199,7 @@ export function importOpenFlightNavProcedures(fc, options = {}) {
                         name: p.fix_ident,
                         lat: Math.round(lat * 1e5) / 1e5,
                         lon: Math.round(lon * 1e5) / 1e5,
-                        ft: Math.round(effectiveFt),
+                        ft: Math.round(endFt),
                         alt,
                         role,
                         seg,
@@ -190,7 +221,7 @@ export function importOpenFlightNavProcedures(fc, options = {}) {
                 }
                 continue;
             }
-            const parts = extractLineParts(feat.geometry, effectiveFt);
+            const parts = extractLineParts(feat.geometry, startFt, endFt, isFlatPattern);
             for (const rawPts of parts) {
                 const clipped = bounds ? clipPath(rawPts, bounds) : [rawPts];
                 for (const pts of clipped) {

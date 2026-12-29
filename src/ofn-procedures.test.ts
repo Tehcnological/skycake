@@ -339,6 +339,13 @@ test("importOpenFlightNavProcedures preserves resolved trajectories separately f
     ["final", "resolved", false],
     ["missed", "conditional", true],
   ]);
+  // Continuous 3D vertical interpolation: RF glides smoothly from 3000 ft (SCADE) to 1175 ft (RW25L)
+  // and conditional CA climbs smoothly from 1175 ft to 3000 ft (no vertical step jumps).
+  assert.equal(p1.paths[0].pts[0][2], 3000);
+  assert.ok(p1.paths[0].pts[1][2] > 1500 && p1.paths[0].pts[1][2] < 2600);
+  assert.equal(p1.paths[0].pts[2][2], 1175);
+  assert.equal(p1.paths[1].pts[0][2], 1175);
+  assert.equal(p1.paths[1].pts[1][2], 3000);
 });
 
 test("backward compatibility: legacy pre-v2 Path objects without status or spans split cleanly", () => {
