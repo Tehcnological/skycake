@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { hundreds, type AirspaceFile } from "./airspace.js";
 import { classAt, groundFt, nearBoundary, needs } from "./airclass.js";
+import { decodeDem } from "./dem.js";
 import { flightLine } from "./fly.js";
 import type { Procedure } from "./procedure.js";
 import { LABELS } from "./ui.js";
@@ -10,7 +11,7 @@ import { generate, seeded, type Gen } from "./generate.js";
 import type { Question } from "./question.js";
 
 const data: AirspaceFile = JSON.parse(readFileSync("data/phoenix/area.json", "utf8"));
-const grid = new Int16Array(readFileSync("data/phoenix/dem.bin").buffer);
+const grid = await decodeDem(readFileSync("data/phoenix/dem.bin"));
 const dir = "data/phoenix/procedures/";
 const procedures: Procedure[] = readdirSync(dir).flatMap((f) => JSON.parse(readFileSync(dir + f, "utf8")));
 const g: Gen = { data, grid, procedures, ask: LABELS.ask };

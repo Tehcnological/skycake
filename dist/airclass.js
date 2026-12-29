@@ -1,6 +1,7 @@
 // Class of airspace at a point, and what that class requires of an ordinary airplane (14 CFR 91.129, 91.130, 91.131, 91.215). Pure: no DOM.
-import { inRing } from "./airspace.js";
-/** Ground height in feet: bilinear over the DEM (row 0 north, column 0 west, over the bounds), or the field elevation without a grid. */
+import { ceilingFtAt, floorFtAt, inArea, isSurface } from "./airspace.js";
+import { geodesicNm } from "./geodesic.js";
+/** Ground height in feet: bilinear over the representative DEM (row 0 north, column 0 west, over the bounds), or the field elevation without a grid. */
 export function groundFt(data, grid, lat, lon) {
     if (!grid)
         return data.ground;
@@ -12,16 +13,25 @@ export function groundFt(data, grid, lat, lon) {
     const h = (di, dj) => grid[(j + dj) * nx + i + di];
     return (h(0, 0) * (1 - a) + h(1, 0) * a) * (1 - c) + (h(0, 1) * (1 - a) + h(1, 1) * a) * c;
 }
-const within = (a, lat, lon) => a.rings.some((r) => inRing([lat, lon], r));
-const surface = (data, a) => a.floor <= data.ground; // floor "SFC"
+const within = (a, lat, lon) => inArea(a, lat, lon);
+/** Class E floor in feet MSL at a point (14 CFR 71.71): 700 AGL inside E700, lowest published EFLOOR floor when inside EFLOOR, else 1,200 AGL; capped at 14,500 MSL. */
+function classEFloorMsl(ins, localGround, dataGround) {
+    if (ins.some((a) => a.kind === "E700"))
+        return Math.min(localGround + 700, 14500);
+    const efloors = ins.filter((a) => a.kind === "EFLOOR");
+    if (efloors.length)
+        return Math.min(14500, ...efloors.map((a) => floorFtAt(a, localGround, dataGround)));
+    return Math.min(localGround + 1200, 14500);
+}
 export function classAt(data, grid, lat, lon, ft) {
-    const agl = ft - groundFt(data, grid, lat, lon);
+    const g = groundFt(data, grid, lat, lon);
+    const agl = ft - g;
     const ins = data.areas.filter((a) => within(a, lat, lon));
-    const slab = (a) => a.floor <= ft && ft < a.ceiling;
+    const slab = (a) => floorFtAt(a, g, data.ground) <= ft && ft < ceilingFtAt(a, g);
     // 91.215(b)(4): above the ceiling and within the lateral boundaries of a B or C area, outer shelves included.
-    const overBC = ins.some((a) => (a.kind === "B" || a.kind === "C") && ft >= a.ceiling);
+    const overBC = ins.some((a) => (a.kind === "B" || a.kind === "C") && ft >= ceilingFtAt(a, g));
     const veil = ins.some((a) => a.kind === "MODEC" && slab(a));
-    const hit = (k) => ins.find((a) => a.kind === k && slab(a) && (k !== "E" || surface(data, a)));
+    const hit = (k) => ins.find((a) => a.kind === k && slab(a) && (k !== "E" || isSurface(a, data.ground)));
     if (ft >= 18000)
         return { kind: "A", area: null, veil, overBC, agl }; // 71.33: Class A from 18,000 MSL
     for (const k of ["B", "C", "D", "E"]) {
@@ -29,9 +39,8 @@ export function classAt(data, grid, lat, lon, ft) {
         if (a)
             return { kind: k, area: a.id, veil, overBC, agl };
     }
-    const e = ins.some((a) => a.kind === "E700") ? 700 : 1200;
-    // Class E from 1,200 AGL (700 in an E700 area) and from 14,500 MSL, the floors included.
-    return { kind: agl >= e || ft >= 14500 ? "E" : "G", area: null, veil, overBC, agl };
+    const eFloor = classEFloorMsl(ins, g, data.ground);
+    return { kind: ft >= eFloor ? "E" : "G", area: null, veil, overBC, agl };
 }
 export function needs(c, ft) {
     const transponder = c.kind === "A" || c.kind === "B" || c.kind === "C" || // 91.135(c); (b)(1)
@@ -40,7 +49,7 @@ export function needs(c, ft) {
     // Clearance: 91.131(a), and 91.135(a) in A (IFR). Radio: 91.135(b) in A, 91.131(c)(1) in B, 91.130(c) in C, 91.129(c) in D.
     return { clearance: c.kind === "A" || c.kind === "B", radio: c.kind !== "E" && c.kind !== "G", transponder };
 }
-/** NM from a point to the nearest edge of a ring, flat-earth. */
+/** Distance in NM from a point to the nearest edge of a ring, using WGS84 geodesic distance to the projected segment point. */
 function edgeNm(lat, lon, r) {
     const k = Math.cos((lat * Math.PI) / 180);
     let best = Infinity;
@@ -48,22 +57,29 @@ function edgeNm(lat, lon, r) {
         const [ay, ax, by, bx] = [(r[j][0] - lat) * 60, (r[j][1] - lon) * 60 * k, (r[i][0] - lat) * 60, (r[i][1] - lon) * 60 * k];
         const [dy, dx] = [by - ay, bx - ax];
         const t = Math.max(0, Math.min(1, -(ay * dy + ax * dx) / (dy * dy + dx * dx || 1)));
-        best = Math.min(best, Math.hypot(ay + t * dy, ax + t * dx));
+        const approx = Math.hypot(ay + t * dy, ax + t * dx);
+        if (approx < best + 0.1) {
+            const pLat = r[j][0] + t * (r[i][0] - r[j][0]);
+            const pLon = r[j][1] + t * (r[i][1] - r[j][1]);
+            best = Math.min(best, geodesicNm(lat, lon, pLat, pLon));
+        }
     }
     return best;
 }
-/** Within 0.5 NM of an outline edge, or 300 ft of a floor, ceiling, or level where the class changes. Such points make poor quiz questions. */
+/** Within 0.5 NM of an outline edge (outer or hole), or 300 ft of a floor, ceiling, or level where the class changes. */
 export function nearBoundary(data, grid, lat, lon, ft) {
-    const KINDS = ["B", "C", "D", "E", "E700", "MODEC"];
+    const KINDS = ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC"];
     const outlines = data.areas.filter((a) => KINDS.includes(a.kind));
-    if (outlines.some((a) => a.rings.some((r) => edgeNm(lat, lon, r) <= 0.5)))
+    if (outlines.some((a) => a.rings.some((r) => edgeNm(lat, lon, r) <= 0.5) || a.holes?.some((hs) => hs.some((h) => edgeNm(lat, lon, h) <= 0.5))))
         return true;
     const g = groundFt(data, grid, lat, lon);
+    const ins = data.areas.filter((a) => within(a, lat, lon));
     const levels = [14500, 10000];
-    for (const a of data.areas)
-        if (["B", "C", "D", "E"].includes(a.kind) && within(a, lat, lon))
-            levels.push(a.floor, a.ceiling);
-    levels.push(g + (data.areas.some((a) => a.kind === "E700" && within(a, lat, lon)) ? 700 : 1200));
+    for (const a of ins) {
+        if (["B", "C", "D", "E"].includes(a.kind))
+            levels.push(floorFtAt(a, g, data.ground), ceilingFtAt(a, g));
+    }
+    levels.push(classEFloorMsl(ins, g, data.ground));
     if (ft >= 10000)
         levels.push(g + 2500);
     return levels.some((l) => Math.abs(ft - l) <= 300);

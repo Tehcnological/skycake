@@ -26,10 +26,12 @@ import { basename, join } from "node:path";
 import { unzipSync } from "fflate";
 import { createCanvas } from "@napi-rs/canvas";
 import { fromArrayBuffer, fromUrl } from "geotiff";
+import polygonClipping, { type MultiPolygon as PcMultiPoly, type Polygon as PcPoly, type Ring as PcRing } from "polygon-clipping";
 import proj4 from "proj4";
 import sharp from "sharp";
 import simplify from "simplify-js";
-import { TOP, areaIds, boundaryKind, circle, classKind, clipRing, feet, suaKind, type AirspaceFile, type Area, type Bounds, type Kind, type Ring } from "../src/airspace.js";
+import { TOP, areaIds, boundaryKind, circle, classKind, feet, inArea, suaKind, type AirspaceFile, type AltRef, type Area, type Bounds, type Kind, type Ring } from "../src/airspace.js";
+import { decodeDem, encodeDem } from "../src/dem.js";
 import { parseAirways } from "../src/airway.js";
 import { cifpPositions } from "../src/cifp.js";
 import { boundsOf, fitLabels, frame, labelValue, northUp, readOutlines, snapLabels, squareUp, turn, type Glyph, type Label, type Stroke } from "../src/diagram.js";
@@ -237,22 +239,120 @@ async function query(layer: string, url = `${ADDS}/${layer}/FeatureServer/0`, wh
   }
 }
 
-const polygons = (g: NonNullable<Feature["geometry"]>) => (g.type === "Polygon" ? [g.coordinates as number[][][]] : (g.coordinates as number[][][][]));
-function rings(g: Feature["geometry"]): Ring[] {
-  if (!g) return [];
-  return polygons(g).flatMap((poly) =>
-    poly.map((ring) => {
-      const s = simplify(ring.map(([x, y]) => ({ x, y })), 0.0003, true);
-      return clipRing(s.map((p) => [Math.round(p.y * 1e5) / 1e5, Math.round(p.x * 1e5) / 1e5] as [number, number]), BOUNDS);
-    }).filter((r) => r.length >= 3),
-  );
+const polygons = (g: NonNullable<Feature["geometry"]>): PcMultiPoly =>
+  (g.type === "Polygon" ? [g.coordinates as PcPoly] : (g.coordinates as PcMultiPoly));
+
+/** Signed shoelace area in deg^2 (absolute value). */
+function ringAreaDeg2(ring: Ring): number {
+  let a = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) a += (ring[j][1] + ring[i][1]) * (ring[j][0] - ring[i][0]);
+  return Math.abs(a) * 0.5;
 }
 
-// The lowest and highest ground under a set of rings ([lat, lon]), from the terrain grid. The highest is the base of a
-// Class E surface area, whose top is drawn where the 700 ft floor around it starts.
-function groundRange(ft: Int16Array, rs: Ring[]): [low: number, high: number] {
+/** True when a closed ring has any proper segment-segment intersection or collinear overlapping bridge. */
+function ringSelfIntersects(ring: Ring): boolean {
+  const n = ring.length;
+  if (n < 4) return false;
+  const ccw = (a: [number, number], b: [number, number], c: [number, number]) =>
+    (b[1] - a[1]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[1] - a[1]);
+  const onSeg = (a: [number, number], b: [number, number], p: [number, number]) =>
+    Math.min(a[0], b[0]) - 1e-12 <= p[0] && p[0] <= Math.max(a[0], b[0]) + 1e-12 &&
+    Math.min(a[1], b[1]) - 1e-12 <= p[1] && p[1] <= Math.max(a[1], b[1]) + 1e-12;
+  for (let i = 0; i < n; i++) {
+    const a = ring[i], b = ring[(i + 1) % n];
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const c = ring[j], d = ring[(j + 1) % n];
+      const d1 = ccw(a, b, c), d2 = ccw(a, b, d), d3 = ccw(c, d, a), d4 = ccw(c, d, b);
+      if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return true;
+      if (Math.abs(d1) < 1e-12 && Math.abs(d2) < 1e-12) {
+        if ((onSeg(a, b, c) && !(c[0] === a[0] && c[1] === a[1]) && !(c[0] === b[0] && c[1] === b[1])) ||
+            (onSeg(a, b, d) && !(d[0] === a[0] && d[1] === a[1]) && !(d[0] === b[0] && d[1] === b[1]))) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Deduplicate consecutive identical points and strip closing point if it repeats ring[0]. */
+function cleanRing(pts: Ring): Ring {
+  const out: Ring = [];
+  for (const p of pts) {
+    const prev = out[out.length - 1];
+    if (!prev || prev[0] !== p[0] || prev[1] !== p[1]) out.push(p);
+  }
+  while (out.length > 1 && out[0][0] === out[out.length - 1][0] && out[0][1] === out[out.length - 1][1]) out.pop();
+  return out;
+}
+
+/** Metric Douglas-Peucker simplification (meters in local tangent scale) with automatic fallback to preserve validity. */
+function simplifyMetric(pcRing: PcRing, lat0: number, lon0: number, tolMeters = 12): Ring {
+  const mLat = 111132.92 - 559.82 * Math.cos(2 * (lat0 * Math.PI) / 180);
+  const mLon = 111412.84 * Math.cos((lat0 * Math.PI) / 180);
+  const round = (v: number) => Math.round(v * 1e5) / 1e5;
+  const exact = cleanRing(pcRing.map(([lon, lat]) => [round(lat), round(lon)] as [number, number]));
+  if (exact.length < 3 || ringAreaDeg2(exact) < 1e-9) return [];
+
+  for (const tol of [tolMeters, 4, 0]) {
+    const cand = tol === 0
+      ? exact
+      : cleanRing(
+          simplify(
+            pcRing.map(([lon, lat]) => ({ x: (lon - lon0) * mLon, y: (lat - lat0) * mLat })),
+            tol,
+            true,
+          ).map((p) => [round(lat0 + p.y / mLat), round(lon0 + p.x / mLon)] as [number, number]),
+        );
+    if (cand.length >= 3 && ringAreaDeg2(cand) >= 1e-9 && !ringSelfIntersects(cand)) return cand;
+  }
+  return exact.length >= 3 && !ringSelfIntersects(exact) ? exact : [];
+}
+
+/** Exact boolean repair + bbox clip preserving exterior rings and interior holes. */
+function clipMultiPoly(mp: PcMultiPoly): { rings: Ring[]; holes?: Ring[][] } {
+  const bbox: PcPoly = [[[BOUNDS.w, BOUNDS.s], [BOUNDS.e, BOUNDS.s], [BOUNDS.e, BOUNDS.n], [BOUNDS.w, BOUNDS.n], [BOUNDS.w, BOUNDS.s]]];
+  let clipped: PcMultiPoly;
+  try {
+    clipped = polygonClipping.intersection(mp, bbox);
+  } catch {
+    return { rings: [] };
+  }
+  const lat0 = (BOUNDS.s + BOUNDS.n) / 2, lon0 = (BOUNDS.w + BOUNDS.e) / 2;
+  const outRings: Ring[] = [];
+  const outHoles: Ring[][] = [];
+  let anyHole = false;
+  for (const poly of clipped) {
+    if (!poly.length) continue;
+    const outer = simplifyMetric(poly[0], lat0, lon0, 12);
+    if (outer.length < 3) continue;
+    const holes: Ring[] = [];
+    for (let k = 1; k < poly.length; k++) {
+      const h = simplifyMetric(poly[k], lat0, lon0, 12);
+      if (h.length >= 3) {
+        holes.push(h);
+        anyHole = true;
+      }
+    }
+    outRings.push(outer);
+    outHoles.push(holes);
+  }
+  return anyHole ? { rings: outRings, holes: outHoles } : { rings: outRings };
+}
+
+function shapes(g: Feature["geometry"]): { rings: Ring[]; holes?: Ring[][] } {
+  if (!g) return { rings: [] };
+  return clipMultiPoly(polygons(g));
+}
+
+function clipSingleRing(ring: Ring): { rings: Ring[]; holes?: Ring[][] } {
+  const pc: PcRing = [...ring.map(([lat, lon]) => [lon, lat] as [number, number]), [ring[0][1], ring[0][0]]];
+  return clipMultiPoly([[pc]]);
+}
+
+// The lowest and highest representative ground under an area (respecting holes!), from the terrain grid.
+function groundRange(ft: Int16Array, shape: { rings: Ring[]; holes?: Ring[][] }): [low: number, high: number] {
   let top = -Infinity, low = Infinity;
-  for (const ring of rs) {
+  for (const ring of shape.rings) {
     const lats = ring.map((p) => p[0]), lons = ring.map((p) => p[1]);
     const j0 = Math.max(0, Math.floor(((BOUNDS.n - Math.max(...lats)) / (BOUNDS.n - BOUNDS.s)) * (DEM.ny - 1)));
     const j1 = Math.min(DEM.ny - 1, Math.ceil(((BOUNDS.n - Math.min(...lats)) / (BOUNDS.n - BOUNDS.s)) * (DEM.ny - 1)));
@@ -261,52 +361,101 @@ function groundRange(ft: Int16Array, rs: Ring[]): [low: number, high: number] {
     for (let j = j0; j <= j1; j++) {
       for (let i = i0; i <= i1; i++) {
         const lat = BOUNDS.n - (j / (DEM.ny - 1)) * (BOUNDS.n - BOUNDS.s), lon = BOUNDS.w + (i / (DEM.nx - 1)) * (BOUNDS.e - BOUNDS.w);
-        let inside = false;
-        for (let k = 0, m = ring.length - 1; k < ring.length; m = k++) {
-          const [ya, xa] = ring[k], [yb, xb] = ring[m];
-          if (ya > lat !== yb > lat && lon < ((xb - xa) * (lat - ya)) / (yb - ya) + xa) inside = !inside;
-        }
-        if (inside) [low, top] = [Math.min(low, ft[j * DEM.nx + i]), Math.max(top, ft[j * DEM.nx + i])];
+        if (inArea(shape, lat, lon)) [low, top] = [Math.min(low, ft[j * DEM.nx + i]), Math.max(top, ft[j * DEM.nx + i])];
       }
     }
   }
   return Number.isFinite(top) ? [low, top] : [GROUND, GROUND];
 }
 
-async function airspace(ground: Int16Array): Promise<Area[]> {
+function classifyVertical(
+  val: number,
+  uom: string | null,
+  code: string | null,
+  gRange: [number, number],
+  end: 0 | 1,
+): { ft: number; ref: AltRef; agl?: number } {
+  if (code === "UNLTD") return { ft: TOP, ref: "UNLTD" };
+  if (val === -9998) return end === 0 ? { ft: GROUND, ref: "SFC" } : { ft: TOP, ref: "MSL" };
+  if (code === "SFC") {
+    if (val <= 0) return { ft: GROUND, ref: "SFC" };
+    return { ft: gRange[end] + val, ref: "AGL", agl: val };
+  }
+  return { ft: Math.min(TOP, feet(val, uom, code, GROUND)), ref: "MSL" };
+}
+
+async function airspace(ground: Int16Array, maxGround: Int16Array): Promise<Area[]> {
   const areas: Omit<Area, "id">[] = [];
   // US records only: Mexico's and Canada's come as TMA, CTR and the like (Tijuana's TCA, as Class D).
   for (const f of await query("Class_Airspace", undefined, "TYPE_CODE IN ('CLASS','MODE-C')")) {
     const p = f.properties;
     const kind = classKind(p.CLASS as string, p.LOCAL_TYPE as string, Number(p.LOWER_VAL), p.LOWER_CODE as string);
     if (!kind) continue;
-    const floor = feet(Number(p.LOWER_VAL), p.LOWER_UOM as string, p.LOWER_CODE as string, GROUND);
-    // Class E mostly has no ceiling of its own (-9998): surface areas are drawn up to where the 700 ft floor starts, and
-    // the 700 ft area is a sheet. One standing in for a part-time Class D keeps the ceiling it publishes.
-    const upper = Number(p.UPPER_VAL);
-    const rs = rings(f.geometry);
+    const shape = shapes(f.geometry);
+    if (!shape.rings.length) continue;
+    const gRange = groundRange(ground, shape);
+    const maxRange = groundRange(maxGround, shape);
+    const lowerVal = Number(p.LOWER_VAL), upperVal = Number(p.UPPER_VAL);
+    const lowerCode = p.LOWER_CODE as string | null, upperCode = p.UPPER_CODE as string | null;
+    const lo =
+      lowerCode === "SFC" && lowerVal === 0
+        ? { ft: GROUND, ref: "SFC" as AltRef }
+        : lowerCode === "SFC" && lowerVal > 0
+          ? { ft: GROUND + lowerVal, ref: "AGL" as AltRef, agl: lowerVal }
+          : { ft: feet(lowerVal, p.LOWER_UOM as string, lowerCode, GROUND), ref: "MSL" as AltRef };
     // TNI: up to but not including, charted with a minus (-30, under a Class B floor at 3,000): the ceiling is 2,999.
     const tni = p.UPPER_DESC === "TNI" && ["B", "C", "D", "E"].includes(kind) ? 1 : 0;
-    const ceiling = kind === "E" && upper === -9998 ? groundRange(ground, rs)[1] + 700 : kind === "E700" ? floor : kind === "EFLOOR" ? TOP : Math.min(TOP, feet(upper, p.UPPER_UOM as string, p.UPPER_CODE as string, GROUND)) - tni;
-    areas.push({ kind, name: String(p.NAME), floor, ceiling, rings: rs });
+    let hi: { ft: number; ref: AltRef; agl?: number };
+    if (kind === "E" && upperVal === -9998) {
+      hi = { ft: maxRange[1] + 700, ref: "AGL", agl: 700 };
+    } else if (kind === "E700") {
+      hi = { ft: lo.ft, ref: "AGL", agl: 700 };
+    } else if (kind === "EFLOOR") {
+      hi = { ft: TOP, ref: "MSL" };
+    } else {
+      const c = classifyVertical(upperVal, p.UPPER_UOM as string, upperCode, maxRange, 1);
+      hi = { ...c, ft: c.ref === "UNLTD" ? TOP : c.ft - tni };
+    }
+    areas.push({
+      kind,
+      name: String(p.NAME),
+      floor: lo.ft,
+      ceiling: hi.ft,
+      floorRef: lo.ref,
+      ceilRef: hi.ref,
+      ...(lo.agl !== undefined && { floorAgl: lo.agl }),
+      ...(hi.agl !== undefined && { ceilAgl: hi.agl }),
+      ...(lo.ref === "SFC" || lo.ref === "AGL" || hi.ref === "AGL" ? { groundRange: gRange } : {}),
+      ...shape,
+    });
   }
-  // A height above the ground (500 AGL) over terrain that varies, as one height: a floor over the lowest ground under the
-  // area and a ceiling over the highest, so the drawn volume holds the real one and neither sinks into hills.
-  // No value (-9998: the ADIZ, offshore Class E's ceiling) is the surface for a floor and the top for a ceiling.
-  const msl = (val: number, uom: string, code: string, rs: Ring[], end: 0 | 1) =>
-    val === -9998 && code !== "UNLTD" ? [GROUND, TOP][end] : code === "SFC" && val > 0 ? groundRange(ground, rs)[end] + val : feet(val, uom, code, GROUND);
   const special = async (layer: string, where: string, kindOf: (p: Feature["properties"]) => Kind | null, named: (p: Feature["properties"]) => string) => {
     for (const f of await query(layer, undefined, where)) {
       const p = f.properties;
       const kind = kindOf(p);
       if (!kind) continue;
-      const rs = rings(f.geometry);
-      const floor = msl(Number(p.LOWER_VAL), p.LOWER_UOM as string, p.LOWER_CODE as string, rs, 0);
+      const shape = shapes(f.geometry);
+      if (!shape.rings.length) continue;
+      const gRange = groundRange(ground, shape);
+      const maxRange = groundRange(maxGround, shape);
+      const lo = classifyVertical(Number(p.LOWER_VAL), p.LOWER_UOM as string, p.LOWER_CODE as string, gRange, 0);
       const tni = p.UPPER_DESC === "TNI" ? 1 : 0;
-      const ceiling = Math.min(TOP, msl(Number(p.UPPER_VAL), p.UPPER_UOM as string, p.UPPER_CODE as string, rs, 1)) - tni;
+      const hiRaw = classifyVertical(Number(p.UPPER_VAL), p.UPPER_UOM as string, p.UPPER_CODE as string, maxRange, 1);
+      const hi = { ...hiRaw, ft: hiRaw.ref === "UNLTD" ? TOP : Math.min(TOP, hiRaw.ft) - tni };
       // Some records carry a placeholder SFC-to-SFC shape; nothing to draw.
-      if (ceiling <= floor) continue;
-      areas.push({ kind, name: named(p), floor, ceiling, rings: rs });
+      if (hi.ft <= lo.ft) continue;
+      areas.push({
+        kind,
+        name: named(p),
+        floor: lo.ft,
+        ceiling: hi.ft,
+        floorRef: lo.ref,
+        ceilRef: hi.ref,
+        ...(lo.agl !== undefined && { floorAgl: lo.agl }),
+        ...(hi.agl !== undefined && { ceilAgl: hi.agl }),
+        ...(lo.ref === "SFC" || lo.ref === "AGL" || hi.ref === "AGL" ? { groundRange: gRange } : {}),
+        ...shape,
+      });
     }
   };
   await special("Special_Use_Airspace", "COUNTRY = 'UNITED STATES'", (p) => suaKind(p.TYPE_CODE as string), (p) => String(p.NAME));
@@ -317,18 +466,22 @@ async function airspace(ground: Int16Array): Promise<Area[]> {
   // prints the ring; it is in no airspace layer, so it comes from the VOR's position in the CIFP.
   const dca = cifpPositions((await cifp()).split("\n")).get("D |DCA|K6");
   if (dca) {
-    const ring = clipRing(circle(dca[0], dca[1], 60), BOUNDS);
-    if (ring.length >= 3) areas.push({ kind: "DC60", name: "DCA VOR/DME 60 NM", floor: GROUND, ceiling: GROUND, rings: [ring] });
+    const shape = clipSingleRing(circle(dca[0], dca[1], 60));
+    if (shape.rings.length) areas.push({ kind: "DC60", name: "DCA VOR/DME 60 NM", floor: GROUND, ceiling: GROUND, floorRef: "SFC", ceilRef: "SFC", ...shape });
   }
   // Disneyland's permanent TFR (14 CFR 99.7) is a NOTAM, not in any airspace layer: FDC 6/6925 (tfr.faa.gov, November 2026),
   // 3 NM around 33°48'05"N 117°55'17"W, the surface to 3,000 ft AGL. The FAA reissues it now and then under a new number.
-  const disney = clipRing(circle(33 + 48 / 60 + 5 / 3600, -(117 + 55 / 60 + 17 / 3600), 3), BOUNDS);
-  if (disney.length >= 3) areas.push({ kind: "TFR", name: "DISNEYLAND THEME PARK TFR", floor: GROUND, ceiling: groundRange(ground, [disney])[1] + 3000, rings: [disney] });
+  const disney = clipSingleRing(circle(33 + 48 / 60 + 5 / 3600, -(117 + 55 / 60 + 17 / 3600), 3));
+  if (disney.rings.length) {
+    const dRange = groundRange(ground, disney);
+    const dMax = groundRange(maxGround, disney);
+    areas.push({ kind: "TFR", name: "DISNEYLAND THEME PARK TFR", floor: GROUND, ceiling: dMax[1] + 3000, floorRef: "SFC", ceilRef: "AGL", ceilAgl: 3000, groundRange: dRange, ...disney });
+  }
   // A shelf two airports share can come twice, once under each name (Tucson International and Davis-Monthan's
   // Class C); the first one is kept.
   const seen = new Set<string>();
   const kept = areas.filter((a) => {
-    const key = `${a.kind}|${a.floor}|${a.ceiling}|${JSON.stringify(a.rings)}`;
+    const key = `${a.kind}|${a.floor}|${a.ceiling}|${a.floorRef ?? ""}|${JSON.stringify(a.rings)}|${JSON.stringify(a.holes ?? [])}`;
     if (a.rings.length === 0 || seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -337,14 +490,15 @@ async function airspace(ground: Int16Array): Promise<Area[]> {
   return kept.map((a, i) => ({ id: ids[i], ...a }));
 }
 
-// ---- Terrain: USGS 3DEP 1 arc-second tiles (public domain), sampled at the view's grid points, as 16-bit feet.
-// The grid's corners are the chart's corners, so it can't drift from the chart. (3DEP's exportImage service keeps
-// its pixels square and quietly grows the box, which squeezed the terrain north-south.)
-async function terrain() {
+// ---- Terrain: USGS 3DEP 1 arc-second tiles (public domain) sampled into two strictly separated lossless SCD1 products:
+//   1. dem.bin: representative point-bilinear elevation (feet NAVD88) for visual terrain & groundFt().
+//   2. max.bin: conservative cell-maximum elevation (feet NAVD88) across each ~0.25 NM grid cell, kept separate from
+//      representative terrain (used for AGL sheet anti-poke-through and conservative clearance checks; not for operational obstacle clearance).
+async function terrain(): Promise<{ ground: Int16Array; maxGround: Int16Array }> {
   type Tile = { data: Float32Array; w: number; h: number; ox: number; oy: number; rx: number; ry: number };
   const tiles: Tile[] = [];
-  // A tile n34w113 covers 33 to 34 N, 113 to 112 W. Its first overview level under 4 arc-seconds is plenty for
-  // cells about 12 arc-seconds apart, and is a few MB instead of 50.
+  // A tile n34w113 covers 33 to 34 N, 113 to 112 W. Its first overview level under 4 arc-seconds (~120 m) gives ~16
+  // samples per 0.25 NM cell, capturing both representative point elevation and cell maximum cleanly.
   for (let n = Math.floor(BOUNDS.s) + 1; n <= Math.ceil(BOUNDS.n); n++) {
     for (let w = Math.ceil(-BOUNDS.e); w <= Math.ceil(-BOUNDS.w); w++) {
       const name = `n${n}w${String(w).padStart(3, "0")}`;
@@ -365,31 +519,63 @@ async function terrain() {
       tiles.push({ data, w: img.getWidth(), h: img.getHeight(), ox, oy, rx: rx * f, ry: ry * f });
     }
   }
-  // Bilinear, between pixel centers.
+  const cleanVal = (v: number) => (SEA ? Math.max(0, v) : v < -1000 ? 0 : v);
+  // Bilinear, between pixel centers (representative point elevation).
   const meters = (lat: number, lon: number) => {
     for (const t of tiles) {
       const c = (lon - t.ox) / t.rx - 0.5, r = (lat - t.oy) / t.ry - 0.5;
       if (c < 0 || r < 0 || c > t.w - 1 || r > t.h - 1) continue;
       const [c0, r0] = [Math.min(Math.floor(c), t.w - 2), Math.min(Math.floor(r), t.h - 2)];
       const [fc, fr] = [c - c0, r - r0];
-      // Tiles on the coast mark the sea with a no-data value far below zero.
-      const p = (dc: number, dr: number) => (SEA ? Math.max(0, t.data[(r0 + dr) * t.w + c0 + dc]) : t.data[(r0 + dr) * t.w + c0 + dc]);
+      const p = (dc: number, dr: number) => cleanVal(t.data[(r0 + dr) * t.w + c0 + dc]);
       return (p(0, 0) * (1 - fc) + p(1, 0) * fc) * (1 - fr) + (p(0, 1) * (1 - fc) + p(1, 1) * fc) * fr;
     }
     if (SEA) return 0;
     throw new Error(`no 3DEP tile covers ${lat}, ${lon}`);
   };
+  // Conservative cell maximum over the half-cell window centered at (lat, lon).
+  const halfLon = 0.5 * (BOUNDS.e - BOUNDS.w) / (DEM.nx - 1);
+  const halfLat = 0.5 * (BOUNDS.n - BOUNDS.s) / (DEM.ny - 1);
+  const maxMeters = (lat: number, lon: number, repM: number) => {
+    let best = repM;
+    const s = lat - halfLat, n = lat + halfLat, w = lon - halfLon, e = lon + halfLon;
+    for (const t of tiles) {
+      const tW = t.ox, tE = t.ox + t.w * t.rx;
+      const tN = t.oy, tS = t.oy + t.h * t.ry;
+      if (e < tW || w > tE || n < tS || s > tN) continue;
+      const c0 = Math.max(0, Math.floor((w - t.ox) / t.rx));
+      const c1 = Math.min(t.w - 1, Math.ceil((e - t.ox) / t.rx));
+      const r0 = Math.max(0, Math.floor((n - t.oy) / t.ry));
+      const r1 = Math.min(t.h - 1, Math.ceil((s - t.oy) / t.ry));
+      for (let r = r0; r <= r1; r++) {
+        const row = r * t.w;
+        for (let c = c0; c <= c1; c++) {
+          const v = cleanVal(t.data[row + c]);
+          if (v > best) best = v;
+        }
+      }
+    }
+    return best;
+  };
   const ft = new Int16Array(DEM.nx * DEM.ny);
+  const maxFt = new Int16Array(DEM.nx * DEM.ny);
   for (let j = 0; j < DEM.ny; j++) {
+    const lat = BOUNDS.n - (j / (DEM.ny - 1)) * (BOUNDS.n - BOUNDS.s);
     for (let i = 0; i < DEM.nx; i++) {
-      const lat = BOUNDS.n - (j / (DEM.ny - 1)) * (BOUNDS.n - BOUNDS.s), lon = BOUNDS.w + (i / (DEM.nx - 1)) * (BOUNDS.e - BOUNDS.w);
-      ft[j * DEM.nx + i] = Math.round(Math.max(LAKE, meters(lat, lon) * 3.28084));
+      const lon = BOUNDS.w + (i / (DEM.nx - 1)) * (BOUNDS.e - BOUNDS.w);
+      const repM = meters(lat, lon);
+      const repFt = Math.round(Math.max(LAKE, repM * 3.28084));
+      const hiFt = Math.round(Math.max(repFt, LAKE, maxMeters(lat, lon, repM) * 3.28084));
+      ft[j * DEM.nx + i] = repFt;
+      maxFt[j * DEM.nx + i] = hiFt;
     }
   }
   await mkdir(OUT, { recursive: true });
-  await writeFile(join(OUT, "dem.bin"), new Uint8Array(ft.buffer));
-  console.log(`terrain ${DEM.nx}x${DEM.ny}, ${ft.reduce((a, b) => Math.min(a, b))} to ${ft.reduce((a, b) => Math.max(a, b))} ft`);
-  return ft;
+  const [demEnc, maxEnc] = await Promise.all([encodeDem(ft, DEM.nx, DEM.ny), encodeDem(maxFt, DEM.nx, DEM.ny)]);
+  await writeFile(join(OUT, "dem.bin"), demEnc);
+  await writeFile(join(OUT, "max.bin"), maxEnc);
+  console.log(`terrain ${DEM.nx}x${DEM.ny}, rep ${ft.reduce((a, b) => Math.min(a, b))}..${ft.reduce((a, b) => Math.max(a, b))} ft (${(demEnc.byteLength / 1024).toFixed(1)} KB SCD1), max peak ${maxFt.reduce((a, b) => Math.max(a, b))} ft (${(maxEnc.byteLength / 1024).toFixed(1)} KB SCD1)`);
+  return { ground: ft, maxGround: maxFt };
 }
 
 // ---- Procedures from the current CIFP cycle (every 28 days, on the same dates as the charts): approaches, departures
@@ -587,22 +773,36 @@ for (const name of named.length ? named : Object.keys(AREAS)) {
   const cut = (b: Bounds): Bounds => ({ s: Math.max(b.s, BOUNDS.s), w: Math.max(b.w, BOUNDS.w), n: Math.min(b.n, BOUNDS.n), e: Math.min(b.e, BOUNDS.e) });
   const tac = area.tac && { bounds: cut(area.tac[1]), ...(area.tac[2] ?? { zip: `tac-files/${area.tac[0]}_TAC`, tif: "TAC.tif" }) };
   const ifrArea = area.ifrArea && { ...area.ifrArea, bounds: cut(area.ifrArea.bounds) };
-  if (!process.argv.includes("--no-chart") && !process.argv.includes("--terrain-only")) {
+  const airspaceOnly = process.argv.includes("--airspace-only");
+  const skipTerrain = process.argv.includes("--no-terrain");
+  if (!process.argv.includes("--no-chart") && !process.argv.includes("--terrain-only") && !airspaceOnly) {
     const VFR = `https://aeronav.faa.gov/visual/${m}-${d}-${y}`, ENR = `https://aeronav.faa.gov/enroute/${m}-${d}-${y}`;
     await chart(area.sectional.map(([n, box, frame]) => ({ url: `${VFR}/sectional-files/${n}.zip`, tif: "SEC.tif", box, frame })), BOUNDS, "sectional.webp", area.sectionalBlank);
     if (tac) await chart([{ url: `${VFR}/${tac.zip}.zip`, tif: tac.tif }], tac.bounds, "tac.webp");
     await chart(area.low.map(([n, ...panels]) => ({ url: `${ENR}/enr_${n.toLowerCase()}.zip`, tif: `ENR_${n}.tif`, panels })), BOUNDS, "low.webp");
     if (ifrArea) await chart([{ url: `${ENR}/${ifrArea.zip}.zip`, tif: ifrArea.tif }], ifrArea.bounds, "area.webp");
   }
-  const ground = await terrain();
+  const { ground, maxGround } = skipTerrain
+    ? {
+        ground: await decodeDem(await readFile(join(OUT, "dem.bin"))),
+        maxGround: existsSync(join(OUT, "max.bin")) ? await decodeDem(await readFile(join(OUT, "max.bin"))) : await decodeDem(await readFile(join(OUT, "dem.bin"))),
+      }
+    : await terrain();
   if (process.argv.includes("--terrain-only")) continue;
-  const areas = await airspace(ground);
+  const areas = await airspace(ground, maxGround);
+  if (airspaceOnly) {
+    const prev = JSON.parse(await readFile(join(OUT, "area.json"), "utf8")) as AirspaceFile;
+    const updated: AirspaceFile = { ...prev, dem: { url: "dem.bin", ...DEM }, maxDem: { url: "max.bin", ...DEM }, areas };
+    await writeFile(join(OUT, "area.json"), JSON.stringify(updated));
+    console.log(`${name}: updated ${areas.length} areas (${areas.filter((a) => a.holes?.length).length} with holes)`);
+    continue;
+  }
   const { airports, airways, waypoints } = await procedures();
   const t = await dtpp();
   await diagrams(airports, t);
   const hasPlates = await plates(airports, t);
   const charts = { sectional: "sectional.webp", ...(tac && { tac: { url: "tac.webp", bounds: tac.bounds } }), low: "low.webp", ...(ifrArea && { area: { url: "area.webp", bounds: ifrArea.bounds } }) };
-  const file: AirspaceFile = { edition: `${y}-${m}-${d}`, cycle: cycleDate.toISOString().slice(0, 10), bounds: BOUNDS, ground: GROUND, charts, dem: { url: "dem.bin", ...DEM }, areas, airports, airways, waypoints, ...(hasPlates && { plates: true as const }) };
+  const file: AirspaceFile = { edition: `${y}-${m}-${d}`, cycle: cycleDate.toISOString().slice(0, 10), bounds: BOUNDS, ground: GROUND, charts, dem: { url: "dem.bin", ...DEM }, maxDem: { url: "max.bin", ...DEM }, areas, airports, airways, waypoints, ...(hasPlates && { plates: true as const }) };
   await writeFile(join(OUT, "area.json"), JSON.stringify(file));
   console.log([...new Set(areas.map((a) => a.kind))].map((k) => `${k} ${areas.filter((a) => a.kind === k).length}`).join(", "));
   console.log(`airways ${airways.length}, legs ${airways.reduce((n, a) => n + a.legs.length, 0)}, no MEA ${airways.flatMap((a) => a.legs).filter((l) => l.ft === null).length}, waypoints ${waypoints.length}`);

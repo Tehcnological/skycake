@@ -1,7 +1,7 @@
 // Free roam's controls, over the 3D view. Desktop: floating panels in the corners (Airspace top left, search top
 // right, view buttons bottom right). Phone: a tab bar along the bottom, menus as sheets above it. One DOM for both;
 // style.css decides what shows. Every change goes through roam.ts and reaches the viewer as a scene.
-import { KINDS, chartsIn, feetText, modeOf, pickChart, shownIn, type AirspaceFile, type ChartName, type Kind, type Mode } from "./airspace.js";
+import { KINDS, areaCeilingText, areaFloorText, chartsIn, modeOf, pickChart, shownIn, type AirspaceFile, type ChartName, type Kind, type Mode } from "./airspace.js";
 import type { Procedure } from "./procedure.js";
 import { add, pickAirport, raiseNow, remove, sceneOf, start, toggleDiagram, type Roam } from "./roam.js";
 import { SceneError, framedOnly, resolve, type ProcedureRef, type Scene } from "./scene.js";
@@ -244,7 +244,7 @@ export function freeRoam(c: Context): Promise<void> {
     const raised = v.raisedAreas().flatMap((id) => data.areas.find((a) => a.id === id) ?? []);
     summary.textContent = describe({
       chart: `${L.charts[chart]} ${data.edition}`,
-      areas: raised.map((a) => ({ name: a.name, floor: feetText(a.floor, data.ground), ceiling: feetText(a.ceiling, data.ground) })),
+      areas: raised.map((a) => ({ name: a.name, floor: areaFloorText(a, data.ground), ceiling: areaCeilingText(a, data.ground) })),
       procedures: r.procedures.map((p) => `${p.airport} ${p.name}`),
     }, L);
   };

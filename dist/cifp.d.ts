@@ -1,4 +1,4 @@
-/** Distance in NM, flat-earth: fine across one chart. */
+/** Distance in NM on the WGS84 ellipsoid. */
 export declare function nm(lat1: number, lon1: number, lat2: number, lon2: number): number;
 /** "I07L" -> "ILS RWY 07L", "R08-Y" -> "RNAV (GPS) Y RWY 08", "VDM-A" -> "VOR/DME-A". */
 export declare function approachName(id: string): string;

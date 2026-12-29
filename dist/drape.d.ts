@@ -1,0 +1,21 @@
+export type DrapeGrid = {
+    width: number;
+    depth: number;
+    cx: number;
+    cz: number;
+    cw: number;
+    cd: number;
+    lift: (x: number, z: number) => number;
+};
+export type DrapeStats = {
+    verts: number[];
+    cellsTested: number;
+    cellsInteriorDirect: number;
+    cellsClipped: number;
+};
+/**
+ * Triangulate a terrain-following polygon (outer ring + optional holes) over a regular grid without clipping
+ * strictly interior or strictly exterior cells. Interior cells emit two direct triangles; only cells crossed by
+ * a boundary edge invoke clipping + triangulation (`triangulate` callback, e.g. THREE.ShapeUtils.triangulateShape).
+ */
+export declare function drapeRing(outer: number[][], holes: number[][][], grid: DrapeGrid, triangulate: (contour: [number, number][], holeContours: [number, number][][]) => number[][]): DrapeStats;

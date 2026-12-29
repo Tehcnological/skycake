@@ -4,9 +4,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { deepest, inRing, type AirspaceFile } from "./airspace.js";
 import { classAt, groundFt, nearBoundary, needs, type Class } from "./airclass.js";
+import { decodeDem } from "./dem.js";
 
 const data: AirspaceFile = JSON.parse(readFileSync("data/phoenix/area.json", "utf8"));
-const grid = new Int16Array(readFileSync("data/phoenix/dem.bin").buffer);
+const grid = await decodeDem(readFileSync("data/phoenix/dem.bin"));
 const inside = (id: string) => { const a = data.areas.find((x) => x.id === id)!; return deepest(a.rings[0]) as [number, number]; };
 
 test("ground comes from the grid, row 0 north; flat without it", () => {

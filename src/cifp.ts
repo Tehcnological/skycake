@@ -1,9 +1,9 @@
 // Shared pieces of the FAA CIFP (ARINC 424-18, 132 columns): fix positions, approach names, fix roles, distances.
+import { geodesicNm } from "./geodesic.js";
 
-/** Distance in NM, flat-earth: fine across one chart. */
+/** Distance in NM on the WGS84 ellipsoid. */
 export function nm(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const x = (lon2 - lon1) * Math.cos(((lat1 + lat2) / 2) * (Math.PI / 180));
-  return Math.hypot(x, lat2 - lat1) * 60;
+  return geodesicNm(lat1, lon1, lat2, lon2);
 }
 
 // ARINC 424 approach types (route type of the final approach) as the charts name them.

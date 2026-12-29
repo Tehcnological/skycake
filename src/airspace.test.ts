@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { KINDS, areaIds, boundaryKind, circle, classKind, clipRing, deepest, feet, hundreds, inRing, suaKind, type AirspaceFile, type Ring } from "./airspace.js";
+import { decodeDem } from "./dem.js";
+import { geodesicNm } from "./geodesic.js";
 
 test("FAA records map to chart kinds; default 1,200 ft Class E and Class A are left out", () => {
   assert.equal(classKind("B", "CLASS_B", 0, "SFC"), "B");
@@ -80,10 +82,10 @@ test("built Phoenix data has the Class B surface area and only known kinds", () 
   assert.ok(f.areas.every((a) => a.rings.flat().every(([lat, lon]) => lat >= f.bounds.s - 1e-9 && lat <= f.bounds.n + 1e-9 && lon >= f.bounds.w - 1e-9 && lon <= f.bounds.e + 1e-9)));
 });
 
-test("terrain lines up with the chart: known summits stand at their own spots", () => {
+test("terrain lines up with the chart: known summits stand at their own spots", async () => {
   const f: AirspaceFile = JSON.parse(readFileSync(new URL("../data/phoenix/area.json", import.meta.url), "utf8"));
   const raw = readFileSync(new URL(`../data/phoenix/${f.dem.url}`, import.meta.url));
-  const ft = new Int16Array(raw.buffer, raw.byteOffset, raw.length / 2);
+  const ft = await decodeDem(raw);
   const { nx, ny } = f.dem, b = f.bounds;
   // Highest of the grid points around a spot; the grid's corners are the chart's corners.
   const near = (lat: number, lon: number) => {
@@ -142,12 +144,12 @@ test("built data: DC's SFRA and FRZ, R-4001A to the top, Luke's SATR, and Dahlon
   assert.ok(atl.areas.find((a) => a.name === "A-685")!.ceiling > 2700);
 });
 
-test("a 60 NM circle is 60 NM from its centre all round", () => {
+test("a 60 NM circle is 60 NM from its centre all round on WGS84", () => {
   const c = circle(38.86, -77.04, 60);
   assert.equal(c.length, 120);
   for (const [lat, lon] of c) {
-    const nm = Math.hypot((lat - 38.86) * 60, (lon + 77.04) * 60 * Math.cos((38.86 * Math.PI) / 180));
-    assert.ok(Math.abs(nm - 60) < 0.05, String(nm));
+    const nm = geodesicNm(38.86, -77.04, lat, lon);
+    assert.ok(Math.abs(nm - 60) < 0.002, String(nm));
   }
 });
 

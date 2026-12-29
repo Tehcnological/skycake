@@ -6,7 +6,7 @@ export type Class = {
     overBC: boolean;
     agl: number;
 };
-/** Ground height in feet: bilinear over the DEM (row 0 north, column 0 west, over the bounds), or the field elevation without a grid. */
+/** Ground height in feet: bilinear over the representative DEM (row 0 north, column 0 west, over the bounds), or the field elevation without a grid. */
 export declare function groundFt(data: AirspaceFile, grid: Int16Array | null, lat: number, lon: number): number;
 export declare function classAt(data: AirspaceFile, grid: Int16Array | null, lat: number, lon: number, ft: number): Class;
 export declare function needs(c: Class, ft: number): {
@@ -14,5 +14,5 @@ export declare function needs(c: Class, ft: number): {
     radio: boolean;
     transponder: boolean;
 };
-/** Within 0.5 NM of an outline edge, or 300 ft of a floor, ceiling, or level where the class changes. Such points make poor quiz questions. */
+/** Within 0.5 NM of an outline edge (outer or hole), or 300 ft of a floor, ceiling, or level where the class changes. */
 export declare function nearBoundary(data: AirspaceFile, grid: Int16Array | null, lat: number, lon: number, ft: number): boolean;

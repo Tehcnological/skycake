@@ -1,3 +1,4 @@
+import { geodesicDirect } from "./geodesic.js";
 /** One toggle each. Order is the legend order. */
 export const KINDS = ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "ADIZ", "DC60"];
 /** Drawn as a sheet (E700: 700 ft above the ground; EFLOOR: Class E from any other floor) or a line (Mode C veils, the ADIZ,
@@ -57,13 +58,55 @@ export function feet(val, uom, code, ground) {
         return ground + val;
     return uom === "FL" ? val * 100 : val;
 }
-/** An altitude as the answer card says it: SFC at the surface, else feet with a thousands comma (5,000). */
-export const feetText = (ft, ground) => (ft <= ground ? "SFC" : ft.toLocaleString("en-US"));
+/** Whether an area starts at the surface (uses explicit floorRef when present, falling back to legacy floor <= ground). */
+export const isSurface = (a, ground) => a.floorRef !== undefined ? a.floorRef === "SFC" : a.floor <= ground;
+/** Point-local floor altitude in feet MSL for an area, honoring SFC, AGL, and MSL semantics. */
+export function floorFtAt(a, localGround, dataGround) {
+    if (a.floorRef === "SFC")
+        return localGround;
+    if (a.floorRef === "AGL")
+        return localGround + (a.floorAgl ?? 0);
+    if (a.floorRef === "MSL")
+        return a.floor;
+    return a.floor <= dataGround ? localGround : a.floor;
+}
+/** Point-local ceiling altitude in feet MSL for an area, honoring UNLTD, AGL, and MSL semantics. */
+export function ceilingFtAt(a, localGround) {
+    if (a.ceilRef === "UNLTD")
+        return Infinity;
+    if (a.ceilRef === "AGL")
+        return localGround + (a.ceilAgl ?? 0);
+    return a.ceiling;
+}
+/** An altitude as the answer card says it: SFC at the surface, AGL when given, else feet with a thousands comma (5,000). */
+export function feetText(ft, ground, ref, agl) {
+    if (ref === "SFC")
+        return "SFC";
+    if (ref === "UNLTD")
+        return "UNLTD";
+    if (ref === "AGL" && agl !== undefined)
+        return `${agl.toLocaleString("en-US")} AGL`;
+    if (ref === "MSL" || ref === "AGL")
+        return ft.toLocaleString("en-US");
+    return ft <= ground ? "SFC" : ft.toLocaleString("en-US");
+}
 /** Hundreds of feet, as the chart writes them; the ground floor reads SFC, and a ceiling up to but not including an
  * altitude (2,999) reads with a minus (-30). */
-export const hundreds = (ft, ground) => (ft <= ground ? "SFC" : ft % 100 === 99 ? `-${(ft + 1) / 100}` : String(Math.round(ft / 100)));
+export function hundreds(ft, ground, ref) {
+    if (ref === "SFC")
+        return "SFC";
+    if (ref === "UNLTD")
+        return "UNLTD";
+    if (ref === undefined && ft <= ground)
+        return "SFC";
+    return ft % 100 === 99 ? `-${(ft + 1) / 100}` : String(Math.round(ft / 100));
+}
+export const areaFloorText = (a, ground) => feetText(a.floor, ground, a.floorRef, a.floorAgl);
+export const areaCeilingText = (a, ground) => feetText(a.ceiling, ground, a.ceilRef, a.ceilAgl);
+export const areaFloorHundreds = (a, ground) => hundreds(a.floor, ground, a.floorRef);
+export const areaCeilingHundreds = (a, ground) => hundreds(a.ceiling, ground, a.ceilRef);
 // Ids keep a TNI ceiling's whole hundreds (30, not -30), so they stayed the same when the data started recording it.
-const idFeet = (ft, ground) => (ft <= ground ? "SFC" : String(Math.round(ft / 100)));
+const idFeet = (ft, ground, ref) => (ref !== undefined ? ref === "SFC" : ft <= ground) ? "SFC" : String(Math.round(ft / 100));
 /**
  * One readable id per area, in the same order: kind and name ("d-chandler-municipal-airport-class-d"); where that
  * repeats, the floor and ceiling as the chart writes them ("b-phoenix-class-b-50-90"); where that still repeats, a
@@ -74,7 +117,7 @@ export function areaIds(areas, ground) {
     const count = (xs) => xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map());
     const base = areas.map(slug);
     const baseN = count(base);
-    const mid = areas.map((a, i) => (baseN.get(base[i]) > 1 ? `${base[i]}-${idFeet(a.floor, ground)}-${idFeet(a.ceiling, ground)}`.toLowerCase() : base[i]));
+    const mid = areas.map((a, i) => baseN.get(base[i]) > 1 ? `${base[i]}-${idFeet(a.floor, ground, a.floorRef)}-${idFeet(a.ceiling, ground, a.ceilRef)}`.toLowerCase() : base[i]);
     const midN = count(mid);
     const centre = (a) => {
         const r = a.rings[0];
@@ -93,12 +136,11 @@ export function areaIds(areas, ground) {
     }
     return out;
 }
-/** A circle of radius nm around a point, one corner every 3 degrees. Flat-earth: off by feet at 60 NM. */
+/** A WGS84 ellipsoidal geodesic circle of radius nm around a point, one corner every 3 degrees. */
 export function circle(lat, lon, nm) {
     return Array.from({ length: 120 }, (_, i) => {
-        const b = (i * 3 * Math.PI) / 180;
-        const dLat = (nm / 60) * Math.cos(b), dLon = (nm / 60) * Math.sin(b) / Math.cos((lat * Math.PI) / 180);
-        return [Math.round((lat + dLat) * 1e5) / 1e5, Math.round((lon + dLon) * 1e5) / 1e5];
+        const [la, lo] = geodesicDirect(lat, lon, i * 3, nm);
+        return [Math.round(la * 1e5) / 1e5, Math.round(lo * 1e5) / 1e5];
     });
 }
 /** Ray casting: is the point inside the ring? */
@@ -111,24 +153,40 @@ export function inRing(p, ring) {
     }
     return inside;
 }
-/** The spot on a coarse grid farthest from a ring's corners while inside it: where its tag goes, even on a curved shelf. */
-export function deepest(ring) {
+/** Point-in-polygon respecting interior holes. */
+export function inPoly(p, outer, holes) {
+    if (!inRing(p, outer))
+        return false;
+    return !holes?.some((h) => inRing(p, h));
+}
+/** Point-in-area across all outer rings, excluding any interior cutout holes. */
+export function inArea(a, lat, lon) {
+    const p = [lat, lon];
+    for (let i = 0; i < a.rings.length; i++) {
+        if (inPoly(p, a.rings[i], a.holes?.[i]))
+            return true;
+    }
+    return false;
+}
+/** The spot on a coarse grid farthest from a ring's corners (and any holes) while inside it: where its tag goes. */
+export function deepest(ring, holes) {
     const xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]);
     const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    const corners = holes?.length ? [...ring, ...holes.flat()] : ring;
     let best = ring[0], score = -1;
     for (let i = 1; i < 24; i++) {
         for (let j = 1; j < 24; j++) {
             const p = [x0 + ((x1 - x0) * i) / 24, y0 + ((y1 - y0) * j) / 24];
-            if (!inRing(p, ring))
+            if (!inPoly(p, ring, holes))
                 continue;
-            const d = Math.min(...ring.map((c) => Math.hypot(p[0] - c[0], p[1] - c[1])));
+            const d = Math.min(...corners.map((c) => Math.hypot(p[0] - c[0], p[1] - c[1])));
             if (d > score)
                 [best, score] = [p, d];
         }
     }
     return best;
 }
-/** Sutherland-Hodgman: the part of a ring inside the bounds. Fewer than 3 points means it lies outside. */
+/** Sutherland-Hodgman: the part of a convex/simple ring inside the bounds. Fewer than 3 points means it lies outside. */
 export function clipRing(ring, b) {
     const edges = [
         [(p) => p[0] >= b.s, (a, c) => at(a, c, 0, b.s)],

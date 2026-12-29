@@ -13,9 +13,13 @@ export declare const blockShape: (map: Streamed) => {
 };
 export declare const blockName: (s: number, w: number) => string;
 export type Terrain = {
-    /** Feet, evenly between the points of the finest grid held; 0 off the map. */
+    /** Representative elevation in feet, bilinear between points of the finest grid held; 0 off the map. */
     at(lat: number, lon: number): number;
+    /** Separate conservative cell-maximum elevation in feet when max grids are loaded, else null. Not for operational obstacle clearance. */
+    maxAt?(lat: number, lon: number): number | null;
     /** Loads the blocks under a box. False when one didn't come: that ground keeps the coarse grid, and is asked for again next time. */
     near(b: Bounds): Promise<boolean>;
 };
-export declare function openTerrain(base: string, map: Streamed, get?: typeof fetch): Promise<Terrain>;
+export declare function openTerrain(base: string, map: Streamed, get?: typeof fetch, opts?: {
+    conservativeMax?: boolean;
+}): Promise<Terrain>;

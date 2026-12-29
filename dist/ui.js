@@ -169,6 +169,8 @@ export async function mount(host, o) {
         // The viewer takes absolute URLs.
         data.charts = { sectional: url(data.charts.sectional), ...(data.charts.tac && { tac: { ...data.charts.tac, url: url(data.charts.tac.url) } }), ...(data.charts.low && { low: url(data.charts.low) }), ...(data.charts.area && { area: { ...data.charts.area, url: url(data.charts.area.url) } }) };
         data.dem = { ...data.dem, url: url(data.dem.url) };
+        if (data.maxDem)
+            data.maxDem = { ...data.maxDem, url: url(data.maxDem.url) };
         for (const a of data.airports)
             if (a.diagram)
                 a.diagram = { ...a.diagram, url: url(a.diagram.url) };

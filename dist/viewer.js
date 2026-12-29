@@ -14,7 +14,9 @@ import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { groundFt } from "./airclass.js";
-import { clipRing, deepest, feetText, hundreds, inRing, modeOf, shownIn, tappable as canTap } from "./airspace.js";
+import { areaCeilingHundreds, areaCeilingText, areaFloorHundreds, areaFloorText, deepest, inPoly, inRing, isSurface, modeOf, shownIn, tappable as canTap } from "./airspace.js";
+import { decodeDem } from "./dem.js";
+import { drapeRing } from "./drape.js";
 import { projectionOf } from "./projection.js";
 import { flick, isTap, twoFingers } from "./gesture.js";
 import { fixHit, fixTags, liftOver, placeOrder, tagOpen } from "./roam.js";
@@ -100,7 +102,7 @@ function el(tag, cls, ...kids) {
     return e;
 }
 /** Ceiling over floor, as the chart prints them. */
-export const fraction = (a, ground) => el("div", `frac ${STYLE[a.kind].color === MAGENTA ? "m" : "b"}`, el("b", "", hundreds(a.ceiling, ground)), el("b", "", hundreds(a.floor, ground)));
+export const fraction = (a, ground) => el("div", `frac ${STYLE[a.kind].color === MAGENTA ? "m" : "b"}`, el("b", "", areaCeilingHundreds(a, ground)), el("b", "", areaFloorHundreds(a, ground)));
 const same = (a, b) => a.airport === b.airport && a.name === b.name;
 export async function build(host, data, label, raised, 
 /** A tap on an airport's tag on the chart. */
@@ -159,10 +161,15 @@ a11y = false) {
     controls.touches = { ONE: null, TWO: null }; // touch is handled below, as on a maps app
     let dirty = true;
     controls.addEventListener("change", () => (dirty = true));
-    // The ground: the chart draped over the elevation grid. Without the grid it lies flat at the field elevation.
+    // The ground: the chart draped over the representative elevation grid. Without the grid it lies flat at the field elevation.
     const { nx, ny, url } = data.dem;
-    const grid = await fetch(url).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null);
-    const dem = grid && new Int16Array(grid);
+    const [grid, maxGrid] = await Promise.all([
+        fetch(url).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null),
+        data.maxDem ? fetch(data.maxDem.url).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null) : Promise.resolve(null),
+    ]);
+    const dem = grid && (await decodeDem(grid));
+    // Separate conservative cell-maximum grid (when available): used only for AGL anti-poke-through clearance, never as representative ground.
+    const maxDem = maxGrid && (await decodeDem(maxGrid));
     // Bilinear between the grid points, which are the ground mesh's vertices; the same sampling the quizzes use.
     const groundAt = (x, z) => nm(groundFt(data, dem, ...toLatLon(x, z)));
     const ground = new THREE.PlaneGeometry(width, depth, nx - 1, ny - 1);
@@ -172,12 +179,14 @@ a11y = false) {
         pos.setY(i, nm(dem ? dem[i] : data.ground));
     ground.computeVertexNormals();
     // A sheet a set height above the ground, for floors written AGL. It lies on a grid of cells twice the terrain's,
-    // each corner lifted above the highest ground around it so no ridge pokes through; cells on the edge are cut to the
-    // outline.
+    // each corner lifted above the highest ground around it (using conservative maxDem when available) so no ridge pokes
+    // through; interior cells emit direct quads and only boundary cells are clipped.
     const S = 2, cx = Math.ceil((nx - 1) / S), cz = Math.ceil((ny - 1) / S), cw = width / cx, cd = depth / cz;
     let top = null;
-    const drape = (ring, agl) => {
+    const triangulate2d = (contour, holeContours) => THREE.ShapeUtils.triangulateShape(contour.map(([x, z]) => new THREE.Vector2(x, z)), holeContours.map((h) => h.map(([x, z]) => new THREE.Vector2(x, z))));
+    const drape = (ring, ringHoles, agl) => {
         if (!top) {
+            const src = maxDem ?? dem;
             top = new Float32Array((cx + 1) * (cz + 1));
             for (let j = 0; j <= cz; j++) {
                 for (let i = 0; i <= cx; i++) {
@@ -185,7 +194,7 @@ a11y = false) {
                     for (let dj = -S; dj <= S; dj++)
                         for (let di = -S; di <= S; di++) {
                             const fi = Math.max(0, Math.min(nx - 1, i * S + di)), fj = Math.max(0, Math.min(ny - 1, j * S + dj));
-                            h = Math.max(h, dem ? dem[fj * nx + fi] : data.ground);
+                            h = Math.max(h, src ? src[fj * nx + fi] : data.ground);
                         }
                     top[j * (cx + 1) + i] = nm(h);
                 }
@@ -199,21 +208,7 @@ a11y = false) {
             const h = (di, dj) => t[(j + dj) * (cx + 1) + i + di];
             return (h(0, 0) * (1 - a) + h(1, 0) * a) * (1 - c) + (h(0, 1) * (1 - a) + h(1, 1) * a) * c + agl;
         };
-        const xs = ring.map((p) => p[0]), zs = ring.map((p) => p[1]);
-        const verts = [];
-        for (let j = Math.max(0, Math.floor((Math.min(...zs) + depth / 2) / cd)); j < Math.min(cz, Math.ceil((Math.max(...zs) + depth / 2) / cd)); j++) {
-            for (let i = Math.max(0, Math.floor((Math.min(...xs) + width / 2) / cw)); i < Math.min(cx, Math.ceil((Math.max(...xs) + width / 2) / cw)); i++) {
-                const x0 = -width / 2 + i * cw, z0 = -depth / 2 + j * cd;
-                // clipRing takes [lat, lon] against s/n and w/e; here the first coordinate is x and the second z.
-                const cut = clipRing(ring, { s: x0, n: x0 + cw, w: z0, e: z0 + cd });
-                if (cut.length < 3)
-                    continue;
-                const pts = cut.map(([x, z]) => new THREE.Vector2(x, z));
-                for (const tri of THREE.ShapeUtils.triangulateShape(pts, []))
-                    for (const k of tri)
-                        verts.push(pts[k].x, lift(pts[k].x, pts[k].y), pts[k].y);
-            }
-        }
+        const { verts } = drapeRing(ring, ringHoles, { width, depth, cx, cz, cw, cd, lift }, triangulate2d);
         const geo = new THREE.BufferGeometry();
         geo.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
         return geo;
@@ -360,7 +355,8 @@ a11y = false) {
         group.visible = false;
         world.add(group);
         const rings = area.rings.map((ring) => ring.map(([lat, lon]) => toMap(lat, lon)));
-        const live = { area, group, rings, picks: [], t: 0, goal: 0, size: Infinity };
+        const holes = area.rings.map((_, idx) => (area.holes?.[idx] ?? []).map((hole) => hole.map(([lat, lon]) => toMap(lat, lon))));
+        const live = { area, group, rings, holes, picks: [], t: 0, goal: 0, size: Infinity };
         // Tapping the chart picks the smallest area there.
         const xs = rings.flat().map((p) => p[0]), zs = rings.flat().map((p) => p[1]);
         live.size = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...zs) - Math.min(...zs));
@@ -409,8 +405,8 @@ a11y = false) {
             continue;
         }
         // SFC runs down into the terrain, which hides it: well below sea level, as a floor cap at 0 shares the chart's plane
-        // over the sea and flickers there (W-291 off San Diego).
-        const floor = area.floor <= data.ground ? -1000 : area.floor;
+        // over the sea and flickers there (W-291 off San Diego). Uses explicit floorRef so low MSL/AGL floors are never clamped.
+        const floor = isSurface(area, data.ground) ? -1000 : area.floor;
         // Stacked sections (R-2310A to 10,000, R-2310B from 10,000) would put two tints in one plane: the upper one's floor
         // cap is left out where an overlapping area of a see-through kind ends at its floor.
         const box = (a) => {
@@ -424,26 +420,31 @@ a11y = false) {
             const [s1, n1, w1, e1] = box(o);
             return s1 < n0 && s0 < n1 && w1 < e0 && w0 < e1;
         });
-        for (const r of rings) {
+        const aglDrapeFloor = area.floorRef === "AGL" && area.floorAgl !== undefined && area.groundRange && area.groundRange[1] - area.groundRange[0] > 300;
+        for (let ringIdx = 0; ringIdx < rings.length; ringIdx++) {
+            const r = rings[ringIdx];
+            const rHoles = holes[ringIdx];
             const shape = new THREE.Shape(r.map((p) => new THREE.Vector2(p[0], -p[1])));
+            for (const h of rHoles)
+                shape.holes.push(new THREE.Path(h.map((p) => new THREE.Vector2(p[0], -p[1]))));
             if (area.kind === "EFLOOR") {
-                // Flat at its floor (9,500 MSL, 2,000 MSL offshore), with a rim.
+                // Flat at its floor (9,500 MSL, 2,000 MSL offshore), with a rim and any interior cutout holes.
                 const sheet = new THREE.ShapeGeometry(shape);
                 sheet.rotateX(-Math.PI / 2);
                 sheet.translate(0, nm(area.floor), 0);
                 const mesh = new THREE.Mesh(sheet, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer }));
                 mesh.renderOrder = 2;
                 group.add(mesh);
-                const rim = r.flatMap((p, i) => {
-                    const n = r[(i + 1) % r.length];
+                const rim = [r, ...rHoles].flatMap((contour) => contour.flatMap((p, i) => {
+                    const n = contour[(i + 1) % contour.length];
                     return onEdge(p, n) ? [] : [p[0], nm(area.floor), p[1], n[0], nm(area.floor), n[1]];
-                });
+                }));
                 if (rim.length)
                     group.add(new LineSegments2(new LineSegmentsGeometry().setPositions(rim), wide(fat(s.color, 1, false, 0.7))));
                 continue;
             }
             if (!s.walls) {
-                const sheet = drape(r, nm(area.floor - data.ground));
+                const sheet = drape(r, rHoles, nm(area.floorAgl ?? (area.floor - data.ground)));
                 // One layer, as the fills: overlapping 700 ft areas at one height tint once and don't fight.
                 const mesh = new THREE.Mesh(sheet, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer }));
                 mesh.renderOrder = 2;
@@ -453,7 +454,8 @@ a11y = false) {
             }
             const geo = new THREE.ExtrudeGeometry(shape, { depth: Math.max(nm(area.ceiling - floor), 0.01), bevelEnabled: false });
             // Group 0 holds the caps, the floor's first and the roof's second, the same size.
-            if (stacked)
+            // Drop the flat floor cap when stacked or when replaced by a terrain-draped AGL floor sheet.
+            if (stacked || aglDrapeFloor)
                 geo.groups[0] = { ...geo.groups[0], start: geo.groups[0].start + geo.groups[0].count / 2, count: geo.groups[0].count / 2 };
             geo.rotateX(-Math.PI / 2);
             geo.translate(0, nm(floor), 0);
@@ -469,20 +471,30 @@ a11y = false) {
             fill.renderOrder = s.over ? 3 : 2;
             live.picks.push(fill);
             group.add(fill);
+            if (aglDrapeFloor) {
+                const aglSheet = drape(r, rHoles, nm(area.floorAgl));
+                const aglMesh = new THREE.Mesh(aglSheet, roof);
+                aglMesh.renderOrder = s.over ? 3 : 2;
+                live.picks.push(aglMesh);
+                group.add(aglMesh);
+            }
             // Rims top and bottom, then ribs on corners and every 2.5 NM along the wall.
             const rims = [], ribs = [];
-            let run = 0;
-            r.forEach((p, i) => {
-                const n = r[(i + 1) % r.length], o = r[(i + r.length - 1) % r.length];
-                for (const h of [area.floor, area.ceiling])
-                    rims.push(p[0], nm(h), p[1], n[0], nm(h), n[1]);
-                const turn = Math.abs(Math.atan2(n[1] - p[1], n[0] - p[0]) - Math.atan2(p[1] - o[1], p[0] - o[0]));
-                run += Math.hypot(n[0] - p[0], n[1] - p[1]);
-                if (Math.min(turn, 2 * Math.PI - turn) > 0.5 || run > 2.5) {
-                    ribs.push(p[0], nm(floor), p[1], p[0], nm(area.ceiling), p[1]);
-                    run = 0;
-                }
-            });
+            for (const contour of [r, ...rHoles]) {
+                let run = 0;
+                contour.forEach((p, i) => {
+                    const n = contour[(i + 1) % contour.length], o = contour[(i + contour.length - 1) % contour.length];
+                    const botA = aglDrapeFloor ? groundAt(p[0], p[1]) + nm(area.floorAgl) : nm(area.floor);
+                    const botB = aglDrapeFloor ? groundAt(n[0], n[1]) + nm(area.floorAgl) : nm(area.floor);
+                    rims.push(p[0], botA, p[1], n[0], botB, n[1], p[0], nm(area.ceiling), p[1], n[0], nm(area.ceiling), n[1]);
+                    const turn = Math.abs(Math.atan2(n[1] - p[1], n[0] - p[0]) - Math.atan2(p[1] - o[1], p[0] - o[0]));
+                    run += Math.hypot(n[0] - p[0], n[1] - p[1]);
+                    if (Math.min(turn, 2 * Math.PI - turn) > 0.5 || run > 2.5) {
+                        ribs.push(p[0], aglDrapeFloor ? botA : nm(floor), p[1], p[0], nm(area.ceiling), p[1]);
+                        run = 0;
+                    }
+                });
+            }
             const rim = new LineSegments2(new LineSegmentsGeometry().setPositions(rims), wide(fat(s.color, 1.6, s.line === "dashed")));
             if (s.line === "dashed")
                 rim.computeLineDistances();
@@ -491,9 +503,12 @@ a11y = false) {
                 group.add(new LineSegments2(new LineSegmentsGeometry().setPositions(ribs), wide(fat(s.color, 1, false, 0.45))));
         }
         if (s.walls) {
-            // The chart's own form: ceiling over floor, on the widest ring.
-            const widest = rings.reduce((a, c) => (c.length > a.length ? c : a));
-            const [x, z] = deepest(widest);
+            // The chart's own form: ceiling over floor, on the widest ring (clear of any holes).
+            let widestIdx = 0;
+            for (let i = 1; i < rings.length; i++)
+                if (rings[i].length > rings[widestIdx].length)
+                    widestIdx = i;
+            const [x, z] = deepest(rings[widestIdx], holes[widestIdx]);
             const node = fraction(area, data.ground);
             node.classList.add("tag");
             tagged.set(node, live);
@@ -959,7 +974,7 @@ a11y = false) {
             sfra = l;
         }
         const p = groundHit();
-        const flat = p && tappable.find((l) => l.goal === 0 && (!sfra || l.size < sfra.size) && inMode(l) && l.rings.some((ring) => inRing([p.x, p.z], ring)));
+        const flat = p && tappable.find((l) => l.goal === 0 && (!sfra || l.size < sfra.size) && inMode(l) && l.rings.some((ring, idx) => inPoly([p.x, p.z], ring, l.holes[idx])));
         return flat ?? sfra ?? null;
     };
     const tell = (l, e) => {
@@ -1433,10 +1448,10 @@ a11y = false) {
             const { x: cx, z: cz } = controls.target;
             // shortcut: an area counts when a point of its outline is in view or it lies under the view's centre, so one only
             // crossing the view edge to edge is missed. Upgrade if tap to find misses areas in use.
-            const areas = tappable.filter((l) => inMode(l) && (l.rings.some((r) => inRing([cx, cz], r)) || l.rings.some((r) => r.some(([x, z]) => seen(x, l.goal ? nm(l.area.ceiling) : groundAt(x, z), z)))));
+            const areas = tappable.filter((l) => inMode(l) && (l.rings.some((r, idx) => inPoly([cx, cz], r, l.holes[idx])) || l.rings.some((r) => r.some(([x, z]) => seen(x, l.goal ? nm(l.area.ceiling) : groundAt(x, z), z)))));
             const at = (lat, lon) => [lat, lon];
             return [
-                ...areas.map((l) => ({ area: l.area.id, name: l.area.name, floor: feetText(l.area.floor, data.ground), ceiling: feetText(l.area.ceiling, data.ground) })),
+                ...areas.map((l) => ({ area: l.area.id, name: l.area.name, floor: areaFloorText(l.area, data.ground), ceiling: areaCeilingText(l.area, data.ground) })),
                 ...shownFixes.filter(({ fix: f, tag, sym }) => (sym ?? tag).live() && seen(...toLocal([f.lat, f.lon, f.ft]).toArray())).map(({ fix: f }) => ({ fix: f.name, name: f.name, at: at(f.lat, f.lon) })),
                 ...data.airports.filter((a) => a.procedures.length && seen(...toLocal([a.lat, a.lon, a.elev]).toArray())).map((a) => ({ airport: a.id, name: a.name, at: at(a.lat, a.lon) })),
             ];

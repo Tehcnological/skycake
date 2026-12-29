@@ -1,6 +1,8 @@
-// Airspace for the 3D view: FAA records mapped to chart types, altitudes in feet MSL, and
-// outlines clipped to the chart area. Built by scripts/build-area.ts; the browser only reads the result.
+// Airspace for the 3D view: FAA records mapped to chart types, altitudes in feet MSL with explicit
+// vertical references (SFC, AGL, MSL, UNLTD), and hole-preserving outlines clipped to the chart area.
+// Built by scripts/build-area.ts; the browser only reads the result.
 import type { Airway, Waypoint } from "./airway.js";
+import { geodesicDirect } from "./geodesic.js";
 import type { Airport } from "./procedure.js";
 
 /** One toggle each. Order is the legend order. */
@@ -10,12 +12,30 @@ export type Kind = (typeof KINDS)[number];
  * the 60 NM ring around the DCA VOR/DME), not a volume: nothing to tap. */
 export const tappable = (k: Kind) => !["E700", "EFLOOR", "MODEC", "ADIZ", "DC60"].includes(k);
 export type Ring = [lat: number, lon: number][];
-/** id: stable across data rebuilds while the FAA record stays the same (areaIds), so content can name one area. */
-export type Area = { id: string; kind: Kind; name: string; floor: number; ceiling: number; rings: Ring[] };
+/** Vertical datum reference for an airspace floor or ceiling. */
+export type AltRef = "SFC" | "AGL" | "MSL" | "UNLTD";
+/**
+ * id: stable across data rebuilds while the FAA record stays the same (areaIds), so content can name one area.
+ * rings: exterior polygon outlines only. holes: optional parallel array where holes[i] holds interior cutout rings for rings[i].
+ * floorRef / ceilRef: explicit vertical references so SFC, AGL, MSL and UNLTD are never conflated with a regional scalar ground.
+ */
+export type Area = {
+  id: string;
+  kind: Kind;
+  name: string;
+  floor: number;
+  ceiling: number;
+  rings: Ring[];
+  holes?: Ring[][];
+  floorRef?: AltRef;
+  ceilRef?: AltRef;
+  floorAgl?: number;
+  ceilAgl?: number;
+  groundRange?: [low: number, high: number];
+};
 export type Bounds = { s: number; w: number; n: number; e: number };
-/** Terrain: rows north to south, 16-bit little-endian feet MSL. */
+/** Terrain: rows north to south, 16-bit little-endian feet MSL (raw Int16Array or lossless SCD1 compressed). */
 export type Dem = { url: string; nx: number; ny: number };
-/** One area's data (area.json). URLs are relative to the area's folder; each airport's procedures are in procedures/<id>.json. */
 /** The charts under the airspace: over the whole area the sectional and the IFR low; over its own map the TAC and the IFR area chart. */
 export type Charts = { sectional: string; tac?: { url: string; bounds: Bounds }; low?: string; area?: { url: string; bounds: Bounds } };
 export type ChartName = "tac" | "sectional" | "area" | "low";
@@ -29,9 +49,27 @@ export const modeOf = (c: ChartName): Mode => (c === "area" || c === "low" ? "if
 export const chartsIn = (c: Charts, m: Mode): ChartName[] => chartsOf(c).filter((x) => modeOf(x) === m);
 const IFR_TOO: readonly Kind[] = ["SFRA", "R", "P", "W", "MOA", "A", "TFR", "ADIZ"];
 export const shownIn = (m: Mode, k: Kind) => m === "vfr" || IFR_TOO.includes(k);
-/** edition: the charts' 56-day edition. cycle: the 28-day procedure cycle (CIFP, d-TPP) the area was built from; areas
- * built before it was recorded lack it. Both are effective dates, YYYY-MM-DD. */
-export type AirspaceFile = { edition: string; cycle?: string; bounds: Bounds; /** The map it is drawn on; left out, a flat grid over the bounds. */ projection?: "usa" | "alaska"; ground: number; charts: Charts; dem: Dem; areas: Area[]; airports: Airport[]; airways: Airway[]; waypoints: Waypoint[]; plates?: true };
+/**
+ * edition: the charts' 56-day edition. cycle: the 28-day procedure cycle (CIFP, d-TPP) the area was built from.
+ * dem: representative terrain surface (NAVD88 feet). maxDem: optional separate conservative cell-maximum elevation
+ * surface (never substituted for representative terrain; not for operational obstacle clearance).
+ */
+export type AirspaceFile = {
+  edition: string;
+  cycle?: string;
+  bounds: Bounds;
+  /** The map it is drawn on; left out, a flat grid over the bounds. */
+  projection?: "usa" | "alaska";
+  ground: number;
+  charts: Charts;
+  dem: Dem;
+  maxDem?: Dem;
+  areas: Area[];
+  airports: Airport[];
+  airways: Airway[];
+  waypoints: Waypoint[];
+  plates?: true;
+};
 
 /** Class E reaches 17,999 MSL; the view stops walls here so the chart stays readable. */
 export const TOP = 18000;
@@ -71,14 +109,55 @@ export function feet(val: number, uom: string | null, code: string | null, groun
   return uom === "FL" ? val * 100 : val;
 }
 
-/** An altitude as the answer card says it: SFC at the surface, else feet with a thousands comma (5,000). */
-export const feetText = (ft: number, ground: number) => (ft <= ground ? "SFC" : ft.toLocaleString("en-US"));
+/** Whether an area starts at the surface (uses explicit floorRef when present, falling back to legacy floor <= ground). */
+export const isSurface = (a: Pick<Area, "floor" | "floorRef">, ground: number): boolean =>
+  a.floorRef !== undefined ? a.floorRef === "SFC" : a.floor <= ground;
+
+/** Point-local floor altitude in feet MSL for an area, honoring SFC, AGL, and MSL semantics. */
+export function floorFtAt(a: Pick<Area, "floor" | "floorRef" | "floorAgl">, localGround: number, dataGround: number): number {
+  if (a.floorRef === "SFC") return localGround;
+  if (a.floorRef === "AGL") return localGround + (a.floorAgl ?? 0);
+  if (a.floorRef === "MSL") return a.floor;
+  return a.floor <= dataGround ? localGround : a.floor;
+}
+
+/** Point-local ceiling altitude in feet MSL for an area, honoring UNLTD, AGL, and MSL semantics. */
+export function ceilingFtAt(a: Pick<Area, "ceiling" | "ceilRef" | "ceilAgl">, localGround: number): number {
+  if (a.ceilRef === "UNLTD") return Infinity;
+  if (a.ceilRef === "AGL") return localGround + (a.ceilAgl ?? 0);
+  return a.ceiling;
+}
+
+/** An altitude as the answer card says it: SFC at the surface, AGL when given, else feet with a thousands comma (5,000). */
+export function feetText(ft: number, ground: number, ref?: AltRef, agl?: number): string {
+  if (ref === "SFC") return "SFC";
+  if (ref === "UNLTD") return "UNLTD";
+  if (ref === "AGL" && agl !== undefined) return `${agl.toLocaleString("en-US")} AGL`;
+  if (ref === "MSL" || ref === "AGL") return ft.toLocaleString("en-US");
+  return ft <= ground ? "SFC" : ft.toLocaleString("en-US");
+}
+
 /** Hundreds of feet, as the chart writes them; the ground floor reads SFC, and a ceiling up to but not including an
  * altitude (2,999) reads with a minus (-30). */
-export const hundreds = (ft: number, ground: number) => (ft <= ground ? "SFC" : ft % 100 === 99 ? `-${(ft + 1) / 100}` : String(Math.round(ft / 100)));
+export function hundreds(ft: number, ground: number, ref?: AltRef): string {
+  if (ref === "SFC") return "SFC";
+  if (ref === "UNLTD") return "UNLTD";
+  if (ref === undefined && ft <= ground) return "SFC";
+  return ft % 100 === 99 ? `-${(ft + 1) / 100}` : String(Math.round(ft / 100));
+}
+
+export const areaFloorText = (a: Pick<Area, "floor" | "floorRef" | "floorAgl">, ground: number): string =>
+  feetText(a.floor, ground, a.floorRef, a.floorAgl);
+export const areaCeilingText = (a: Pick<Area, "ceiling" | "ceilRef" | "ceilAgl">, ground: number): string =>
+  feetText(a.ceiling, ground, a.ceilRef, a.ceilAgl);
+export const areaFloorHundreds = (a: Pick<Area, "floor" | "floorRef">, ground: number): string =>
+  hundreds(a.floor, ground, a.floorRef);
+export const areaCeilingHundreds = (a: Pick<Area, "ceiling" | "ceilRef">, ground: number): string =>
+  hundreds(a.ceiling, ground, a.ceilRef);
 
 // Ids keep a TNI ceiling's whole hundreds (30, not -30), so they stayed the same when the data started recording it.
-const idFeet = (ft: number, ground: number) => (ft <= ground ? "SFC" : String(Math.round(ft / 100)));
+const idFeet = (ft: number, ground: number, ref?: AltRef) =>
+  (ref !== undefined ? ref === "SFC" : ft <= ground) ? "SFC" : String(Math.round(ft / 100));
 /**
  * One readable id per area, in the same order: kind and name ("d-chandler-municipal-airport-class-d"); where that
  * repeats, the floor and ceiling as the chart writes them ("b-phoenix-class-b-50-90"); where that still repeats, a
@@ -89,7 +168,9 @@ export function areaIds(areas: Omit<Area, "id">[], ground: number): string[] {
   const count = <T>(xs: T[]) => xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<T, number>());
   const base = areas.map(slug);
   const baseN = count(base);
-  const mid = areas.map((a, i) => (baseN.get(base[i])! > 1 ? `${base[i]}-${idFeet(a.floor, ground)}-${idFeet(a.ceiling, ground)}`.toLowerCase() : base[i]));
+  const mid = areas.map((a, i) =>
+    baseN.get(base[i])! > 1 ? `${base[i]}-${idFeet(a.floor, ground, a.floorRef)}-${idFeet(a.ceiling, ground, a.ceilRef)}`.toLowerCase() : base[i],
+  );
   const midN = count(mid);
   const centre = (a: Omit<Area, "id">) => {
     const r = a.rings[0];
@@ -108,12 +189,11 @@ export function areaIds(areas: Omit<Area, "id">[], ground: number): string[] {
   return out;
 }
 
-/** A circle of radius nm around a point, one corner every 3 degrees. Flat-earth: off by feet at 60 NM. */
+/** A WGS84 ellipsoidal geodesic circle of radius nm around a point, one corner every 3 degrees. */
 export function circle(lat: number, lon: number, nm: number): Ring {
   return Array.from({ length: 120 }, (_, i) => {
-    const b = (i * 3 * Math.PI) / 180;
-    const dLat = (nm / 60) * Math.cos(b), dLon = (nm / 60) * Math.sin(b) / Math.cos((lat * Math.PI) / 180);
-    return [Math.round((lat + dLat) * 1e5) / 1e5, Math.round((lon + dLon) * 1e5) / 1e5];
+    const [la, lo] = geodesicDirect(lat, lon, i * 3, nm);
+    return [Math.round(la * 1e5) / 1e5, Math.round(lo * 1e5) / 1e5];
   });
 }
 
@@ -127,23 +207,39 @@ export function inRing(p: number[], ring: number[][]): boolean {
   return inside;
 }
 
-/** The spot on a coarse grid farthest from a ring's corners while inside it: where its tag goes, even on a curved shelf. */
-export function deepest(ring: number[][]): number[] {
+/** Point-in-polygon respecting interior holes. */
+export function inPoly(p: number[], outer: number[][], holes?: number[][][]): boolean {
+  if (!inRing(p, outer)) return false;
+  return !holes?.some((h) => inRing(p, h));
+}
+
+/** Point-in-area across all outer rings, excluding any interior cutout holes. */
+export function inArea(a: Pick<Area, "rings" | "holes">, lat: number, lon: number): boolean {
+  const p = [lat, lon];
+  for (let i = 0; i < a.rings.length; i++) {
+    if (inPoly(p, a.rings[i], a.holes?.[i])) return true;
+  }
+  return false;
+}
+
+/** The spot on a coarse grid farthest from a ring's corners (and any holes) while inside it: where its tag goes. */
+export function deepest(ring: number[][], holes?: number[][][]): number[] {
   const xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]);
   const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const corners = holes?.length ? [...ring, ...holes.flat()] : ring;
   let best = ring[0], score = -1;
   for (let i = 1; i < 24; i++) {
     for (let j = 1; j < 24; j++) {
       const p = [x0 + ((x1 - x0) * i) / 24, y0 + ((y1 - y0) * j) / 24];
-      if (!inRing(p, ring)) continue;
-      const d = Math.min(...ring.map((c) => Math.hypot(p[0] - c[0], p[1] - c[1])));
+      if (!inPoly(p, ring, holes)) continue;
+      const d = Math.min(...corners.map((c) => Math.hypot(p[0] - c[0], p[1] - c[1])));
       if (d > score) [best, score] = [p, d];
     }
   }
   return best;
 }
 
-/** Sutherland-Hodgman: the part of a ring inside the bounds. Fewer than 3 points means it lies outside. */
+/** Sutherland-Hodgman: the part of a convex/simple ring inside the bounds. Fewer than 3 points means it lies outside. */
 export function clipRing(ring: Ring, b: Bounds): Ring {
   const edges: [(p: [number, number]) => boolean, (a: [number, number], c: [number, number]) => [number, number]][] = [
     [(p) => p[0] >= b.s, (a, c) => at(a, c, 0, b.s)],
