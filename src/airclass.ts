@@ -18,11 +18,14 @@ export function groundFt(data: AirspaceFile, grid: Int16Array | null, lat: numbe
 
 const within = (a: Area, lat: number, lon: number) => inArea(a, lat, lon);
 
-/** Class E floor in feet MSL at a point (14 CFR 71.71): 700 AGL inside E700, lowest published EFLOOR floor when inside EFLOOR, else 1,200 AGL; capped at 14,500 MSL. */
+/** Class E floor in feet MSL at a point (14 CFR 71.71): surface inside surface Class E, else lowest of E700 (700 AGL)
+ * and any published EFLOOR floor when present, else default 1,200 AGL; capped at 14,500 MSL. */
 function classEFloorMsl(ins: Area[], localGround: number, dataGround: number): number {
-  if (ins.some((a) => a.kind === "E700")) return Math.min(localGround + 700, 14500);
-  const efloors = ins.filter((a) => a.kind === "EFLOOR");
-  if (efloors.length) return Math.min(14500, ...efloors.map((a) => floorFtAt(a, localGround, dataGround)));
+  if (ins.some((a) => a.kind === "E" && isSurface(a, dataGround))) return localGround;
+  const floors: number[] = [];
+  if (ins.some((a) => a.kind === "E700")) floors.push(localGround + 700);
+  for (const a of ins) if (a.kind === "EFLOOR") floors.push(floorFtAt(a, localGround, dataGround));
+  if (floors.length) return Math.min(14500, ...floors);
   return Math.min(localGround + 1200, 14500);
 }
 

@@ -1,6 +1,8 @@
-// Fast, hole-aware terrain-draping triangulation for AGL sheets (E700 and mountainous AGL SUAs).
+// Fast, exact hole-aware terrain-draping triangulation for AGL sheets (E700 and mountainous AGL SUAs).
 // Pure math: no DOM or Three.js scene dependencies, so it can be unit-tested and benchmarked directly.
-import { clipRing, inRing } from "./airspace.js";
+// Uses direct quads for strictly interior grid cells and exact horizontal slab trapezoidation for boundary cells,
+// avoiding Sutherland-Hodgman zero-width bridges and Earcut coincident-hole artifacts on arbitrary concave/holed rings.
+import { inRing } from "./airspace.js";
 
 export type DrapeGrid = {
   width: number;
@@ -21,10 +23,13 @@ export type DrapeStats = {
 
 type Seg = { x0: number; z0: number; x1: number; z1: number; minX: number; maxX: number; minZ: number; maxZ: number };
 
+const EPS = 1e-9;
+
 function segsOf(ring: number[][]): Seg[] {
   const out: Seg[] = [];
   for (let i = 0; i < ring.length; i++) {
     const [x0, z0] = ring[i], [x1, z1] = ring[(i + 1) % ring.length];
+    if (Math.abs(x1 - x0) < EPS && Math.abs(z1 - z0) < EPS) continue;
     out.push({
       x0, z0, x1, z1,
       minX: Math.min(x0, x1), maxX: Math.max(x0, x1),
@@ -37,7 +42,6 @@ function segsOf(ring: number[][]): Seg[] {
 /** True when a segment's bounding box overlaps [x0, x1] x [z0, z1] and the segment actually enters the box. */
 function segHitsCell(s: Seg, x0: number, x1: number, z0: number, z1: number): boolean {
   if (s.maxX < x0 || s.minX > x1 || s.maxZ < z0 || s.minZ > z1) return false;
-  // Liang-Barsky exact segment-box intersection.
   let t0 = 0, t1 = 1;
   const dx = s.x1 - s.x0, dz = s.z1 - s.z0;
   const edges: [number, number][] = [[-dx, s.x0 - x0], [dx, x1 - s.x0], [-dz, s.z0 - z0], [dz, z1 - s.z0]];
@@ -56,14 +60,15 @@ function segHitsCell(s: Seg, x0: number, x1: number, z0: number, z1: number): bo
 
 /**
  * Triangulate a terrain-following polygon (outer ring + optional holes) over a regular grid without clipping
- * strictly interior or strictly exterior cells. Interior cells emit two direct triangles; only cells crossed by
- * a boundary edge invoke clipping + triangulation (`triangulate` callback, e.g. THREE.ShapeUtils.triangulateShape).
+ * strictly interior or strictly exterior cells. Interior cells emit two direct triangles; boundary cells use
+ * exact even-odd horizontal slab trapezoidation clipped to [x0, x1] x [z0, z1], guaranteeing zero stray
+ * triangles inside holes or outside concave re-entries.
  */
 export function drapeRing(
   outer: number[][],
   holes: number[][][],
   grid: DrapeGrid,
-  triangulate: (contour: [number, number][], holeContours: [number, number][][]) => number[][],
+  _triangulate?: (contour: [number, number][], holeContours: [number, number][][]) => number[][],
 ): DrapeStats {
   const { width, depth, cx, cz, cw, cd, lift } = grid;
   const xs = outer.map((p) => p[0]), zs = outer.map((p) => p[1]);
@@ -75,7 +80,7 @@ export function drapeRing(
   const outerSegs = segsOf(outer);
   const holeSegs = holes.map(segsOf);
   const allSegs = [...outerSegs, ...holeSegs.flat()];
-  // Bucket segments by grid row j so each cell only checks segments overlapping its row.
+  // Bucket all segments (outer + holes) by grid row j so even-odd parity across the entire row is exact.
   const rowSegs: Seg[][] = Array.from({ length: Math.max(0, jEnd - jStart) }, () => []);
   for (const s of allSegs) {
     const r0 = Math.max(jStart, Math.floor((s.minZ + depth / 2) / cd));
@@ -90,21 +95,21 @@ export function drapeRing(
     verts.push(ax, lift(ax, az), az, bx, lift(bx, bz), bz, cxp, lift(cxp, czp), czp);
   };
 
+  const zCuts: number[] = [];
+  const cellSegs: Seg[] = [];
+  const hits: { xm: number; xa: number; xb: number }[] = [];
+
   for (let j = jStart; j < jEnd; j++) {
     const z0 = -depth / 2 + j * cd, z1 = z0 + cd, zc = z0 + cd * 0.5;
     const segs = rowSegs[j - jStart];
     for (let i = iStart; i < iEnd; i++) {
       cellsTested++;
       const x0 = -width / 2 + i * cw, x1 = x0 + cw, xc = x0 + cw * 0.5;
-      let crosses = false;
+      cellSegs.length = 0;
       for (let k = 0; k < segs.length; k++) {
-        if (segHitsCell(segs[k], x0, x1, z0, z1)) {
-          crosses = true;
-          break;
-        }
+        if (segHitsCell(segs[k], x0, x1, z0, z1)) cellSegs.push(segs[k]);
       }
-      if (!crosses) {
-        // Strictly inside or strictly outside: a single center point-in-polygon check suffices.
+      if (!cellSegs.length) {
         if (inRing([xc, zc], outer) && !holes.some((h) => inRing([xc, zc], h))) {
           cellsInteriorDirect++;
           pushTri(x0, z0, x1, z0, x1, z1);
@@ -113,21 +118,80 @@ export function drapeRing(
         continue;
       }
 
-      // Boundary cell: clip outer ring and any overlapping hole rings to the cell box.
+      // Boundary cell: exact horizontal slab trapezoidation inside [x0, x1] x [z0, z1].
       cellsClipped++;
-      const box = { s: x0, n: x1, w: z0, e: z1 };
-      const cutOuter = clipRing(outer as [number, number][], box);
-      if (cutOuter.length < 3) continue;
-      const cutHoles: [number, number][][] = [];
-      for (const h of holes) {
-        const ch = clipRing(h as [number, number][], box);
-        if (ch.length >= 3) cutHoles.push(ch);
+      zCuts.length = 0;
+      zCuts.push(z0, z1);
+      for (let k = 0; k < cellSegs.length; k++) {
+        const s = cellSegs[k];
+        if (s.z0 > z0 + EPS && s.z0 < z1 - EPS) zCuts.push(s.z0);
+        if (s.z1 > z0 + EPS && s.z1 < z1 - EPS) zCuts.push(s.z1);
+        const dx = s.x1 - s.x0, dz = s.z1 - s.z0;
+        if (Math.abs(dx) > EPS && Math.abs(dz) > EPS) {
+          for (const bx of [x0, x1]) {
+            const t = (bx - s.x0) / dx;
+            if (t > EPS && t < 1 - EPS) {
+              const zi = s.z0 + t * dz;
+              if (zi > z0 + EPS && zi < z1 - EPS) zCuts.push(zi);
+            }
+          }
+        }
       }
-      // Earcut / ShapeUtils.triangulateShape expects flat vertex index order: outer followed by holes.
-      const flatPts: [number, number][] = [...cutOuter, ...cutHoles.flat()];
-      for (const tri of triangulate(cutOuter, cutHoles)) {
-        const [a, b, c] = [flatPts[tri[0]], flatPts[tri[1]], flatPts[tri[2]]];
-        if (a && b && c) pushTri(a[0], a[1], b[0], b[1], c[0], c[1]);
+      // Include any interior segment-segment crossing z within cellSegs (defensive guard for near-touching rings).
+      for (let a = 0; a < cellSegs.length; a++) {
+        const sa = cellSegs[a], dax = sa.x1 - sa.x0, daz = sa.z1 - sa.z0;
+        for (let b = a + 1; b < cellSegs.length; b++) {
+          const sb = cellSegs[b], dbx = sb.x1 - sb.x0, dbz = sb.z1 - sb.z0;
+          const denom = dax * dbz - daz * dbx;
+          if (Math.abs(denom) <= EPS) continue;
+          const t = ((sb.x0 - sa.x0) * dbz - (sb.z0 - sa.z0) * dbx) / denom;
+          const u = ((sb.x0 - sa.x0) * daz - (sb.z0 - sa.z0) * dax) / denom;
+          if (t > EPS && t < 1 - EPS && u > EPS && u < 1 - EPS) {
+            const zi = sa.z0 + t * daz;
+            if (zi > z0 + EPS && zi < z1 - EPS) zCuts.push(zi);
+          }
+        }
+      }
+      zCuts.sort((a, b) => a - b);
+
+      // Process each horizontal strip [za, zb] between consecutive distinct critical z coordinates.
+      for (let c = 0; c < zCuts.length - 1; c++) {
+        const za = zCuts[c], zb = zCuts[c + 1];
+        if (zb - za <= EPS) continue;
+        const zm = (za + zb) * 0.5;
+        hits.length = 0;
+        for (let k = 0; k < segs.length; k++) {
+          const s = segs[k];
+          if (s.minZ <= zm && zm < s.maxZ) {
+            const dz = s.z1 - s.z0;
+            const dx = s.x1 - s.x0;
+            const xm = s.x0 + ((zm - s.z0) / dz) * dx;
+            const xa = s.x0 + ((za - s.z0) / dz) * dx;
+            const xb = s.x0 + ((zb - s.z0) / dz) * dx;
+            hits.push({ xm, xa, xb });
+          }
+        }
+        if (hits.length < 2) continue;
+        hits.sort((a, b) => a.xm - b.xm || a.xa - b.xa || a.xb - b.xb);
+        for (let h = 0; h + 1 < hits.length; h += 2) {
+          const L = hits[h], R = hits[h + 1];
+          // Because x = x0 and x = x1 crossings are in zCuts, each edge stays cleanly on one side of x0/x1 inside (za, zb).
+          if (R.xm <= x0 + EPS || L.xm >= x1 - EPS) continue;
+          const xLa = Math.max(x0, Math.min(x1, L.xa));
+          const xRa = Math.max(x0, Math.min(x1, R.xa));
+          const xLb = Math.max(x0, Math.min(x1, L.xb));
+          const xRb = Math.max(x0, Math.min(x1, R.xb));
+          const wA = xRa - xLa, wB = xRb - xLb;
+          if (wA <= EPS && wB <= EPS) continue;
+          if (wA > EPS && wB > EPS) {
+            pushTri(xLa, za, xRa, za, xRb, zb);
+            pushTri(xLa, za, xRb, zb, xLb, zb);
+          } else if (wA > EPS) {
+            pushTri(xLa, za, xRa, za, (xLb + xRb) * 0.5, zb);
+          } else {
+            pushTri((xLa + xRa) * 0.5, za, xRb, zb, xLb, zb);
+          }
+        }
       }
     }
   }

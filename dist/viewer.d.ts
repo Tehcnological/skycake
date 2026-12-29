@@ -54,8 +54,10 @@ export type View = {
     zoom(factor: number): void;
     /** Keyboard and the camera pad: moves the map under the camera, right and forward on the ground, by these fractions of the camera's distance. */
     pan(right: number, forward: number): void;
-    /** The elevation grid the view loaded (area.json's dem), or null when it failed to load. */
+    /** The representative elevation grid the view loaded (area.json's dem), or null when it failed to load. */
     dem(): Int16Array | null;
+    /** The separate conservative cell-maximum elevation grid (area.json's maxDem), or null when unavailable. Not for operational obstacle clearance. */
+    maxDem(): Int16Array | null;
     /** Accessibility mode: no motion, forgiving taps, wider area rims and walls, airport tags out of the tab order. */
     setA11y(on: boolean): void;
 };

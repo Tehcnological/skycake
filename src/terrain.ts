@@ -29,13 +29,14 @@ export type Terrain = {
 
 // Rows run from the north, columns from the west.
 function sample(g: Int16Array, cols: number, rows: number, x: number, y: number): number {
-  const i = Math.min(Math.floor(x), cols - 2), j = Math.min(Math.floor(y), rows - 2), a = x - i, b = y - j, k = j * cols + i;
+  const i = Math.max(0, Math.min(Math.floor(x), cols - 2)), j = Math.max(0, Math.min(Math.floor(y), rows - 2));
+  const a = x - i, b = y - j, k = j * cols + i;
   return (g[k] * (1 - a) + g[k + 1] * a) * (1 - b) + (g[k + cols] * (1 - a) + g[k + cols + 1] * a) * b;
 }
 
 /** Conservative sampling over a cell-maximum grid: takes the max of the four enclosing samples rather than attenuating by bilinear average. */
 function sampleMax(g: Int16Array, cols: number, rows: number, x: number, y: number): number {
-  const i = Math.min(Math.floor(x), cols - 2), j = Math.min(Math.floor(y), rows - 2), k = j * cols + i;
+  const i = Math.max(0, Math.min(Math.floor(x), cols - 2)), j = Math.max(0, Math.min(Math.floor(y), rows - 2)), k = j * cols + i;
   return Math.max(g[k], g[k + 1], g[k + cols], g[k + cols + 1]);
 }
 
@@ -86,8 +87,9 @@ export async function openTerrain(base: string, map: Streamed, get: typeof fetch
           if (mg !== undefined) {
             heldMax.delete(name);
             heldMax.set(name, mg);
-          } else if (!comingMax.has(name)) {
-            comingMax.set(name, file(`terrain-max/${name}`).then((got) => !!heldMax.set(name, got), () => false).finally(() => comingMax.delete(name)));
+          } else {
+            if (!comingMax.has(name)) comingMax.set(name, file(`terrain-max/${name}`).then((got) => !!heldMax.set(name, got), () => false).finally(() => comingMax.delete(name)));
+            want.push(comingMax.get(name)!);
           }
         }
       }

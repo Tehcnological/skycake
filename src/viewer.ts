@@ -149,8 +149,10 @@ export type View = {
   zoom(factor: number): void;
   /** Keyboard and the camera pad: moves the map under the camera, right and forward on the ground, by these fractions of the camera's distance. */
   pan(right: number, forward: number): void;
-  /** The elevation grid the view loaded (area.json's dem), or null when it failed to load. */
+  /** The representative elevation grid the view loaded (area.json's dem), or null when it failed to load. */
   dem(): Int16Array | null;
+  /** The separate conservative cell-maximum elevation grid (area.json's maxDem), or null when unavailable. Not for operational obstacle clearance. */
+  maxDem(): Int16Array | null;
   /** Accessibility mode: no motion, forgiving taps, wider area rims and walls, airport tags out of the tab order. */
   setA11y(on: boolean): void;
 };
@@ -249,11 +251,6 @@ export async function build(
   // through; interior cells emit direct quads and only boundary cells are clipped.
   const S = 2, cx = Math.ceil((nx - 1) / S), cz = Math.ceil((ny - 1) / S), cw = width / cx, cd = depth / cz;
   let top: Float32Array | null = null;
-  const triangulate2d = (contour: [number, number][], holeContours: [number, number][][]) =>
-    THREE.ShapeUtils.triangulateShape(
-      contour.map(([x, z]) => new THREE.Vector2(x, z)),
-      holeContours.map((h) => h.map(([x, z]) => new THREE.Vector2(x, z))),
-    );
   const drape = (ring: number[][], ringHoles: number[][][], agl: number) => {
     if (!top) {
       const src = maxDem ?? dem;
@@ -277,7 +274,7 @@ export async function build(
       const h = (di: number, dj: number) => t[(j + dj) * (cx + 1) + i + di];
       return (h(0, 0) * (1 - a) + h(1, 0) * a) * (1 - c) + (h(0, 1) * (1 - a) + h(1, 1) * a) * c + agl;
     };
-    const { verts } = drapeRing(ring, ringHoles, { width, depth, cx, cz, cw, cd, lift }, triangulate2d);
+    const { verts } = drapeRing(ring, ringHoles, { width, depth, cx, cz, cw, cd, lift });
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
     return geo;
@@ -472,16 +469,17 @@ export async function build(
     }
     // SFC runs down into the terrain, which hides it: well below sea level, as a floor cap at 0 shares the chart's plane
     // over the sea and flickers there (W-291 off San Diego). Uses explicit floorRef so low MSL/AGL floors are never clamped.
-    const floor = isSurface(area, data.ground) ? -1000 : area.floor;
-    // Stacked sections (R-2310A to 10,000, R-2310B from 10,000) would put two tints in one plane: the upper one's floor
-    // cap is left out where an overlapping area of a see-through kind ends at its floor.
+    const surface = isSurface(area, data.ground);
+    const floor = surface ? -1000 : area.floor;
+    // Stacked sections (R-2310A to 10,000, R-2310B from 10,000, including 1 ft TNI ceilings like 4,499 under 4,500)
+    // would put two tints in one plane: leave out the upper one's floor cap where an overlapping see-through area meets it.
     const box = (a: Area) => {
       const ps = a.rings.flat();
       return [Math.min(...ps.map((p) => p[0])), Math.max(...ps.map((p) => p[0])), Math.min(...ps.map((p) => p[1])), Math.max(...ps.map((p) => p[1]))];
     };
     const [s0, n0, w0, e0] = box(area);
     const stacked = !!s.over && floor > 0 && data.areas.some((o) => {
-      if (o === area || !STYLE[o.kind].over || o.ceiling !== area.floor) return false;
+      if (o === area || !STYLE[o.kind].over || Math.abs(o.ceiling - area.floor) > 1) return false;
       const [s1, n1, w1, e1] = box(o);
       return s1 < n0 && s0 < n1 && w1 < e0 && w0 < e1;
     });
@@ -492,17 +490,23 @@ export async function build(
       const shape = new THREE.Shape(r.map((p) => new THREE.Vector2(p[0], -p[1])));
       for (const h of rHoles) shape.holes.push(new THREE.Path(h.map((p) => new THREE.Vector2(p[0], -p[1]))));
       if (area.kind === "EFLOOR") {
-        // Flat at its floor (9,500 MSL, 2,000 MSL offshore), with a rim and any interior cutout holes.
-        const sheet = new THREE.ShapeGeometry(shape);
-        sheet.rotateX(-Math.PI / 2);
-        sheet.translate(0, nm(area.floor), 0);
+        // Flat at MSL floor (9,500 MSL, 2,000 MSL offshore) or terrain-draped if AGL, with rim and any cutout holes.
+        const isAglEfloor = area.floorRef === "AGL" && area.floorAgl !== undefined;
+        const sheet = isAglEfloor ? drape(r, rHoles, nm(area.floorAgl!)) : new THREE.ShapeGeometry(shape);
+        if (!isAglEfloor) {
+          sheet.rotateX(-Math.PI / 2);
+          sheet.translate(0, nm(area.floor), 0);
+        }
         const mesh = new THREE.Mesh(sheet, new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer }));
         mesh.renderOrder = 2;
         group.add(mesh);
         const rim = [r, ...rHoles].flatMap((contour) =>
           contour.flatMap((p, i) => {
             const n = contour[(i + 1) % contour.length];
-            return onEdge(p, n) ? [] : [p[0], nm(area.floor), p[1], n[0], nm(area.floor), n[1]];
+            if (onEdge(p, n)) return [];
+            const yA = isAglEfloor ? groundAt(p[0], p[1]) + nm(area.floorAgl!) : nm(area.floor);
+            const yB = isAglEfloor ? groundAt(n[0], n[1]) + nm(area.floorAgl!) : nm(area.floor);
+            return [p[0], yA, p[1], n[0], yB, n[1]];
           }),
         );
         if (rim.length) group.add(new LineSegments2(new LineSegmentsGeometry().setPositions(rim), wide(fat(s.color, 1, false, 0.7))));
@@ -542,14 +546,15 @@ export async function build(
         live.picks.push(aglMesh);
         group.add(aglMesh);
       }
-      // Rims top and bottom, then ribs on corners and every 2.5 NM along the wall.
+      // Rims top and bottom (SFC and draped-AGL bottom rims follow local ground instead of floating at regional data.ground),
+      // then ribs on corners and every 2.5 NM along the wall.
       const rims: number[] = [], ribs: number[] = [];
       for (const contour of [r, ...rHoles]) {
         let run = 0;
         contour.forEach((p, i) => {
           const n = contour[(i + 1) % contour.length], o = contour[(i + contour.length - 1) % contour.length];
-          const botA = aglDrapeFloor ? groundAt(p[0], p[1]) + nm(area.floorAgl!) : nm(area.floor);
-          const botB = aglDrapeFloor ? groundAt(n[0], n[1]) + nm(area.floorAgl!) : nm(area.floor);
+          const botA = aglDrapeFloor ? groundAt(p[0], p[1]) + nm(area.floorAgl!) : surface ? groundAt(p[0], p[1]) + nm(15) : nm(area.floor);
+          const botB = aglDrapeFloor ? groundAt(n[0], n[1]) + nm(area.floorAgl!) : surface ? groundAt(n[0], n[1]) + nm(15) : nm(area.floor);
           rims.push(p[0], botA, p[1], n[0], botB, n[1], p[0], nm(area.ceiling), p[1], n[0], nm(area.ceiling), n[1]);
           const turn = Math.abs(Math.atan2(n[1] - p[1], n[0] - p[0]) - Math.atan2(p[1] - o[1], p[0] - o[0]));
           run += Math.hypot(n[0] - p[0], n[1] - p[1]);
@@ -896,7 +901,9 @@ export async function build(
     if ("area" in c) {
       const l = lives.find((x) => x.area.id === c.area);
       if (!l) return null;
-      const [x, z] = deepest(l.rings.reduce((a, r) => (r.length > a.length ? r : a)));
+      let widestIdx = 0;
+      for (let i = 1; i < l.rings.length; i++) if (l.rings[i].length > l.rings[widestIdx].length) widestIdx = i;
+      const [x, z] = deepest(l.rings[widestIdx], l.holes[widestIdx]);
       return new THREE.Vector3(x, l.goal ? nm(l.area.ceiling) : groundAt(x, z), z);
     }
     const [lat, lon] = c.at;
@@ -1219,6 +1226,7 @@ export async function build(
 
   const view: View = {
     dem: () => dem,
+    maxDem: () => maxDem,
     setA11y: (on) => {
       loose = on;
       still = reduced || on;
@@ -1299,8 +1307,8 @@ export async function build(
       for (const l of lives) {
         const on = hl.some((t) => "area" in t && t.area === l.area.id);
         fade(l.group, dim(on));
-        // Flat or raised, a highlighted area gets a brighter outline on the ground.
-        if (on) for (const r of l.rings) route.add(loop(r, new THREE.Color(STYLE[l.area.kind].color).lerp(new THREE.Color(0xffffff), 0.4), 2));
+        // Flat or raised, a highlighted area gets a brighter outline on the ground (including any cutout holes).
+        if (on) for (const r of [...l.rings, ...l.holes.flat()]) route.add(loop(r, new THREE.Color(STYLE[l.area.kind].color).lerp(new THREE.Color(0xffffff), 0.4), 2));
       }
       for (const t of hl) if ("point" in t) route.add(loop(circle(...toMap(...t.point), 0.25), 0xffffff, 2));
       for (const t of airportTags) t.el.classList.toggle("hl", hl.some((x) => "airport" in x && x.airport === t.el.textContent));
@@ -1444,7 +1452,8 @@ export async function build(
       if (focusedFix) [focusedFix, dirty] = [null, true];
       if (!c) return;
       if ("area" in c) {
-        focusMark = new THREE.Group().add(...(lives.find((l) => l.area.id === c.area)?.rings.map((r) => loop(r, 0xffffff, 3)) ?? []));
+        const l = lives.find((x) => x.area.id === c.area);
+        focusMark = new THREE.Group().add(...(l ? [...l.rings, ...l.holes.flat()].map((r) => loop(r, 0xffffff, 3)) : []));
       } else {
         const [lat, lon] = c.at;
         // A fix is ringed at its altitude, an airport on the ground.

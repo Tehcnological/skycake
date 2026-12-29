@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdirSync, readFileSync } from "node:fs";
-import { hundreds, type AirspaceFile } from "./airspace.js";
+import { areaCeilingHundreds, areaFloorHundreds, type AirspaceFile } from "./airspace.js";
 import { classAt, groundFt, nearBoundary, needs } from "./airclass.js";
 import { decodeDem } from "./dem.js";
 import { flightLine } from "./fly.js";
@@ -28,8 +28,8 @@ function trueAnswer(q: Question, g: Gen): boolean {
   }
   if (q.type === "read") {
     const a = data.areas.find((x) => x.id === (q.scene!.highlight![0] as { area: string }).area)!;
-    if (q.prompt === ask.floor) return shown === hundreds(a.floor, data.ground);
-    if (q.prompt === ask.ceiling) return shown === hundreds(a.ceiling, data.ground);
+    if (q.prompt === ask.floor) return shown === areaFloorHundreds(a, data.ground);
+    if (q.prompt === ask.ceiling) return shown === areaCeilingHundreds(a, data.ground);
     return q.prompt === ask.cls && shown === a.kind;
   }
   if (q.type === "airplane") {

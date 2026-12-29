@@ -5,9 +5,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { classAt, groundFt, needs } from "./airclass.js";
-import { circle, hundreds, inArea, inRing, type AirspaceFile, type Ring } from "./airspace.js";
+import { areaCeilingHundreds, areaFloorHundreds, circle, classKind, hundreds, inArea, inRing, type AirspaceFile, type Area, type Ring } from "./airspace.js";
 import { nm } from "./cifp.js";
 import { decodeDem } from "./dem.js";
+import { generate, seeded } from "./generate.js";
+import { LABELS } from "./ui.js";
 
 async function loadRegion(name: string): Promise<{ data: AirspaceFile; grid: Int16Array; maxGrid: Int16Array | null }> {
   const data = JSON.parse(readFileSync(new URL(`../data/${name}/area.json`, import.meta.url), "utf8")) as AirspaceFile;
@@ -114,7 +116,7 @@ test("WP-4: separate representative DEM and conservative maxDem invariants acros
   }
 });
 
-test("WP-2B: no self-intersecting rings exist across all 17 built regions", () => {
+test("WP-2B: no self-intersecting rings (outer or holes) exist across all 17 built regions", () => {
   const bad: string[] = [];
   for (const name of readdirSync(new URL("../data/", import.meta.url))) {
     const file = new URL(`../data/${name}/area.json`, import.meta.url);
@@ -124,9 +126,62 @@ test("WP-2B: no self-intersecting rings exist across all 17 built regions", () =
       a.rings.forEach((r, i) => {
         if (hasSelfIntersection(r)) bad.push(`${name}/${a.id}[${i}]`);
       });
+      a.holes?.forEach((hs, i) => {
+        hs.forEach((h, k) => {
+          if (hasSelfIntersection(h)) bad.push(`${name}/${a.id}.holes[${i}][${k}]`);
+        });
+      });
     }
   }
   assert.deepEqual(bad, [], `found self-intersecting rings: ${bad.join(", ")}`);
+});
+
+test("Review C1: Class E surface areas do not create ghost Class G at +800 AGL, and E2 with 700 SFC is E700", async () => {
+  // CLASS_E2 with 700 ft SFC floor (Long Island MacArthur) must map to E700, not zero-thickness surface E.
+  assert.equal(classKind("E", "CLASS_E2", 700, "SFC"), "E700");
+  assert.equal(classKind("E", "CLASS_E2", 0, "SFC"), "E");
+
+  for (const [region, id] of [
+    ["las-vegas", "e-las-vegas-class-e4"],
+    ["los-angeles", "e-san-nicolas-island-nolf-class-e4"],
+    ["hawaii", "e-honolulu-international-airport-class-e3a"],
+  ] as const) {
+    const { data, grid } = await loadRegion(region);
+    const a = data.areas.find((x) => x.id === id);
+    assert.ok(a, `expected ${region}/${id}`);
+    const r0 = a!.rings[0];
+    const lat = r0.reduce((s, p) => s + p[0], 0) / r0.length;
+    const lon = r0.reduce((s, p) => s + p[1], 0) / r0.length;
+    if (inArea(a!, lat, lon)) {
+      const g = groundFt(data, grid, lat, lon);
+      assert.notEqual(classAt(data, grid, lat, lon, g + 800).kind, "G", `${region}/${id} must not be Class G at +800 AGL`);
+    }
+  }
+});
+
+test("Review H3/H4/H5: vertical refs preserved in generate.find(), hundreds() AGL tags, and no TNI 98-ft ceilings", async () => {
+  // H5: hundreds() must display explicit AGL instead of raw MSL proxy numbers.
+  const a685: Area = { id: "a-685", kind: "A", name: "A-685", floor: 1026, ceiling: 4500, floorRef: "SFC", ceilRef: "AGL", ceilAgl: 700, rings: [[[34, -84], [34.1, -84], [34.1, -83.9]]] };
+  assert.equal(areaCeilingHundreds(a685, 1026), "700 AGL");
+  assert.equal(areaFloorHundreds({ ...a685, floor: 1200, floorRef: "AGL", floorAgl: 100 }, 2181), "100 AGL");
+
+  // H3: generate("find") must preserve UNLTD and AGL in answer facts.
+  const lv = await loadRegion("las-vegas");
+  const unltdR = lv.data.areas.find((a) => a.kind === "R" && a.ceilRef === "UNLTD");
+  assert.ok(unltdR, "expected UNLTD restricted area in las-vegas");
+  const singleData: AirspaceFile = { ...lv.data, areas: [unltdR!] };
+  const q = generate("find", { data: singleData, grid: lv.grid, procedures: [], ask: LABELS.ask }, seeded(1));
+  assert.ok(q?.facts?.includes("UNLTD"), `expected UNLTD in find() facts, got: ${q?.facts}`);
+
+  // H4: no built MSL area across all 17 regions may have a TNI double-subtracted ceiling ending in 98.
+  for (const name of readdirSync(new URL("../data/", import.meta.url))) {
+    const file = new URL(`../data/${name}/area.json`, import.meta.url);
+    if (!existsSync(file)) continue;
+    const f = JSON.parse(readFileSync(file, "utf8")) as AirspaceFile;
+    for (const a of f.areas) {
+      if (a.ceilRef === "MSL") assert.notEqual(a.ceiling % 100, 98, `${name}/${a.id} has double-subtracted TNI ceiling ${a.ceiling}`);
+    }
+  }
 });
 
 test("WP-3: circle() and nm() match MATLAB R2026b WGS84 ellipsoidal reference within 0.002 NM", () => {

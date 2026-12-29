@@ -1,6 +1,6 @@
 // Quiz questions drawn from the FAA data: seeded and pure, so the same seed asks the same questions. Every answer and
 // every wrong choice comes from the area's airspace, terrain and procedures; the class rules live in airclass.ts.
-import { areaCeilingText, areaFloorText, deepest, feetText, floorFtAt, hundreds, inArea, KINDS, tappable as canTap, type AirspaceFile, type Area, type Kind } from "./airspace.js";
+import { areaCeilingText, areaFloorText, ceilingFtAt, deepest, floorFtAt, hundreds, inArea, isSurface, KINDS, tappable as canTap, type AirspaceFile, type Area, type Kind } from "./airspace.js";
 import { classAt, groundFt, nearBoundary, needs } from "./airclass.js";
 import { flightLine } from "./fly.js";
 import type { Procedure } from "./procedure.js";
@@ -71,8 +71,12 @@ function find(g: Gen, rng: Rng): Made | null {
   // A name in many pieces is asked two ways: any piece (beginner), or, where the chart prints both altitudes (B, C), the
   // piece at those altitudes (advanced).
   if (pieces.length === 1 || !READS.floor.includes(pieces[0].kind) || rng() < 0.5) {
-    const floor = Math.min(...pieces.map((x) => x.floor)), ceiling = Math.max(...pieces.map((x) => x.ceiling));
-    return { type: "find", prompt: g.ask.findArea(name), answer: { area: pieces[0].id }, ...others(pieces, pieces[0]), facts: (g.facts ?? LABELS.facts)(name, feetText(floor, g.data.ground), feetText(ceiling, g.data.ground)) };
+    if (pieces.length === 1) return { type: "find", prompt: g.ask.findArea(name), answer: { area: pieces[0].id }, facts: factsOf(g, pieces[0]) };
+    const lowPiece = pieces.reduce((a, b) => (b.floor < a.floor ? b : a));
+    const highPiece = pieces.reduce((a, b) => (b.ceiling > a.ceiling ? b : a));
+    const floorStr = pieces.some((x) => isSurface(x, g.data.ground)) ? "SFC" : areaFloorText(lowPiece, g.data.ground);
+    const ceilStr = pieces.some((x) => x.ceilRef === "UNLTD") ? "UNLTD" : areaCeilingText(highPiece, g.data.ground);
+    return { type: "find", prompt: g.ask.findArea(name), answer: { area: pieces[0].id }, ...others(pieces, pieces[0]), facts: (g.facts ?? LABELS.facts)(name, floorStr, ceilStr) };
   }
   const p = pieces[Math.floor(rng() * pieces.length)];
   const same = pieces.filter((x) => x.floor === p.floor && x.ceiling === p.ceiling);
@@ -96,7 +100,7 @@ function read(g: Gen, rng: Rng): Made | null {
         made = choose(a.kind, shuffled(data.areas.map((x) => x.kind).filter((k) => CLASSES.includes(k)), rng), rng);
       } else {
         if (!READS[sub].includes(a.kind)) continue;
-        const show = (x: Area) => hundreds(x[sub], data.ground, sub === "floor" ? x.floorRef : x.ceilRef);
+        const show = (x: Area) => hundreds(x[sub], data.ground, sub === "floor" ? x.floorRef : x.ceilRef, sub === "floor" ? x.floorAgl : x.ceilAgl);
         const [y, x] = middle(a);
         const away = (o: Area) => Math.hypot(middle(o)[0] - y, middle(o)[1] - x);
         const near = data.areas.filter((o) => o.kind === a.kind && o !== a).sort((p, q) => away(p) - away(q));
@@ -128,7 +132,7 @@ function airplane(g: Gen, rng: Rng): Made | null {
     const localG = groundFt(data, grid, lat, lon);
     const ground = Math.ceil((localG + 500) / 100) * 100;
     const tFloor = t ? floorFtAt(t, localG, data.ground) : ground;
-    const [lo, hi] = t ? [Math.max(ground, Math.ceil(tFloor / 100) * 100), Math.min(17500, t.ceiling)] : [ground, 17500];
+    const [lo, hi] = t ? [Math.max(ground, Math.ceil(tFloor / 100) * 100), Math.min(17500, ceilingFtAt(t, localG))] : [ground, 17500];
     if (lo >= hi) continue;
     const ft = lo + Math.floor((rng() * (hi - lo)) / 100) * 100;
     if (nearBoundary(data, grid, lat, lon, ft)) continue;

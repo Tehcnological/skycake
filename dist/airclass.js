@@ -14,13 +14,19 @@ export function groundFt(data, grid, lat, lon) {
     return (h(0, 0) * (1 - a) + h(1, 0) * a) * (1 - c) + (h(0, 1) * (1 - a) + h(1, 1) * a) * c;
 }
 const within = (a, lat, lon) => inArea(a, lat, lon);
-/** Class E floor in feet MSL at a point (14 CFR 71.71): 700 AGL inside E700, lowest published EFLOOR floor when inside EFLOOR, else 1,200 AGL; capped at 14,500 MSL. */
+/** Class E floor in feet MSL at a point (14 CFR 71.71): surface inside surface Class E, else lowest of E700 (700 AGL)
+ * and any published EFLOOR floor when present, else default 1,200 AGL; capped at 14,500 MSL. */
 function classEFloorMsl(ins, localGround, dataGround) {
+    if (ins.some((a) => a.kind === "E" && isSurface(a, dataGround)))
+        return localGround;
+    const floors = [];
     if (ins.some((a) => a.kind === "E700"))
-        return Math.min(localGround + 700, 14500);
-    const efloors = ins.filter((a) => a.kind === "EFLOOR");
-    if (efloors.length)
-        return Math.min(14500, ...efloors.map((a) => floorFtAt(a, localGround, dataGround)));
+        floors.push(localGround + 700);
+    for (const a of ins)
+        if (a.kind === "EFLOOR")
+            floors.push(floorFtAt(a, localGround, dataGround));
+    if (floors.length)
+        return Math.min(14500, ...floors);
     return Math.min(localGround + 1200, 14500);
 }
 export function classAt(data, grid, lat, lon, ft) {

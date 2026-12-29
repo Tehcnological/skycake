@@ -99,17 +99,17 @@ export declare function feet(val: number, uom: string | null, code: string | nul
 export declare const isSurface: (a: Pick<Area, "floor" | "floorRef">, ground: number) => boolean;
 /** Point-local floor altitude in feet MSL for an area, honoring SFC, AGL, and MSL semantics. */
 export declare function floorFtAt(a: Pick<Area, "floor" | "floorRef" | "floorAgl">, localGround: number, dataGround: number): number;
-/** Point-local ceiling altitude in feet MSL for an area, honoring UNLTD, AGL, and MSL semantics. */
+/** Point-local ceiling altitude in feet MSL for an area, honoring UNLTD, SFC, AGL, and MSL semantics. */
 export declare function ceilingFtAt(a: Pick<Area, "ceiling" | "ceilRef" | "ceilAgl">, localGround: number): number;
 /** An altitude as the answer card says it: SFC at the surface, AGL when given, else feet with a thousands comma (5,000). */
 export declare function feetText(ft: number, ground: number, ref?: AltRef, agl?: number): string;
-/** Hundreds of feet, as the chart writes them; the ground floor reads SFC, and a ceiling up to but not including an
- * altitude (2,999) reads with a minus (-30). */
-export declare function hundreds(ft: number, ground: number, ref?: AltRef): string;
+/** Hundreds of feet, as the chart writes them; the ground floor reads SFC, AGL shows explicit AGL, and a ceiling up to
+ * but not including an altitude (2,999) reads with a minus (-30). */
+export declare function hundreds(ft: number, ground: number, ref?: AltRef, agl?: number): string;
 export declare const areaFloorText: (a: Pick<Area, "floor" | "floorRef" | "floorAgl">, ground: number) => string;
 export declare const areaCeilingText: (a: Pick<Area, "ceiling" | "ceilRef" | "ceilAgl">, ground: number) => string;
-export declare const areaFloorHundreds: (a: Pick<Area, "floor" | "floorRef">, ground: number) => string;
-export declare const areaCeilingHundreds: (a: Pick<Area, "ceiling" | "ceilRef">, ground: number) => string;
+export declare const areaFloorHundreds: (a: Pick<Area, "floor" | "floorRef" | "floorAgl">, ground: number) => string;
+export declare const areaCeilingHundreds: (a: Pick<Area, "ceiling" | "ceilRef" | "ceilAgl">, ground: number) => string;
 /**
  * One readable id per area, in the same order: kind and name ("d-chandler-municipal-airport-class-d"); where that
  * repeats, the floor and ceiling as the chart writes them ("b-phoenix-class-b-50-90"); where that still repeats, a

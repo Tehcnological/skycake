@@ -20,8 +20,13 @@ export function classKind(cls, localType, lowerVal, lowerCode) {
         return cls;
     if (localType === "MODE C")
         return "MODEC";
-    if (localType === "CLASS_E2" || localType === "CLASS_E3" || localType === "CLASS_E4")
+    if (localType === "CLASS_E2" || localType === "CLASS_E3" || localType === "CLASS_E4") {
+        if (lowerCode === "SFC" && lowerVal === 700)
+            return "E700";
+        if (lowerVal > 0 && lowerVal < 14500)
+            return "EFLOOR";
         return "E";
+    }
     if (localType === "CLASS_E5" && lowerCode === "SFC" && lowerVal === 700)
         return "E700";
     // Any other floor (9,500 MSL in the mountains) is charted; 1,200 AGL is the default and 14,500 MSL everywhere.
@@ -70,10 +75,12 @@ export function floorFtAt(a, localGround, dataGround) {
         return a.floor;
     return a.floor <= dataGround ? localGround : a.floor;
 }
-/** Point-local ceiling altitude in feet MSL for an area, honoring UNLTD, AGL, and MSL semantics. */
+/** Point-local ceiling altitude in feet MSL for an area, honoring UNLTD, SFC, AGL, and MSL semantics. */
 export function ceilingFtAt(a, localGround) {
     if (a.ceilRef === "UNLTD")
         return Infinity;
+    if (a.ceilRef === "SFC")
+        return localGround;
     if (a.ceilRef === "AGL")
         return localGround + (a.ceilAgl ?? 0);
     return a.ceiling;
@@ -90,21 +97,23 @@ export function feetText(ft, ground, ref, agl) {
         return ft.toLocaleString("en-US");
     return ft <= ground ? "SFC" : ft.toLocaleString("en-US");
 }
-/** Hundreds of feet, as the chart writes them; the ground floor reads SFC, and a ceiling up to but not including an
- * altitude (2,999) reads with a minus (-30). */
-export function hundreds(ft, ground, ref) {
+/** Hundreds of feet, as the chart writes them; the ground floor reads SFC, AGL shows explicit AGL, and a ceiling up to
+ * but not including an altitude (2,999) reads with a minus (-30). */
+export function hundreds(ft, ground, ref, agl) {
     if (ref === "SFC")
         return "SFC";
     if (ref === "UNLTD")
         return "UNLTD";
+    if (ref === "AGL" && agl !== undefined)
+        return `${agl.toLocaleString("en-US")} AGL`;
     if (ref === undefined && ft <= ground)
         return "SFC";
     return ft % 100 === 99 ? `-${(ft + 1) / 100}` : String(Math.round(ft / 100));
 }
 export const areaFloorText = (a, ground) => feetText(a.floor, ground, a.floorRef, a.floorAgl);
 export const areaCeilingText = (a, ground) => feetText(a.ceiling, ground, a.ceilRef, a.ceilAgl);
-export const areaFloorHundreds = (a, ground) => hundreds(a.floor, ground, a.floorRef);
-export const areaCeilingHundreds = (a, ground) => hundreds(a.ceiling, ground, a.ceilRef);
+export const areaFloorHundreds = (a, ground) => hundreds(a.floor, ground, a.floorRef, a.floorAgl);
+export const areaCeilingHundreds = (a, ground) => hundreds(a.ceiling, ground, a.ceilRef, a.ceilAgl);
 // Ids keep a TNI ceiling's whole hundreds (30, not -30), so they stayed the same when the data started recording it.
 const idFeet = (ft, ground, ref) => (ref !== undefined ? ref === "SFC" : ft <= ground) ? "SFC" : String(Math.round(ft / 100));
 /**

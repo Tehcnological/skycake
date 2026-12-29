@@ -249,26 +249,46 @@ function ringAreaDeg2(ring: Ring): number {
   return Math.abs(a) * 0.5;
 }
 
-/** True when a closed ring has any proper segment-segment intersection or collinear overlapping bridge. */
+const ccw2 = (a: [number, number], b: [number, number], c: [number, number]) =>
+  (b[1] - a[1]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[1] - a[1]);
+const onSeg2 = (a: [number, number], b: [number, number], p: [number, number]) =>
+  Math.min(a[0], b[0]) - 1e-12 <= p[0] && p[0] <= Math.max(a[0], b[0]) + 1e-12 &&
+  Math.min(a[1], b[1]) - 1e-12 <= p[1] && p[1] <= Math.max(a[1], b[1]) + 1e-12;
+const samePt = (a: [number, number], b: [number, number]) => a[0] === b[0] && a[1] === b[1];
+
+/** True when two segments intersect (proper crossing, collinear overlap, or vertex-on-segment touch). */
+function segsIntersect(a: [number, number], b: [number, number], c: [number, number], d: [number, number]): boolean {
+  const d1 = ccw2(a, b, c), d2 = ccw2(a, b, d), d3 = ccw2(c, d, a), d4 = ccw2(c, d, b);
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return true;
+  if (Math.abs(d1) < 1e-12 && onSeg2(a, b, c)) return true;
+  if (Math.abs(d2) < 1e-12 && onSeg2(a, b, d)) return true;
+  if (Math.abs(d3) < 1e-12 && onSeg2(c, d, a)) return true;
+  if (Math.abs(d4) < 1e-12 && onSeg2(c, d, b)) return true;
+  return false;
+}
+
+/** True when a closed ring has any self-intersection, repeated vertex, collinear bridge, or vertex-on-edge T-junction. */
 function ringSelfIntersects(ring: Ring): boolean {
   const n = ring.length;
   if (n < 4) return false;
-  const ccw = (a: [number, number], b: [number, number], c: [number, number]) =>
-    (b[1] - a[1]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[1] - a[1]);
-  const onSeg = (a: [number, number], b: [number, number], p: [number, number]) =>
-    Math.min(a[0], b[0]) - 1e-12 <= p[0] && p[0] <= Math.max(a[0], b[0]) + 1e-12 &&
-    Math.min(a[1], b[1]) - 1e-12 <= p[1] && p[1] <= Math.max(a[1], b[1]) + 1e-12;
   for (let i = 0; i < n; i++) {
     const a = ring[i], b = ring[(i + 1) % n];
     for (let j = i + 2; j < n; j++) {
       if (i === 0 && j === n - 1) continue;
       const c = ring[j], d = ring[(j + 1) % n];
-      const d1 = ccw(a, b, c), d2 = ccw(a, b, d), d3 = ccw(c, d, a), d4 = ccw(c, d, b);
-      if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return true;
-      if (Math.abs(d1) < 1e-12 && Math.abs(d2) < 1e-12) {
-        if ((onSeg(a, b, c) && !(c[0] === a[0] && c[1] === a[1]) && !(c[0] === b[0] && c[1] === b[1])) ||
-            (onSeg(a, b, d) && !(d[0] === a[0] && d[1] === a[1]) && !(d[0] === b[0] && d[1] === b[1]))) return true;
-      }
+      if (samePt(a, c) || samePt(a, d) || samePt(b, c) || samePt(b, d)) return true;
+      if (segsIntersect(a, b, c, d)) return true;
+    }
+  }
+  return false;
+}
+
+/** True when two distinct rings share an intersection or touching point. */
+function ringsIntersect(r1: Ring, r2: Ring): boolean {
+  for (let i = 0; i < r1.length; i++) {
+    const a = r1[i], b = r1[(i + 1) % r1.length];
+    for (let j = 0; j < r2.length; j++) {
+      if (segsIntersect(a, b, r2[j], r2[(j + 1) % r2.length])) return true;
     }
   }
   return false;
@@ -285,36 +305,45 @@ function cleanRing(pts: Ring): Ring {
   return out;
 }
 
-/** Metric Douglas-Peucker simplification (meters in local tangent scale) with automatic fallback to preserve validity. */
-function simplifyMetric(pcRing: PcRing, lat0: number, lon0: number, tolMeters = 12): Ring {
+/** Metric Douglas-Peucker simplification of one ring at an explicit meter tolerance (0 = exact). */
+function simplifyAt(pcRing: PcRing, lat0: number, lon0: number, tolMeters: number): Ring {
   const mLat = 111132.92 - 559.82 * Math.cos(2 * (lat0 * Math.PI) / 180);
   const mLon = 111412.84 * Math.cos((lat0 * Math.PI) / 180);
   const round = (v: number) => Math.round(v * 1e5) / 1e5;
-  const exact = cleanRing(pcRing.map(([lon, lat]) => [round(lat), round(lon)] as [number, number]));
-  if (exact.length < 3 || ringAreaDeg2(exact) < 1e-9) return [];
-
-  for (const tol of [tolMeters, 4, 0]) {
-    const cand = tol === 0
-      ? exact
-      : cleanRing(
-          simplify(
-            pcRing.map(([lon, lat]) => ({ x: (lon - lon0) * mLon, y: (lat - lat0) * mLat })),
-            tol,
-            true,
-          ).map((p) => [round(lat0 + p.y / mLat), round(lon0 + p.x / mLon)] as [number, number]),
-        );
-    if (cand.length >= 3 && ringAreaDeg2(cand) >= 1e-9 && !ringSelfIntersects(cand)) return cand;
-  }
-  return exact.length >= 3 && !ringSelfIntersects(exact) ? exact : [];
+  if (tolMeters === 0) return cleanRing(pcRing.map(([lon, lat]) => [round(lat), round(lon)] as [number, number]));
+  return cleanRing(
+    simplify(
+      pcRing.map(([lon, lat]) => ({ x: (lon - lon0) * mLon, y: (lat - lat0) * mLat })),
+      tolMeters,
+      true,
+    ).map((p) => [round(lat0 + p.y / mLat), round(lon0 + p.x / mLon)] as [number, number]),
+  );
 }
 
-/** Exact boolean repair + bbox clip preserving exterior rings and interior holes. */
+/** Validate a simplified polygon (outer + holes) for OGC ring simplicity, hole containment, and hole disjointness. */
+function validPolygon(outer: Ring, holes: Ring[]): boolean {
+  if (outer.length < 3 || ringAreaDeg2(outer) < 1e-9 || ringSelfIntersects(outer)) return false;
+  for (let i = 0; i < holes.length; i++) {
+    const h = holes[i];
+    if (h.length < 3 || ringAreaDeg2(h) < 1e-9 || ringSelfIntersects(h)) return false;
+    if (ringsIntersect(outer, h)) return false;
+    if (!h.every((p) => inArea({ rings: [outer] }, p[0], p[1]))) return false;
+    for (let j = i + 1; j < holes.length; j++) {
+      if (ringsIntersect(h, holes[j])) return false;
+      if (inArea({ rings: [h] }, holes[j][0][0], holes[j][0][1]) || inArea({ rings: [holes[j]] }, h[0][0], h[0][1])) return false;
+    }
+  }
+  return true;
+}
+
+/** Exact boolean repair + bbox clip preserving exterior rings and interior holes, with polygon-level simplification fallback. */
 function clipMultiPoly(mp: PcMultiPoly): { rings: Ring[]; holes?: Ring[][] } {
   const bbox: PcPoly = [[[BOUNDS.w, BOUNDS.s], [BOUNDS.e, BOUNDS.s], [BOUNDS.e, BOUNDS.n], [BOUNDS.w, BOUNDS.n], [BOUNDS.w, BOUNDS.s]]];
   let clipped: PcMultiPoly;
   try {
     clipped = polygonClipping.intersection(mp, bbox);
-  } catch {
+  } catch (err) {
+    console.warn(`skycake: polygonClipping failed: ${String(err)}`);
     return { rings: [] };
   }
   const lat0 = (BOUNDS.s + BOUNDS.n) / 2, lon0 = (BOUNDS.w + BOUNDS.e) / 2;
@@ -323,18 +352,28 @@ function clipMultiPoly(mp: PcMultiPoly): { rings: Ring[]; holes?: Ring[][] } {
   let anyHole = false;
   for (const poly of clipped) {
     if (!poly.length) continue;
-    const outer = simplifyMetric(poly[0], lat0, lon0, 12);
-    if (outer.length < 3) continue;
-    const holes: Ring[] = [];
-    for (let k = 1; k < poly.length; k++) {
-      const h = simplifyMetric(poly[k], lat0, lon0, 12);
-      if (h.length >= 3) {
-        holes.push(h);
-        anyHole = true;
+    const rawOuter = simplifyAt(poly[0], lat0, lon0, 0);
+    if (rawOuter.length < 3 || ringAreaDeg2(rawOuter) < 1e-9) continue;
+    const rawHoles = poly.slice(1).filter((r) => {
+      const h = simplifyAt(r, lat0, lon0, 0);
+      return h.length >= 3 && ringAreaDeg2(h) >= 1e-9;
+    });
+    let chosen: { outer: Ring; holes: Ring[] } | null = null;
+    for (const tol of [12, 4, 0]) {
+      const outer = simplifyAt(poly[0], lat0, lon0, tol);
+      const holes = rawHoles.map((r) => simplifyAt(r, lat0, lon0, tol));
+      if (validPolygon(outer, holes)) {
+        chosen = { outer, holes };
+        break;
       }
     }
-    outRings.push(outer);
-    outHoles.push(holes);
+    if (!chosen) {
+      console.warn(`skycake: dropped degenerate/invalid clipped polygon (${rawOuter.length} verts, ${rawHoles.length} holes)`);
+      continue;
+    }
+    outRings.push(chosen.outer);
+    outHoles.push(chosen.holes);
+    if (chosen.holes.length) anyHole = true;
   }
   return anyHole ? { rings: outRings, holes: outHoles } : { rings: outRings };
 }
@@ -384,7 +423,10 @@ function classifyVertical(
   return { ft: Math.min(TOP, feet(val, uom, code, GROUND)), ref: "MSL" };
 }
 
-async function airspace(ground: Int16Array, maxGround: Int16Array): Promise<Area[]> {
+/** Apply FAA TNI ("up to but not including") -1 ft adjustment only when not already encoded as *99 (e.g. 1299). */
+const applyTni = (ft: number, isTni: boolean) => (isTni && ft % 100 !== 99 ? ft - 1 : ft);
+
+async function airspace(ground: Int16Array): Promise<Area[]> {
   const areas: Omit<Area, "id">[] = [];
   // US records only: Mexico's and Canada's come as TMA, CTR and the like (Tijuana's TCA, as Class D).
   for (const f of await query("Class_Airspace", undefined, "TYPE_CODE IN ('CLASS','MODE-C')")) {
@@ -394,7 +436,6 @@ async function airspace(ground: Int16Array, maxGround: Int16Array): Promise<Area
     const shape = shapes(f.geometry);
     if (!shape.rings.length) continue;
     const gRange = groundRange(ground, shape);
-    const maxRange = groundRange(maxGround, shape);
     const lowerVal = Number(p.LOWER_VAL), upperVal = Number(p.UPPER_VAL);
     const lowerCode = p.LOWER_CODE as string | null, upperCode = p.UPPER_CODE as string | null;
     const lo =
@@ -404,17 +445,19 @@ async function airspace(ground: Int16Array, maxGround: Int16Array): Promise<Area
           ? { ft: GROUND + lowerVal, ref: "AGL" as AltRef, agl: lowerVal }
           : { ft: feet(lowerVal, p.LOWER_UOM as string, lowerCode, GROUND), ref: "MSL" as AltRef };
     // TNI: up to but not including, charted with a minus (-30, under a Class B floor at 3,000): the ceiling is 2,999.
-    const tni = p.UPPER_DESC === "TNI" && ["B", "C", "D", "E"].includes(kind) ? 1 : 0;
+    const isTni = p.UPPER_DESC === "TNI" && ["B", "C", "D", "E"].includes(kind);
     let hi: { ft: number; ref: AltRef; agl?: number };
     if (kind === "E" && upperVal === -9998) {
-      hi = { ft: maxRange[1] + 700, ref: "AGL", agl: 700 };
+      // Surface Class E extends upward into overlying controlled airspace (never reverting to Class G at +700 AGL);
+      // visual wall stops cleanly at representative high ground + 700 ft while ceilRef="UNLTD" preserves 14 CFR 71.71 semantics.
+      hi = { ft: gRange[1] + 700, ref: "UNLTD" };
     } else if (kind === "E700") {
       hi = { ft: lo.ft, ref: "AGL", agl: 700 };
     } else if (kind === "EFLOOR") {
       hi = { ft: TOP, ref: "MSL" };
     } else {
-      const c = classifyVertical(upperVal, p.UPPER_UOM as string, upperCode, maxRange, 1);
-      hi = { ...c, ft: c.ref === "UNLTD" ? TOP : c.ft - tni };
+      const c = classifyVertical(upperVal, p.UPPER_UOM as string, upperCode, gRange, 1);
+      hi = { ...c, ft: c.ref === "UNLTD" ? TOP : applyTni(c.ft, isTni) };
     }
     areas.push({
       kind,
@@ -437,11 +480,10 @@ async function airspace(ground: Int16Array, maxGround: Int16Array): Promise<Area
       const shape = shapes(f.geometry);
       if (!shape.rings.length) continue;
       const gRange = groundRange(ground, shape);
-      const maxRange = groundRange(maxGround, shape);
       const lo = classifyVertical(Number(p.LOWER_VAL), p.LOWER_UOM as string, p.LOWER_CODE as string, gRange, 0);
-      const tni = p.UPPER_DESC === "TNI" ? 1 : 0;
-      const hiRaw = classifyVertical(Number(p.UPPER_VAL), p.UPPER_UOM as string, p.UPPER_CODE as string, maxRange, 1);
-      const hi = { ...hiRaw, ft: hiRaw.ref === "UNLTD" ? TOP : Math.min(TOP, hiRaw.ft) - tni };
+      const isTni = p.UPPER_DESC === "TNI";
+      const hiRaw = classifyVertical(Number(p.UPPER_VAL), p.UPPER_UOM as string, p.UPPER_CODE as string, gRange, 1);
+      const hi = { ...hiRaw, ft: hiRaw.ref === "UNLTD" ? TOP : applyTni(Math.min(TOP, hiRaw.ft), isTni) };
       // Some records carry a placeholder SFC-to-SFC shape; nothing to draw.
       if (hi.ft <= lo.ft) continue;
       areas.push({
@@ -474,8 +516,7 @@ async function airspace(ground: Int16Array, maxGround: Int16Array): Promise<Area
   const disney = clipSingleRing(circle(33 + 48 / 60 + 5 / 3600, -(117 + 55 / 60 + 17 / 3600), 3));
   if (disney.rings.length) {
     const dRange = groundRange(ground, disney);
-    const dMax = groundRange(maxGround, disney);
-    areas.push({ kind: "TFR", name: "DISNEYLAND THEME PARK TFR", floor: GROUND, ceiling: dMax[1] + 3000, floorRef: "SFC", ceilRef: "AGL", ceilAgl: 3000, groundRange: dRange, ...disney });
+    areas.push({ kind: "TFR", name: "DISNEYLAND THEME PARK TFR", floor: GROUND, ceiling: dRange[1] + 3000, floorRef: "SFC", ceilRef: "AGL", ceilAgl: 3000, groundRange: dRange, ...disney });
   }
   // A shelf two airports share can come twice, once under each name (Tucson International and Davis-Monthan's
   // Class C); the first one is kept.
@@ -782,17 +823,16 @@ for (const name of named.length ? named : Object.keys(AREAS)) {
     await chart(area.low.map(([n, ...panels]) => ({ url: `${ENR}/enr_${n.toLowerCase()}.zip`, tif: `ENR_${n}.tif`, panels })), BOUNDS, "low.webp");
     if (ifrArea) await chart([{ url: `${ENR}/${ifrArea.zip}.zip`, tif: ifrArea.tif }], ifrArea.bounds, "area.webp");
   }
-  const { ground, maxGround } = skipTerrain
-    ? {
-        ground: await decodeDem(await readFile(join(OUT, "dem.bin"))),
-        maxGround: existsSync(join(OUT, "max.bin")) ? await decodeDem(await readFile(join(OUT, "max.bin"))) : await decodeDem(await readFile(join(OUT, "dem.bin"))),
-      }
+  const { ground } = skipTerrain
+    ? { ground: await decodeDem(await readFile(join(OUT, "dem.bin"))) }
     : await terrain();
   if (process.argv.includes("--terrain-only")) continue;
-  const areas = await airspace(ground, maxGround);
+  const hasMaxDem = existsSync(join(OUT, "max.bin"));
+  const areas = await airspace(ground);
   if (airspaceOnly) {
     const prev = JSON.parse(await readFile(join(OUT, "area.json"), "utf8")) as AirspaceFile;
-    const updated: AirspaceFile = { ...prev, dem: { url: "dem.bin", ...DEM }, maxDem: { url: "max.bin", ...DEM }, areas };
+    const { maxDem: _oldMax, ...rest } = prev;
+    const updated: AirspaceFile = { ...rest, dem: { url: "dem.bin", ...DEM }, ...(hasMaxDem ? { maxDem: { url: "max.bin", ...DEM } } : {}), areas };
     await writeFile(join(OUT, "area.json"), JSON.stringify(updated));
     console.log(`${name}: updated ${areas.length} areas (${areas.filter((a) => a.holes?.length).length} with holes)`);
     continue;
@@ -802,7 +842,7 @@ for (const name of named.length ? named : Object.keys(AREAS)) {
   await diagrams(airports, t);
   const hasPlates = await plates(airports, t);
   const charts = { sectional: "sectional.webp", ...(tac && { tac: { url: "tac.webp", bounds: tac.bounds } }), low: "low.webp", ...(ifrArea && { area: { url: "area.webp", bounds: ifrArea.bounds } }) };
-  const file: AirspaceFile = { edition: `${y}-${m}-${d}`, cycle: cycleDate.toISOString().slice(0, 10), bounds: BOUNDS, ground: GROUND, charts, dem: { url: "dem.bin", ...DEM }, maxDem: { url: "max.bin", ...DEM }, areas, airports, airways, waypoints, ...(hasPlates && { plates: true as const }) };
+  const file: AirspaceFile = { edition: `${y}-${m}-${d}`, cycle: cycleDate.toISOString().slice(0, 10), bounds: BOUNDS, ground: GROUND, charts, dem: { url: "dem.bin", ...DEM }, ...(hasMaxDem ? { maxDem: { url: "max.bin", ...DEM } } : {}), areas, airports, airways, waypoints, ...(hasPlates && { plates: true as const }) };
   await writeFile(join(OUT, "area.json"), JSON.stringify(file));
   console.log([...new Set(areas.map((a) => a.kind))].map((k) => `${k} ${areas.filter((a) => a.kind === k).length}`).join(", "));
   console.log(`airways ${airways.length}, legs ${airways.reduce((n, a) => n + a.legs.length, 0)}, no MEA ${airways.flatMap((a) => a.legs).filter((l) => l.ft === null).length}, waypoints ${waypoints.length}`);

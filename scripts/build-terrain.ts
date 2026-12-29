@@ -70,7 +70,7 @@ async function buildProduct(map: Streamed, stat: Stat) {
         const v = all[y * W + x];
         if (v > top) top = v;
       }
-      return Math.round(Math.max(0, top) * FT);
+      return Math.round(top * FT);
     }
     let sum = 0;
     for (let y = cy - halfY; y < cy + halfY; y++) for (let x = cx - halfX; x < cx + halfX; x++) sum += all[y * W + x];

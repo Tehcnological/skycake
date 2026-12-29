@@ -2,6 +2,7 @@
 Layer 3 Independent Esri ArcGIS Pro / ArcPy Oracle (local QA only; never required for production builds or CI).
 Uses arcpy.FromWKT (preserving exact vertices without implicit XY auto-repair) + CheckGeometry(OGC and ESRI)
 across all 17 SkyCake regions, plus PairwiseBuffer(GEODESIC) cross-check for DCA 60 NM and Disneyland 3 NM.
+Fails on ANY OGC or ESRI geometry issue or geodesic radial error >= 15 ft.
 """
 import json, sys
 from pathlib import Path
@@ -22,7 +23,7 @@ def main():
         import arcpy
     except RuntimeError as e:
         print(json.dumps({"status": "license_not_initialized", "error": str(e)}, indent=2))
-        return
+        sys.exit(2)
 
     exts = ["3D", "Airports", "Aeronautical", "DataInteroperability", "DataReviewer", "Spatial", "ImageAnalyst", "GeoStats", "Network"]
     sr4326 = arcpy.SpatialReference(4326)
@@ -74,6 +75,16 @@ def main():
             _, dist_m = dca_pt.angleAndDistanceTo(vpt, "GEODESIC")
             dca_errs_ft.append(abs(dist_m - 60.0 * 1852.0) * 3.280839895)
 
+    # Independent ArcPy Geodesic distance verification on built Disneyland 3 NM TFR ring
+    la_ad = json.loads((DATA / "los-angeles" / "area.json").read_text(encoding="utf-8"))
+    dis = next(a for a in la_ad["areas"] if a["name"] == "DISNEYLAND THEME PARK TFR")
+    dis_pt = arcpy.PointGeometry(arcpy.Point(-(117 + 55 / 60 + 17 / 3600), 33 + 48 / 60 + 5 / 3600), sr4326)
+    dis_errs_ft = []
+    for la, lo in dis["rings"][0]:
+        vpt = arcpy.PointGeometry(arcpy.Point(lo, la), sr4326)
+        _, dist_m = dis_pt.angleAndDistanceTo(vpt, "GEODESIC")
+        dis_errs_ft.append(abs(dist_m - 3.0 * 1852.0) * 3.280839895)
+
     # Geodesic buffer area check
     pt_fc, buf_fc = "memory/dca_pt", "memory/dca_buf"
     for x in (pt_fc, buf_fc):
@@ -87,6 +98,9 @@ def main():
     arcpy.management.Delete(pt_fc)
     arcpy.management.Delete(buf_fc)
 
+    dca_max = round(max(dca_errs_ft), 2) if dca_errs_ft else None
+    dis_max = round(max(dis_errs_ft), 2) if dis_errs_ft else None
+
     report = {
         "oracle": f"ArcGIS Pro {arcpy.GetInstallInfo().get('Version')} ({arcpy.ProductInfo()})",
         "extensions": {e: arcpy.CheckExtension(e) for e in exts},
@@ -96,13 +110,12 @@ def main():
         "esri_issue_regions": len(esri_issues),
         "ogc_issues": ogc_issues,
         "esri_issues": esri_issues,
-        "dca_60nm_built_max_err_ft": round(max(dca_errs_ft), 1) if dca_errs_ft else None,
+        "dca_60nm_built_max_err_ft": dca_max,
+        "disneyland_3nm_built_max_err_ft": dis_max,
         "dca_60nm_geodesic_buffer_nm2": round(geod_area_nm2, 2),
     }
     print(json.dumps(report, indent=2))
-    # Fail on any severe OGC topology errors (self-intersections, incorrect ring ordering, empty parts)
-    severe = [r for issues in ogc_issues.values() for r in issues if "self intersection" in r["problem"].lower() or "ring" in r["problem"].lower()]
-    if severe:
+    if ogc_issues or esri_issues or dca_max is None or dca_max >= 15.0 or dis_max is None or dis_max >= 15.0:
         sys.exit(1)
 
 

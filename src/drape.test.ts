@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import * as THREE from "three";
+import { inPoly, type AirspaceFile } from "./airspace.js";
 import { drapeRing } from "./drape.js";
+import { projectionOf } from "./projection.js";
 
 const tri2d = (c: [number, number][], h: [number, number][][]) =>
   THREE.ShapeUtils.triangulateShape(
@@ -22,5 +25,37 @@ test("drapeRing skips strictly interior/exterior cells and excludes interior hol
     const cx = (res.verts[i] + res.verts[i + 3] + res.verts[i + 6]) / 3;
     const cz = (res.verts[i + 2] + res.verts[i + 5] + res.verts[i + 8]) / 3;
     assert.ok(!(Math.abs(cx) < 4.5 && Math.abs(cz) < 4.5), `triangle emitted inside hole at (${cx}, ${cz})`);
+  }
+});
+
+test("Review C2: drapeRing emits zero stray triangles inside DFW E700 hole or outside concave Seattle E700", () => {
+  for (const [region, id] of [
+    ["dallas-fort-worth", "e700-dallas-fort-worth-class-e5"],
+    ["seattle", "e700-seattle-class-e5"],
+  ] as const) {
+    const data = JSON.parse(readFileSync(new URL(`../data/${region}/area.json`, import.meta.url), "utf8")) as AirspaceFile;
+    const proj = projectionOf(data);
+    const [x0, z0] = proj.toMap(data.bounds.n, data.bounds.w), [x1, z1] = proj.toMap(data.bounds.s, data.bounds.e);
+    const width = Math.abs(x1 - x0), depth = Math.abs(z1 - z0);
+    const cx = Math.ceil((data.dem.nx - 1) / 2), cz = Math.ceil((data.dem.ny - 1) / 2);
+    const grid = { width, depth, cx, cz, cw: width / cx, cd: depth / cz, lift: () => 1 };
+    const area = data.areas.find((a) => a.id === id)!;
+    for (let rIdx = 0; rIdx < area.rings.length; rIdx++) {
+      const outer = area.rings[rIdx].map(([lat, lon]) => proj.toMap(lat, lon));
+      const holes = (area.holes?.[rIdx] ?? []).map((h) => h.map(([lat, lon]) => proj.toMap(lat, lon)));
+      const res = drapeRing(outer, holes, grid, tri2d);
+      assert.ok(res.verts.length > 0, `${region}/${id}[${rIdx}] emitted 0 vertices`);
+      let stray = 0;
+      for (let i = 0; i < res.verts.length; i += 9) {
+        const ax = res.verts[i], az = res.verts[i + 2];
+        const bx = res.verts[i + 3], bz = res.verts[i + 5];
+        const cx = res.verts[i + 6], cz = res.verts[i + 8];
+        const area2 = Math.abs((bx - ax) * (cz - az) - (cx - ax) * (bz - az));
+        if (area2 < 1e-8) continue;
+        const mx = (ax + bx + cx) / 3, mz = (az + bz + cz) / 3;
+        if (!inPoly([mx, mz], outer, holes)) stray++;
+      }
+      assert.equal(stray, 0, `${region}/${id}[${rIdx}] emitted ${stray} stray triangles outside polygon or inside hole`);
+    }
   }
 });

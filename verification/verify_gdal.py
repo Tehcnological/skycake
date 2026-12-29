@@ -1,11 +1,11 @@
 """
 Layer 2 Independent Open-Source GIS Oracle (GDAL / OGR GEOS + PROJ).
 Validates all 17 SkyCake regions on disk (including lossless SCD1 dem.bin and max.bin decoding):
-  - OGC IsValid() on every Polygon (outer ring + interior holes)
+  - OGC IsValid() on every individual Polygon AND full MultiPolygon per area (catching overlapping sibling outer rings)
   - Zero flattened/nested exterior rings
-  - Explicit vertical reference presence and zero ghost Class G gaps
+  - Explicit vertical reference presence and zero missing maxDem products
   - Representative DEM vs separate conservative maxDem invariants & CIFP airport elevation RMSE
-  - Built DCA 60 NM ring & Disneyland 3 NM TFR WGS84 ellipsoidal accuracy
+  - Built DCA 60 NM ring & Disneyland 3 NM TFR WGS84 ellipsoidal accuracy (< 15 ft)
 """
 import gzip, json, math, struct, sys
 from pathlib import Path
@@ -37,6 +37,15 @@ def decode_scd1(path: Path) -> np.ndarray:
                 out[j, i] = val - 65536 if val >= 32768 else val
         return out.astype("<i2")
     return np.frombuffer(raw, dtype="<i2")
+
+
+def bilinear_ft(grid: np.ndarray, b: dict, lat: float, lon: float) -> float:
+    ny, nx = grid.shape
+    fi = max(0.0, min(nx - 1.0, ((lon - b["w"]) / (b["e"] - b["w"])) * (nx - 1)))
+    fj = max(0.0, min(ny - 1.0, ((b["n"] - lat) / (b["n"] - b["s"])) * (ny - 1)))
+    i, j = min(int(fi), nx - 2), min(int(fj), ny - 2)
+    a, c = fi - i, fj - j
+    return (grid[j, i] * (1 - a) + grid[j, i + 1] * a) * (1 - c) + (grid[j + 1, i] * (1 - a) + grid[j + 1, i + 1] * a) * c
 
 
 def vincenty_inverse_m(lat1, lon1, lat2, lon2):
@@ -82,11 +91,14 @@ def make_ogr_poly(outer, holes=None):
 def main():
     totals = {
         "regions": 0, "areas": 0, "outer_polys": 0, "hole_rings": 0,
-        "invalid_polys": 0, "nested_outer_errors": 0, "missing_altref": 0,
-        "dem_max_violations": 0, "dem_bytes": 0, "max_dem_bytes": 0,
+        "invalid_polys": 0, "invalid_multipolys": 0, "nested_outer_errors": 0,
+        "missing_altref": 0, "missing_maxdem": 0, "dem_max_violations": 0,
+        "dem_bytes": 0, "max_dem_bytes": 0,
     }
     invalid_list = []
+    invalid_mp_list = []
     nested_list = []
+    airport_res_ft = []
     dca_err_ft = None
     disney_err_ft = None
 
@@ -98,12 +110,22 @@ def main():
         dem_path = rdir / ad["dem"]["url"]
         totals["dem_bytes"] += dem_path.stat().st_size
         dem = decode_scd1(dem_path).reshape(ad["dem"]["ny"], ad["dem"]["nx"])
-        if ad.get("maxDem"):
-            mp = rdir / ad["maxDem"]["url"]
-            totals["max_dem_bytes"] += mp.stat().st_size
-            mdem = decode_scd1(mp).reshape(ad["maxDem"]["ny"], ad["maxDem"]["nx"])
-            if int(np.sum(mdem < dem)) > 0:
-                totals["dem_max_violations"] += 1
+        if not ad.get("maxDem"):
+            totals["missing_maxdem"] += 1
+        else:
+            mp_path = rdir / ad["maxDem"]["url"]
+            if not mp_path.exists():
+                totals["missing_maxdem"] += 1
+            else:
+                totals["max_dem_bytes"] += mp_path.stat().st_size
+                mdem = decode_scd1(mp_path).reshape(ad["maxDem"]["ny"], ad["maxDem"]["nx"])
+                if int(np.sum(mdem < dem)) > 0:
+                    totals["dem_max_violations"] += 1
+
+        # DEM vs CIFP airport elevation residuals
+        for apt in ad.get("airports", []):
+            est = bilinear_ft(dem, ad["bounds"], apt["lat"], apt["lon"])
+            airport_res_ft.append(est - apt["elev"])
 
         for a in ad["areas"]:
             totals["areas"] += 1
@@ -111,6 +133,7 @@ def main():
                 totals["missing_altref"] += 1
             holes_by_ring = a.get("holes") or []
             polys = []
+            mp = ogr.Geometry(ogr.wkbMultiPolygon)
             for idx, r in enumerate(a["rings"]):
                 hs = holes_by_ring[idx] if idx < len(holes_by_ring) else []
                 totals["outer_polys"] += 1
@@ -120,7 +143,10 @@ def main():
                     totals["invalid_polys"] += 1
                     invalid_list.append(f"{rdir.name}/{a['id']}[{idx}]")
                 polys.append(p)
-            # Check no outer ring is nested inside another outer ring of the same area
+                mp.AddGeometry(p)
+            if len(polys) > 1 and not mp.IsValid():
+                totals["invalid_multipolys"] += 1
+                invalid_mp_list.append(f"{rdir.name}/{a['id']}")
             for i in range(len(polys)):
                 for j in range(len(polys)):
                     if i != j and polys[j].GetArea() < polys[i].GetArea() and polys[i].Contains(polys[j]):
@@ -128,31 +154,48 @@ def main():
                         nested_list.append(f"{rdir.name}/{a['id']}[{j} in {i}]")
 
             if a["kind"] == "DC60":
-                # Check interior (non-bbox-clipped) vertices against DCA VOR/DME
                 b = ad["bounds"]
                 errs = []
                 for la, lo in a["rings"][0]:
                     if abs(la - b["s"]) > 1e-3 and abs(la - b["n"]) > 1e-3 and abs(lo - b["w"]) > 1e-3 and abs(lo - b["e"]) > 1e-3:
                         errs.append(abs(vincenty_inverse_m(38.85944, -77.03644, la, lo) - 60.0 * NM_M) * FT_PER_M)
                 if errs:
-                    dca_err_ft = round(max(errs), 1)
+                    dca_err_ft = round(max(errs), 2)
             if a["name"] == "DISNEYLAND THEME PARK TFR":
                 errs = [abs(vincenty_inverse_m(33 + 48/60 + 5/3600, -(117 + 55/60 + 17/3600), la, lo) - 3.0 * NM_M) * FT_PER_M for la, lo in a["rings"][0]]
                 if errs:
-                    disney_err_ft = round(max(errs), 1)
+                    disney_err_ft = round(max(errs), 2)
 
+    res_arr = np.array(airport_res_ft, dtype=float)
     report = {
         "oracle": f"GDAL {gdal.VersionInfo('RELEASE_NAME')} / PROJ {osr.GetPROJVersionMajor()}.{osr.GetPROJVersionMinor()}.{osr.GetPROJVersionMicro()}",
         "totals": totals,
         "dem_total_mb": round(totals["dem_bytes"] / 1e6, 2),
         "max_dem_total_mb": round(totals["max_dem_bytes"] / 1e6, 2),
+        "dem_vs_cifp_airports": {
+            "count": int(len(res_arr)),
+            "rmse_ft": round(float(np.sqrt(np.mean(res_arr ** 2))), 2) if len(res_arr) else None,
+            "median_abs_ft": round(float(np.median(np.abs(res_arr))), 2) if len(res_arr) else None,
+            "p95_abs_ft": round(float(np.percentile(np.abs(res_arr), 95)), 2) if len(res_arr) else None,
+        },
         "dca_60nm_max_radial_err_ft": dca_err_ft,
         "disneyland_3nm_max_radial_err_ft": disney_err_ft,
         "invalid_polys": invalid_list,
+        "invalid_multipolys": invalid_mp_list,
         "nested_outer_errors": nested_list,
     }
     print(json.dumps(report, indent=2))
-    if totals["invalid_polys"] or totals["nested_outer_errors"] or totals["missing_altref"] or totals["dem_max_violations"]:
+    failed = (
+        totals["invalid_polys"]
+        or totals["invalid_multipolys"]
+        or totals["nested_outer_errors"]
+        or totals["missing_altref"]
+        or totals["missing_maxdem"]
+        or totals["dem_max_violations"]
+        or dca_err_ft is None or dca_err_ft >= 15.0
+        or disney_err_ft is None or disney_err_ft >= 15.0
+    )
+    if failed:
         sys.exit(1)
 
 
