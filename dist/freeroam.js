@@ -1,7 +1,8 @@
 // Free roam's controls, over the 3D view. Desktop: floating panels in the corners (Airspace top left, search top
 // right, view buttons bottom right). Phone: a tab bar along the bottom, menus as sheets above it. One DOM for both;
 // style.css decides what shows. Every change goes through roam.ts and reaches the viewer as a scene.
-import { KINDS, chartsIn, drawn, feetText, groundOf, modeOf, pickChart, shownIn } from "./airspace.js";
+import { KINDS, areaCeilingText, areaFloorText, chartsIn, drawn, groundOf, modeOf, pickChart, shownIn } from "./airspace.js";
+import { isConditionalPath } from "./procedure.js";
 import { add, pickAirport, raiseNow, remove, sceneOf, start, toggleDiagram } from "./roam.js";
 import { SceneError, framedOnly, resolve } from "./scene.js";
 import { airportList, findAirports, proceduresAt, search } from "./search.js";
@@ -81,6 +82,16 @@ export function freeRoam(c) {
         return [k, { row, box }];
     }));
     const kindList = h("div", { class: "sc-panel sc-kinds", id: `sc-kinds-${uid}` }, ...[...rows.values()].map((x) => x.row));
+    // Obstacles, off at first, under the airspace.
+    if (data.obstacles?.count) {
+        const box = h("input", { type: "checkbox" });
+        const row = h("label", { class: "sc-row s-OBS" }, h("i", { "aria-hidden": "true" }), h("span", {}, L.obstacles), box);
+        box.addEventListener("change", () => {
+            row.classList.toggle("on", box.checked);
+            void v.obstacles(box.checked);
+        });
+        kindList.append(h("hr", { class: "sc-sep", "aria-hidden": "true" }), row);
+    }
     const kindButton = h("button", { type: "button", class: "sc-pill", "aria-expanded": "false", "aria-controls": `sc-kinds-${uid}` }, icon(ICONS.layers), L.airspace);
     // In view (accessibility mode): what is on the map, numbered as on the map; picking an area raises or lowers it, an
     // airport lists its procedures. The picker (and its badges) lives only while the panel is open.
@@ -225,7 +236,7 @@ export function freeRoam(c) {
         }
         summary.textContent = describe({
             chart: `${L.charts[chart]} ${data.edition}`,
-            areas: raised.map((a) => ({ name: a.name, floor: feetText(a.floor, groundOf(a, data)), ceiling: feetText(a.ceiling, groundOf(a, data)) })),
+            areas: raised.map((a) => ({ name: a.name, floor: areaFloorText(a, groundOf(a, data)), ceiling: areaCeilingText(a, groundOf(a, data)) })),
             procedures: r.procedures.map((p) => `${p.airport} ${p.name}`),
         }, L);
     };
@@ -402,11 +413,15 @@ export function freeRoam(c) {
                 refresh();
             });
             const chip = h("div", { class: "sc-chip" }, h("span", { class: "sc-apt" }, p.airport), h("span", { class: "sc-name" }, p.name), x);
+            const hasCond = !!file && ((file.conditionalLegs?.length ?? 0) > 0 || file.paths.some(isConditionalPath));
+            const condNote = hasCond
+                ? [h("p", { class: "sc-cond-note" }, h("i", { "aria-hidden": "true" }), L.conditional)]
+                : [];
             if (file?.type !== "IAP")
-                return chip;
+                return hasCond ? h("div", { class: "sc-panel sc-procedure" }, chip, ...condNote) : chip;
             const fact = (label, value) => (value === null ? [] : [h("div", {}, h("dt", {}, label), h("dd", {}, value))]);
             const info = h("dl", { class: "sc-info" }, ...fact(L.finalCourse, file.course === null ? null : `${String(file.course).padStart(3, "0")}°`), ...fact(L.glidepath, file.glidepath === null ? null : `${file.glidepath.toFixed(2)}°`), ...fact(L.fafToMap, file.fafToMap === null ? null : `${file.fafToMap} NM`));
-            return h("div", { class: "sc-panel sc-procedure" }, chip, ...(info.children.length ? [info] : []));
+            return h("div", { class: "sc-panel sc-procedure" }, chip, ...(info.children.length ? [info] : []), ...condNote);
         }));
     };
     // Results. Typing finds procedures by name. With the box empty: the airport list, or, once an airport is picked

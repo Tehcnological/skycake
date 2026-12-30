@@ -5,7 +5,7 @@ import { tipSpot } from "./roam.js";
 import { firstScene } from "./scene.js";
 import { STEPS, browserStorage, initial, store } from "./a11y.js";
 export const LABELS = {
-    kinds: { B: "Class B", C: "Class C", D: "Class D", E: "Class E", E700: "E 700 ft", MODEC: "Mode C", TRSA: "TRSA", SFRA: "SFRA", SATR: "SATR", R: "Restricted", P: "Prohibited", W: "Warning", MOA: "MOA", A: "Alert", TFR: "TFR", NSA: "NSA", DC60: "91.161 area" },
+    kinds: { B: "Class B", C: "Class C", D: "Class D", E: "Class E", E700: "E 700 ft", EFLOOR: "E other floors", MODEC: "Mode C", TRSA: "TRSA", SFRA: "SFRA", SATR: "SATR", R: "Restricted", P: "Prohibited", W: "Warning", MOA: "MOA", A: "Alert", TFR: "TFR", NSA: "NSA", DC60: "91.161 area" },
     groups: { IAP: "approaches", STAR: "arrivals", SID: "departures" },
     airspace: "airspace",
     search: "airport or procedure",
@@ -16,6 +16,9 @@ export const LABELS = {
     viewTab: "view",
     controls: "controls",
     diagram: "diagram",
+    obstacles: "Obstacles 500+ ft",
+    obstacle: (msl, agl) => `Obstacle ${msl} MSL, ${agl} AGL`,
+    conditional: "conditional",
     tags: "tags",
     heightScale: (n) => `height scale ${n}×`,
     height: "height",
@@ -175,6 +178,10 @@ export async function mount(host, o) {
         // The viewer takes absolute URLs.
         data.charts = { sectional: url(data.charts.sectional), ...(data.charts.tac && { tac: { ...data.charts.tac, url: url(data.charts.tac.url) } }), ...(data.charts.low && { low: url(data.charts.low) }), ...(data.charts.area && { area: { ...data.charts.area, url: url(data.charts.area.url) } }) };
         data.dem = { ...data.dem, url: url(data.dem.url) };
+        if (data.maxDem)
+            data.maxDem = { ...data.maxDem, url: url(data.maxDem.url) };
+        if (data.obstacles)
+            data.obstacles = { ...data.obstacles, url: url(data.obstacles.url) };
         for (const a of data.airports)
             if (a.diagram)
                 a.diagram = { ...a.diagram, url: url(a.diagram.url) };
@@ -209,7 +216,15 @@ export async function mount(host, o) {
             const [left, top] = tipSpot([x, y], [tip.offsetWidth, tip.offsetHeight], [view.clientWidth, view.clientHeight], taken);
             tip.style.transform = `translate(${left}px, ${top}px)`;
         };
-        const v = await build(view, data, show, (kind, on) => fig.dispatchEvent(new CustomEvent("skycake-raised", { detail: { kind, on } })), (airport) => fig.dispatchEvent(new CustomEvent("skycake-airport", { detail: { airport } })), a11y.on);
+        const showObstacle = (obs, x, y) => {
+            tip.hidden = !obs;
+            if (!obs)
+                return;
+            tip.textContent = "";
+            tip.append(h("span", { class: "name" }, L.obstacle(obs.amsl.toLocaleString("en-US"), obs.agl.toLocaleString("en-US"))));
+            tip.style.transform = `translate(${Math.min(x + 12, view.clientWidth - tip.offsetWidth - 8)}px, ${Math.max(y - tip.offsetHeight - 8, 8)}px)`;
+        };
+        const v = await build(view, data, show, (kind, on) => fig.dispatchEvent(new CustomEvent("skycake-raised", { detail: { kind, on } })), (airport) => fig.dispatchEvent(new CustomEvent("skycake-airport", { detail: { airport } })), a11y.on, showObstacle);
         // Keyboard: arrows turn the view, Shift and arrows move it, + and - zoom, only while the view has focus.
         const { turn: STEP, pan: PAN, zoom: ZOOM } = STEPS;
         view.addEventListener("keydown", (e) => {

@@ -40,6 +40,9 @@ jobs:
       - name: Unit tests
         run: npm test
 
+      - name: Geospatial verification
+        run: npm run verify
+
       # Sites install this commit from GitHub without building, so dist/ has to match src/.
       - name: Committed dist/ is current
         run: |

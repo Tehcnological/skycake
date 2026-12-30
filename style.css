@@ -213,6 +213,8 @@ html.skycake-full, html.skycake-full body { overflow: hidden; overscroll-behavio
 .skycake .sc-info { display: flex; gap: 16px; margin: 0; padding: 2px 10px 8px; }
 .skycake .sc-info dt { font: 400 11.5px var(--sc-sans); color: var(--sc-muted); }
 .skycake .sc-info dd { margin: 1px 0 0; font: 500 13px var(--sc-mono); }
+.skycake .sc-cond-note { display: flex; align-items: center; gap: 7px; margin: 0; padding: 0 10px 8px; font: 400 11.5px/15px var(--sc-sans); color: var(--sc-muted); }
+.skycake .sc-cond-note i { flex: none; width: 18px; height: 4px; background: repeating-linear-gradient(90deg, #7dd3fc 0 3px, #000 3px 6px); }
 
 /* The procedure plate panel: beside the view, its divider on its left edge (drag or arrow keys). Full screen covers
    the view. plate.ts fills the title and the body. */
@@ -318,9 +320,9 @@ html.skycake-full, html.skycake-full body { overflow: hidden; overscroll-behavio
   .skycake.sc-preview .sc-caption { bottom: 10px; }
   /* iPhone Safari zooms the page on focusing anything smaller. */
   .skycake .sc-search input { font-size: 16px; }
-  /* "Not for navigation" stays on screen: open sheets leave a strip at their foot for it. */
-  .skycake.sc-open-kinds .sc-kinds, .skycake.sc-open-view .sc-vs, .skycake.sc-open-inview .sc-inview { padding-bottom: 34px; }
-  .skycake[data-a11y].sc-open-kinds .sc-kinds, .skycake[data-a11y].sc-open-view .sc-vs, .skycake[data-a11y].sc-open-inview .sc-inview { padding-bottom: 40px; }
+  /* "Not for navigation" stays on screen: open sheets leave a strip at their foot for it. A border, so rows scroll above it, never under. */
+  .skycake.sc-open-kinds .sc-kinds, .skycake.sc-open-view .sc-vs, .skycake.sc-open-inview .sc-inview { border-bottom: 34px solid var(--sc-panel); }
+  .skycake[data-a11y].sc-open-kinds .sc-kinds, .skycake[data-a11y].sc-open-view .sc-vs, .skycake[data-a11y].sc-open-inview .sc-inview { border-bottom-width: 40px; }
   /* The plate panel beside the view (a phone held sideways), between the header and the tab bar. */
   .skycake .sc-plate { top: var(--sc-headh); bottom: var(--sc-tabs); }
 }
@@ -351,6 +353,7 @@ html.skycake-full, html.skycake-full body { overflow: hidden; overscroll-behavio
 .skycake .view .frac.m { color: #b02684; }
 .skycake .view .frac b { display: block; font-weight: 700; }
 .skycake .view .frac b + b { border-top: 1.5px solid currentColor; }
+.skycake .frac small { font-size: 0.72em; }
 .skycake .view .fix { padding: 3px 6px; border: 1.5px solid #ffffff99; border-radius: 5px; background: #14171cf0; color: #cfd6df; font-weight: 500; }
 .skycake .view .fix.g { border-color: #22d36b; }
 .skycake .view .fix.y { border-color: #ffc21a; }
@@ -390,6 +393,8 @@ html.skycake-full, html.skycake-full body { overflow: hidden; overscroll-behavio
 .skycake .s-PARK i { --c: #2b8fd6; }
 .skycake .s-SFRA i { --c: #ff7a1a; }
 .skycake .s-SATR i, .skycake .s-TFR i, .skycake .s-R i, .skycake .s-P i, .skycake .s-W i, .skycake .s-MOA i, .skycake .s-A i { background: repeating-linear-gradient(90deg, var(--c) 0 2px, transparent 2px 4px); }
+.skycake .sc-sep { width: calc(100% - 22px); height: 1px; margin: 4px 11px; border: 0; background: var(--sc-hairline); flex: none; }
+.skycake .s-OBS i { --c: #ff5a26; width: 0; height: 0; margin: 0 3px; border: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 10px solid var(--c); background: none; }
 
 /* Airport tags: the field's id; a tap lists its procedures. */
 .skycake .view .tag.apt { padding: 2px 8px; border: 1.5px solid #ffffffcc; border-radius: 999px; background: #14171cf0; color: #fff; font: 700 11px/1.25 var(--sc-mono); pointer-events: auto; cursor: pointer; }

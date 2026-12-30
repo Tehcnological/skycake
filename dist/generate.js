@@ -1,6 +1,6 @@
 // Quiz questions drawn from the FAA data: seeded and pure, so the same seed asks the same questions. Every answer and
 // every wrong choice comes from the area's airspace, terrain and procedures; the class rules live in airclass.ts.
-import { deepest, feetText, groundOf, hundreds, inRing, KINDS, tappable as canTap } from "./airspace.js";
+import { areaCeilingText, areaFloorText, ceilingFtAt, deepest, floorFtAt, groundOf, hundreds, inArea, isSurface, KINDS, tappable as canTap } from "./airspace.js";
 import { classAt, groundFt, nearBoundary, needs } from "./airclass.js";
 import { flightLine } from "./fly.js";
 import { LABELS } from "./ui.js";
@@ -30,7 +30,7 @@ function choose(right, wrong, rng) {
     return { choices, answer: choices.indexOf(right) };
 }
 /** The answer card's line for an area: its name, floor and ceiling ("CHANDLER CLASS D · SFC to 3,900"). */
-export const areaFacts = (facts, data, a) => facts(a.name, feetText(a.floor, groundOf(a, data)), feetText(a.ceiling, groundOf(a, data)));
+export const areaFacts = (facts, data, a) => facts(a.name, areaFloorText(a, groundOf(a, data)), areaCeilingText(a, groundOf(a, data)));
 const factsOf = (g, a) => areaFacts(g.facts ?? LABELS.facts, g.data, a);
 const allowed = (g) => g.data.areas.filter((a) => (g.kinds ?? KINDS).includes(a.kind));
 const procs = (g) => g.procedures.filter((p) => !g.airports || g.airports.includes(p.airport));
@@ -60,15 +60,20 @@ function find(g, rng) {
     // A name in many pieces is asked two ways: any piece (beginner), or, where the chart prints both altitudes (B, C), the
     // piece at those altitudes (advanced).
     if (pieces.length === 1 || !READS.floor.includes(pieces[0].kind) || rng() < 0.5) {
-        const floor = Math.min(...pieces.map((x) => x.floor)), ceiling = Math.max(...pieces.map((x) => x.ceiling));
-        return { type: "find", prompt: g.ask.findArea(name), answer: { area: pieces[0].id }, ...others(pieces, pieces[0]), facts: (g.facts ?? LABELS.facts)(name, feetText(floor, groundOf(pieces[0], g.data)), feetText(ceiling, groundOf(pieces[0], g.data))) };
+        if (pieces.length === 1)
+            return { type: "find", prompt: g.ask.findArea(name), answer: { area: pieces[0].id }, facts: factsOf(g, pieces[0]) };
+        const lowPiece = pieces.reduce((a, b) => (b.floor < a.floor ? b : a));
+        const highPiece = pieces.reduce((a, b) => (b.ceiling > a.ceiling ? b : a));
+        const floorStr = pieces.some((x) => isSurface(x, groundOf(x, g.data))) ? "SFC" : areaFloorText(lowPiece, groundOf(lowPiece, g.data));
+        const ceilStr = pieces.some((x) => x.ceilRef === "UNLTD") ? "UNLTD" : areaCeilingText(highPiece, groundOf(highPiece, g.data));
+        return { type: "find", prompt: g.ask.findArea(name), answer: { area: pieces[0].id }, ...others(pieces, pieces[0]), facts: (g.facts ?? LABELS.facts)(name, floorStr, ceilStr) };
     }
     const p = pieces[Math.floor(rng() * pieces.length)];
     const same = pieces.filter((x) => x.floor === p.floor && x.ceiling === p.ceiling);
-    return { type: "find", prompt: g.ask.findPiece(name, feetText(p.floor, groundOf(p, g.data)), feetText(p.ceiling, groundOf(p, g.data))), answer: { area: p.id }, ...others(same, p), facts: factsOf(g, p) };
+    return { type: "find", prompt: g.ask.findPiece(name, areaFloorText(p, groundOf(p, g.data)), areaCeilingText(p, groundOf(p, g.data))), answer: { area: p.id }, ...others(same, p), facts: factsOf(g, p) };
 }
 const middles = new WeakMap();
-const middle = (a) => middles.get(a) ?? (middles.set(a, deepest(a.rings[0])), middles.get(a));
+const middle = (a) => middles.get(a) ?? (middles.set(a, deepest(a.rings[0], a.holes?.[0])), middles.get(a));
 const CLASSES = ["B", "C", "D", "E"];
 /** The kinds whose floor or ceiling is asked: one charted and meaningful (a Class D floor is the surface). */
 const READS = { floor: ["B", "C"], ceiling: ["B", "C", "D"] };
@@ -86,7 +91,7 @@ function read(g, rng) {
             else {
                 if (!READS[sub].includes(a.kind))
                     continue;
-                const show = (x) => hundreds(x[sub], groundOf(x, data));
+                const show = (x) => hundreds(x[sub], groundOf(x, data), sub === "floor" ? x.floorRef : x.ceilRef, sub === "floor" ? x.floorAgl : x.ceilAgl);
                 const [y, x] = middle(a);
                 const away = (o) => Math.hypot(middle(o)[0] - y, middle(o)[1] - x);
                 const near = data.areas.filter((o) => o.kind === a.kind && o !== a).sort((p, q) => away(p) - away(q));
@@ -113,10 +118,12 @@ function airplane(g, rng) {
         const t = aim && i < 100 ? targets[Math.floor(rng() * targets.length)] : null;
         const { s, w, n, e } = t ? boxOf(data, t) : data.bounds;
         const [lat, lon] = [s + rng() * (n - s), w + rng() * (e - w)];
-        if (t && !t.rings.some((r) => inRing([lat, lon], r)))
+        if (t && !inArea(t, lat, lon))
             continue;
-        const ground = Math.ceil((groundFt(data, grid, lat, lon) + 500) / 100) * 100;
-        const [lo, hi] = t ? [Math.max(ground, Math.ceil(t.floor / 100) * 100), Math.min(17500, t.ceiling)] : [ground, 17500];
+        const localG = groundFt(data, grid, lat, lon);
+        const ground = Math.ceil((localG + 500) / 100) * 100;
+        const tFloor = t ? floorFtAt(t, localG, data.ground) : ground;
+        const [lo, hi] = t ? [Math.max(ground, Math.ceil(tFloor / 100) * 100), Math.min(17500, ceilingFtAt(t, localG))] : [ground, 17500];
         if (lo >= hi)
             continue;
         const ft = lo + Math.floor((rng() * (hi - lo)) / 100) * 100;

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdirSync, readFileSync } from "node:fs";
-import { hundreds, type AirspaceFile } from "./airspace.js";
+import { areaCeilingHundreds, areaFloorHundreds, type AirspaceFile } from "./airspace.js";
 import { classAt, groundFt, nearBoundary, needs } from "./airclass.js";
+import { decodeDem } from "./dem.js";
 import { flightLine } from "./fly.js";
 import type { Procedure } from "./procedure.js";
 import { LABELS } from "./ui.js";
@@ -10,7 +11,7 @@ import { generate, seeded, type Gen } from "./generate.js";
 import type { Question } from "./question.js";
 
 const data: AirspaceFile = JSON.parse(readFileSync("data/phoenix/area.json", "utf8"));
-const grid = new Int16Array(readFileSync("data/phoenix/dem.bin").buffer);
+const grid = await decodeDem(readFileSync("data/phoenix/dem.bin"));
 const dir = "data/phoenix/procedures/";
 const procedures: Procedure[] = readdirSync(dir).flatMap((f) => JSON.parse(readFileSync(dir + f, "utf8")));
 const g: Gen = { data, grid, procedures, ask: LABELS.ask };
@@ -27,8 +28,8 @@ function trueAnswer(q: Question, g: Gen): boolean {
   }
   if (q.type === "read") {
     const a = data.areas.find((x) => x.id === (q.scene!.highlight![0] as { area: string }).area)!;
-    if (q.prompt === ask.floor) return shown === hundreds(a.floor, data.ground);
-    if (q.prompt === ask.ceiling) return shown === hundreds(a.ceiling, data.ground);
+    if (q.prompt === ask.floor) return shown === areaFloorHundreds(a, data.ground);
+    if (q.prompt === ask.ceiling) return shown === areaCeilingHundreds(a, data.ground);
     return q.prompt === ask.cls && shown === a.kind;
   }
   if (q.type === "airplane") {

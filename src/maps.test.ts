@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { classAt } from "./airclass.js";
 import type { AirspaceFile } from "./airspace.js";
+import { decodeDem } from "./dem.js";
 import { projectionOf } from "./projection.js";
 
 const read = (path: string) => JSON.parse(readFileSync(new URL(`../maps/${path}`, import.meta.url), "utf8"));
@@ -34,8 +35,7 @@ test("the USA has what a region has, and Alaska reaches past the date line", () 
   assert.ok(x("PADK") < x("PAAK") && x("PAAK") < x("PANC"));
 });
 
-test("surface Class E over high ground is Class E: Aberdeen, SD, at 1,594 ft", () => {
-  const usa = maps[0][1], far = readFileSync(new URL("../maps/usa/far.bin", import.meta.url));
-  const grid = new Int16Array(far.buffer.slice(far.byteOffset, far.byteOffset + far.byteLength));
+test("surface Class E over high ground is Class E: Aberdeen, SD, at 1,594 ft", async () => {
+  const usa = maps[0][1], grid = await decodeDem(readFileSync(new URL("../maps/usa/far.bin", import.meta.url)));
   assert.equal(classAt(usa, grid, 45.4509, -98.43019, 1594).kind, "E");
 });

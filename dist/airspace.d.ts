@@ -1,23 +1,37 @@
 import type { Airway, Waypoint } from "./airway.js";
 import type { Airport } from "./procedure.js";
 /** One toggle each. Order is the legend order. */
-export declare const KINDS: readonly ["B", "C", "D", "E", "E700", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "DC60"];
+export declare const KINDS: readonly ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC", "TRSA", "SFRA", "SATR", "R", "P", "W", "MOA", "A", "TFR", "NSA", "DC60"];
 export type Kind = (typeof KINDS)[number];
-/** Not drawn: the chart under it shows where Class E starts at 700 ft. Kept for the class of a place (airclass.ts). */
-export declare const drawn: (k: Kind) => k is "B" | "R" | "P" | "D" | "W" | "E" | "A" | "C" | "MODEC" | "TRSA" | "SFRA" | "SATR" | "MOA" | "TFR" | "NSA" | "DC60";
+/** Not drawn: the chart under it shows where Class E starts at 700 ft (E700) or any other floor (EFLOOR). Kept for the
+ * class of a place (airclass.ts). */
+export declare const drawn: (k: Kind) => k is "R" | "B" | "P" | "D" | "W" | "E" | "A" | "C" | "MODEC" | "TRSA" | "SFRA" | "SATR" | "MOA" | "TFR" | "NSA" | "DC60";
 /** Drawn as a line (Mode C veils,
  * the 60 NM ring around the DCA VOR/DME), not a volume: nothing to tap. */
 export declare const tappable: (k: Kind) => boolean;
 export type Ring = [lat: number, lon: number][];
-/** id: stable across data rebuilds while the FAA record stays the same (areaIds), so content can name one area. */
+/** Vertical datum reference for an airspace floor or ceiling. */
+export type AltRef = "SFC" | "AGL" | "MSL" | "UNLTD";
+/**
+ * id: stable across data rebuilds while the FAA record stays the same (areaIds), so content can name one area.
+ * rings: exterior polygon outlines only. holes: optional parallel array where holes[i] holds interior cutout rings for rings[i].
+ * floorRef / ceilRef: explicit vertical references so SFC, AGL, MSL and UNLTD are never conflated with a regional scalar ground.
+ */
 export type Area = {
     id: string;
     kind: Kind;
     name: string;
     floor: number;
-    ceiling: number; /** The surface under it, on a map too wide for one height; left out, the file's. */
-    ground?: number;
+    ceiling: number;
     rings: Ring[];
+    holes?: Ring[][];
+    floorRef?: AltRef;
+    ceilRef?: AltRef;
+    floorAgl?: number;
+    ceilAgl?: number;
+    groundRange?: [low: number, high: number];
+    /** The surface under it, on a map too wide for one height; left out, the file's. */
+    ground?: number;
 };
 export type Bounds = {
     s: number;
@@ -25,13 +39,12 @@ export type Bounds = {
     n: number;
     e: number;
 };
-/** Terrain: rows north to south, 16-bit little-endian feet MSL. */
+/** Terrain: rows north to south, 16-bit little-endian feet MSL (raw Int16Array or lossless SCD1 compressed). */
 export type Dem = {
     url: string;
     nx: number;
     ny: number;
 };
-/** One area's data (area.json). URLs are relative to the area's folder; each airport's procedures are in procedures/<id>.json. */
 /** The charts under the airspace: over the whole area the sectional and the IFR low; over its own map the TAC and the IFR area chart. */
 export type Charts = {
     sectional: string;
@@ -55,20 +68,33 @@ export type Mode = "vfr" | "ifr";
 export declare const modeOf: (c: ChartName) => Mode;
 export declare const chartsIn: (c: Charts, m: Mode) => ChartName[];
 export declare const shownIn: (m: Mode, k: Kind) => boolean;
-/** edition: the charts' 56-day edition. cycle: the 28-day procedure cycle (CIFP, d-TPP) the area was built from; areas
- * built before it was recorded lack it. Both are effective dates, YYYY-MM-DD. */
+/** Optional FAA Digital Obstacle File (DOF) binary layer metadata (visualization only; not for obstacle clearance). */
+export type Obstacles = {
+    url: string;
+    count: number;
+    minAgl: number;
+    date: string;
+};
+/**
+ * edition: the charts' 56-day edition. cycle: the 28-day procedure cycle (CIFP, d-TPP) the area was built from.
+ * dem: representative terrain surface (NAVD88 feet). maxDem: optional separate conservative cell-maximum elevation
+ * surface (never substituted for representative terrain; not for operational obstacle clearance).
+ */
 export type AirspaceFile = {
     edition: string;
     cycle?: string;
-    bounds: Bounds; /** The map it is drawn on; left out, a flat grid over the bounds. */
+    bounds: Bounds;
+    /** The map it is drawn on; left out, a flat grid over the bounds. */
     projection?: "usa" | "alaska";
     ground: number;
     charts: Charts;
     dem: Dem;
+    maxDem?: Dem;
     areas: Area[];
     airports: Airport[];
     airways: Airway[];
     waypoints: Waypoint[];
+    obstacles?: Obstacles;
     plates?: true;
 };
 /** Class E reaches 17,999 MSL; the view stops walls here so the chart stays readable. */
@@ -84,23 +110,40 @@ export declare function boundaryKind(typeCode: string | null, localType: string 
 /** An altitude in feet MSL. SFC values are heights above the ground; FL values are hundreds of feet; unlimited is Infinity. */
 export declare function feet(val: number, uom: string | null, code: string | null, ground: number): number;
 /** The surface under an area: its own on a whole-country map, else the file's one height. */
-export declare const groundOf: (a: Area, f: Pick<AirspaceFile, "ground">) => number;
-/** An altitude as the answer card says it: SFC at the surface, else feet with a thousands comma (5,000). */
-export declare const feetText: (ft: number, ground: number) => string;
-/** Hundreds of feet, as the chart writes them; the ground floor reads SFC, and a ceiling up to but not including an
- * altitude (2,999) reads with a minus (-30). */
-export declare const hundreds: (ft: number, ground: number) => string;
+export declare const groundOf: (a: Pick<Area, "ground">, f: Pick<AirspaceFile, "ground">) => number;
+/** Whether an area starts at the surface (uses explicit floorRef when present, falling back to legacy floor <= ground). */
+export declare const isSurface: (a: Pick<Area, "floor" | "floorRef">, ground: number) => boolean;
+/** Point-local floor altitude in feet MSL for an area, honoring SFC, AGL, and MSL semantics. */
+export declare function floorFtAt(a: Pick<Area, "floor" | "floorRef" | "floorAgl">, localGround: number, dataGround: number): number;
+/** Point-local ceiling altitude in feet MSL for an area, honoring UNLTD, SFC, AGL, and MSL semantics. */
+export declare function ceilingFtAt(a: Pick<Area, "ceiling" | "ceilRef" | "ceilAgl">, localGround: number): number;
+/** An altitude as the answer card says it: SFC at the surface, AGL when given, else feet with a thousands comma (5,000). */
+export declare function feetText(ft: number, ground: number, ref?: AltRef, agl?: number): string;
+/** Hundreds of feet, as the chart writes them; the ground floor reads SFC, unlimited UNL, a height above the ground keeps
+ * its feet (700 AGL), and a ceiling up to but not including an altitude (2,999) reads with a minus (-30). */
+export declare function hundreds(ft: number, ground: number, ref?: AltRef, agl?: number): string;
+export declare const areaFloorText: (a: Pick<Area, "floor" | "floorRef" | "floorAgl">, ground: number) => string;
+export declare const areaCeilingText: (a: Pick<Area, "ceiling" | "ceilRef" | "ceilAgl">, ground: number) => string;
+export declare const areaFloorHundreds: (a: Pick<Area, "floor" | "floorRef" | "floorAgl">, ground: number) => string;
+export declare const areaCeilingHundreds: (a: Pick<Area, "ceiling" | "ceilRef" | "ceilAgl">, ground: number) => string;
 /**
  * One readable id per area, in the same order: kind and name ("d-chandler-municipal-airport-class-d"); where that
  * repeats, the floor and ceiling as the chart writes them ("b-phoenix-class-b-50-90"); where that still repeats, a
  * number by position, west to east, then north to south. Input order never changes an id.
  */
 export declare function areaIds(areas: Omit<Area, "id">[], ground: number): string[];
-/** A circle of radius nm around a point, one corner every 3 degrees. Flat-earth: off by feet at 60 NM. */
+/** A WGS84 ellipsoidal geodesic circle of radius nm around a point, one corner every 3 degrees. */
 export declare function circle(lat: number, lon: number, nm: number): Ring;
 /** Ray casting: is the point inside the ring? */
 export declare function inRing(p: number[], ring: number[][]): boolean;
-/** The spot on a coarse grid farthest from a ring's corners while inside it: where its tag goes, even on a curved shelf. */
-export declare function deepest(ring: number[][]): number[];
-/** Sutherland-Hodgman: the part of a ring inside the bounds. Fewer than 3 points means it lies outside. */
+/** Point-in-polygon respecting interior holes. */
+export declare function inPoly(p: number[], outer: number[][], holes?: number[][][]): boolean;
+/** Point-in-area across all outer rings, excluding any interior cutout holes. */
+export declare function inArea(a: Pick<Area, "rings" | "holes">, lat: number, lon: number): boolean;
+/**
+ * Where a ring's tag goes: well inside it, clear of its edges and holes, and of those spots the one nearest its middle.
+ * avoid: smaller areas lying over it, whose ground is theirs to tag; ignored where they leave it none of its own.
+ */
+export declare function deepest(ring: number[][], holes?: number[][][], avoid?: number[][][]): number[];
+/** Sutherland-Hodgman: the part of a convex/simple ring inside the bounds. Fewer than 3 points means it lies outside. */
 export declare function clipRing(ring: Ring, b: Bounds): Ring;

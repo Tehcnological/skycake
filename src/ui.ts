@@ -1,6 +1,7 @@
 // What a site embeds: mount() builds the view inside any element. The area's data loads at once; three.js and the
 // chart only when the element comes into sight. Styles are in style.css, which the site loads.
 import { KINDS, chartsOf, groundOf, type AirspaceFile, type Area, type ChartName, type Kind, type Mode } from "./airspace.js";
+import type { Obstacle } from "./obstacles.js";
 import type { ProcType, Procedure } from "./procedure.js";
 import { tipSpot } from "./roam.js";
 import { firstScene, type Scene } from "./scene.js";
@@ -23,6 +24,11 @@ export type Labels = {
   viewTab: string;
   controls: string;
   diagram: string;
+  obstacles: string;
+  /** An obstacle's top and height, feet, pointed at. */
+  obstacle: (msl: string, agl: string) => string;
+  /** The legend for legs whose path depends on the airplane or on ATC. */
+  conditional: string;
   tags: string;
   heightScale: (n: number) => string;
   /** The height button's name in words, on hover and on phones. */
@@ -150,7 +156,7 @@ export type Labels = {
 };
 
 export const LABELS: Labels = {
-  kinds: { B: "Class B", C: "Class C", D: "Class D", E: "Class E", E700: "E 700 ft", MODEC: "Mode C", TRSA: "TRSA", SFRA: "SFRA", SATR: "SATR", R: "Restricted", P: "Prohibited", W: "Warning", MOA: "MOA", A: "Alert", TFR: "TFR", NSA: "NSA", DC60: "91.161 area" },
+  kinds: { B: "Class B", C: "Class C", D: "Class D", E: "Class E", E700: "E 700 ft", EFLOOR: "E other floors", MODEC: "Mode C", TRSA: "TRSA", SFRA: "SFRA", SATR: "SATR", R: "Restricted", P: "Prohibited", W: "Warning", MOA: "MOA", A: "Alert", TFR: "TFR", NSA: "NSA", DC60: "91.161 area" },
   groups: { IAP: "approaches", STAR: "arrivals", SID: "departures" },
   airspace: "airspace",
   search: "airport or procedure",
@@ -161,6 +167,9 @@ export const LABELS: Labels = {
   viewTab: "view",
   controls: "controls",
   diagram: "diagram",
+  obstacles: "Obstacles 500+ ft",
+  obstacle: (msl, agl) => `Obstacle ${msl} MSL, ${agl} AGL`,
+  conditional: "conditional",
   tags: "tags",
   heightScale: (n) => `height scale ${n}×`,
   height: "height",
@@ -348,6 +357,8 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
     // The viewer takes absolute URLs.
     data.charts = { sectional: url(data.charts.sectional), ...(data.charts.tac && { tac: { ...data.charts.tac, url: url(data.charts.tac.url) } }), ...(data.charts.low && { low: url(data.charts.low) }), ...(data.charts.area && { area: { ...data.charts.area, url: url(data.charts.area.url) } }) };
     data.dem = { ...data.dem, url: url(data.dem.url) };
+    if (data.maxDem) data.maxDem = { ...data.maxDem, url: url(data.maxDem.url) };
+    if (data.obstacles) data.obstacles = { ...data.obstacles, url: url(data.obstacles.url) };
     for (const a of data.airports) if (a.diagram) a.diagram = { ...a.diagram, url: url(a.diagram.url) };
 
     const tip = h("div", { class: "tip", hidden: true });
@@ -380,6 +391,13 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
       const [left, top] = tipSpot([x, y], [tip.offsetWidth, tip.offsetHeight], [view.clientWidth, view.clientHeight], taken);
       tip.style.transform = `translate(${left}px, ${top}px)`;
     };
+    const showObstacle = (obs: Obstacle | null, x: number, y: number) => {
+      tip.hidden = !obs;
+      if (!obs) return;
+      tip.textContent = "";
+      tip.append(h("span", { class: "name" }, L.obstacle(obs.amsl.toLocaleString("en-US"), obs.agl.toLocaleString("en-US"))));
+      tip.style.transform = `translate(${Math.min(x + 12, view.clientWidth - tip.offsetWidth - 8)}px, ${Math.max(y - tip.offsetHeight - 8, 8)}px)`;
+    };
     const v = await build(
       view,
       data,
@@ -387,6 +405,7 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
       (kind, on) => fig.dispatchEvent(new CustomEvent("skycake-raised", { detail: { kind, on } })),
       (airport) => fig.dispatchEvent(new CustomEvent("skycake-airport", { detail: { airport } })),
       a11y.on,
+      showObstacle,
     );
 
     // Keyboard: arrows turn the view, Shift and arrows move it, + and - zoom, only while the view has focus.

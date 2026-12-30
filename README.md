@@ -252,7 +252,7 @@ Then open `http://localhost:5179/www/`.
 
 `npm run app` (`scripts/app.mjs`) bundles `app/main.ts` and `three.js` with esbuild into `www/`. It copies `style.css`, `data/`, and the app icons, and generates four contour SVGs (`scripts/contours.mjs`). It then writes `www/data/manifest.json` (edition, current-through date, SHA-256 revision hash, file list, and byte size per area) and builds `www/sw.js`. `www/` is git-ignored and excluded from `package.json` `files`, so sites installing `skycake` never download it.
 
-- **Service worker (`sw.js`):** Caches the app shell on first load and serves shell files network-first, with a fallback to the cache after 2 seconds or when offline. Saved areas are stored in separate per-area, per-revision caches in Cache Storage and served cache-first. An area counts as saved only after all of its files finish downloading and its marker is written. `Update` fetches fresh copies with `cache: "reload"`.
+- **Service worker (`sw.js`):** Caches the app shell on first load and serves shell files network-first, with a fallback to the cache after 2 seconds or when offline. Saved areas are stored in separate per-area, per-revision caches in Cache Storage and served cache-first. An area counts as saved only after all of its files finish downloading and its marker is written. `Update` fetches fresh copies with `cache: "reload"`. Saved files are stored with the data format in their address (`DATA_FORMAT` in `scripts/app.mjs`). Raise it whenever an older viewer could not read new area files: after a rollback, that viewer then loads the area again instead of opening files it can't read.
 - **Current-through date:** Computed as the last day of the area's 28-day procedure cycle (falling back to the chart edition if `cycle` is absent).
 - **Privacy and headers:** SkyCake Viewer sets no cookies of its own, runs no analytics, and loads nothing from third-party origins. Leave Cloudflare Web Analytics and Bot Fight Mode (which sets a `__cf_bm` cookie) turned off so `privacy.html` remains accurate. While the pre-launch Cloudflare Access gate is enabled, `privacy.html` documents its sign-in cookie and that paragraph comes off when the site opens publicly. `app/_headers` sets strict CSP (`script-src 'self'`, `style-src 'self'`, no inline scripts or styles) and framing headers (`X-Frame-Options: DENY`, `frame-ancestors 'none'`).
 
@@ -272,7 +272,7 @@ Useful flags:
 
 ```sh
 npm run data -- miami          # build one area (see AREAS in scripts/build-area.ts)
-npm run data -- usa alaska     # build the whole maps' airspace and procedures (maps/)
+npm run data -- usa alaska     # build the whole maps' airspace, procedures and obstacles (maps/)
 npm run data -- 2026-10-29     # build for a specific effective date
 npm run data -- --cycle        # print the active 28-day cycle date without building
 npm run data -- --no-chart     # skip raster chart builds
@@ -292,7 +292,7 @@ Procedure charts come from the same d-TPP cycle as the airport diagrams: every a
 
 ### Charts for the USA and Alaska maps
 
-These two maps stream their charts, so nothing of them can be saved offline. Their airspace, airports, procedures and chart lists are in `maps/`, rebuilt by `npm run data`. A region's own plates and diagrams show where one holds the airport; elsewhere they are links to the FAA's PDFs.
+These two maps stream their charts, so nothing of them can be saved offline. Their airspace, airports, procedures, obstacles and chart lists are in `maps/`, rebuilt by `npm run data`. A region's own plates and diagrams show where one holds the airport; elsewhere they are links to the FAA's PDFs.
 
 ```sh
 npm run charts -- usa alaska                    # sectionals into charts/ and maps/<map>/fade.bin

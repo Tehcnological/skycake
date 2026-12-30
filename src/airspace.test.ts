@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { KINDS, areaIds, boundaryKind, circle, classKind, clipRing, deepest, feet, hundreds, inRing, suaKind, type AirspaceFile, type Ring } from "./airspace.js";
+import { KINDS, areaIds, boundaryKind, circle, classKind, clipRing, deepest, drawn, feet, hundreds, inRing, suaKind, type AirspaceFile, type Ring } from "./airspace.js";
+import { decodeDem } from "./dem.js";
+import { geodesicNm } from "./geodesic.js";
 
 test("FAA records map to chart kinds; default 1,200 ft Class E and Class A are left out", () => {
   assert.equal(classKind("B", "CLASS_B", 0, "SFC"), "B");
@@ -19,15 +21,16 @@ test("FAA records map to chart kinds; default 1,200 ft Class E and Class A are l
   assert.equal(boundaryKind("SATA", "SFRA"), "SFRA");
   assert.equal(boundaryKind("SATA", "SPEC_AT_RULES"), "SATR");
   assert.equal(boundaryKind("ARTCC", "ARTCC_L"), null);
-  assert.equal(boundaryKind("CLASS", "CLASS_E7", 14500), null);
+  assert.equal(boundaryKind("CLASS", "CLASS_E7", 14500), "EFLOOR");
   assert.equal(boundaryKind("CLASS", "CLASS_E7", 700), "E700");
-  assert.equal(boundaryKind("CLASS", "CLASS_E7", 5500), null);
+  assert.equal(boundaryKind("CLASS", "CLASS_E7", 5500), "EFLOOR");
   assert.equal(boundaryKind("CLASS", "CLASS_A_OFFSHORE"), null);
   assert.equal(boundaryKind("DEF", "NDA_TFR"), "TFR");
   assert.equal(boundaryKind("NSA", "NAT_SEC_AREA"), "NSA");
   assert.equal(boundaryKind("ADIZ", "ADIZ"), null);
-  // Class E shows from 700 and 14,500 ft only.
-  assert.equal(classKind("E", "CLASS_E5", 9500, "MSL"), null);
+  // Class E from a floor other than 700 or 1,200 AGL is kept for the class of a place, and not drawn.
+  assert.equal(classKind("E", "CLASS_E5", 9500, "MSL"), "EFLOOR");
+  assert.ok(!drawn("EFLOOR") && !drawn("E700") && drawn("E"));
   assert.equal(classKind("E", "CLASS_E5", 1200, "SFC"), null);
   assert.equal(classKind("E", "CLASS_E", 14500, "MSL"), null);
 });
@@ -56,6 +59,19 @@ test("a tag's spot stays inside its ring, even on a curved shelf", () => {
   assert.equal(inRing(deepest(c), c), true);
 });
 
+test("a tag's spot is mid-shape, not beside a long edge, and off a smaller area lying over it", () => {
+  // Corners bunched at one end: the spot farthest from them all would be beside the far edge.
+  const long = [[0, 0], [0, 1], [0, 2], [2, 2], [10, 2], [10, 0]], [x, y] = deepest(long);
+  assert.ok(Math.abs(x - 5) < 1 && Math.abs(y - 1) < 0.3, `${x} ${y}`);
+  const core = [[3, 0], [7, 0], [7, 2], [3, 2]], off = deepest(long, [], [core]);
+  assert.ok(inRing(off, long) && !inRing(off, core));
+  assert.ok(inRing(deepest(long, [], [long]), long), "covered whole, it still gets a spot");
+  for (const name of ["phoenix", "washington", "new-york"]) {
+    const { areas } = JSON.parse(readFileSync(new URL(`../data/${name}/area.json`, import.meta.url), "utf8")) as AirspaceFile;
+    for (const a of areas.filter((q) => q.kind === "B" || q.kind === "C")) assert.ok(inRing(deepest(a.rings[0], a.holes?.[0]), a.rings[0]), a.id);
+  }
+});
+
 test("hundreds of feet as the chart writes them", () => {
   assert.equal(hundreds(9000, 1135), "90");
   assert.equal(hundreds(1135, 1135), "SFC");
@@ -82,10 +98,10 @@ test("built Phoenix data has the Class B surface area and only known kinds", () 
   assert.ok(f.areas.every((a) => a.rings.flat().every(([lat, lon]) => lat >= f.bounds.s - 1e-9 && lat <= f.bounds.n + 1e-9 && lon >= f.bounds.w - 1e-9 && lon <= f.bounds.e + 1e-9)));
 });
 
-test("terrain lines up with the chart: known summits stand at their own spots", () => {
+test("terrain lines up with the chart: known summits stand at their own spots", async () => {
   const f: AirspaceFile = JSON.parse(readFileSync(new URL("../data/phoenix/area.json", import.meta.url), "utf8"));
   const raw = readFileSync(new URL(`../data/phoenix/${f.dem.url}`, import.meta.url));
-  const ft = new Int16Array(raw.buffer, raw.byteOffset, raw.length / 2);
+  const ft = await decodeDem(raw);
   const { nx, ny } = f.dem, b = f.bounds;
   // Highest of the grid points around a spot; the grid's corners are the chart's corners.
   const near = (lat: number, lon: number) => {
@@ -144,12 +160,12 @@ test("built data: DC's SFRA and FRZ, R-4001A to the top, Luke's SATR, and Dahlon
   assert.ok(atl.areas.find((a) => a.name === "A-685")!.ceiling > 2700);
 });
 
-test("a 60 NM circle is 60 NM from its centre all round", () => {
+test("a 60 NM circle is 60 NM from its centre all round on WGS84", () => {
   const c = circle(38.86, -77.04, 60);
   assert.equal(c.length, 120);
   for (const [lat, lon] of c) {
-    const nm = Math.hypot((lat - 38.86) * 60, (lon + 77.04) * 60 * Math.cos((38.86 * Math.PI) / 180));
-    assert.ok(Math.abs(nm - 60) < 0.05, String(nm));
+    const nm = geodesicNm(38.86, -77.04, lat, lon);
+    assert.ok(Math.abs(nm - 60) < 0.002, String(nm));
   }
 });
 

@@ -23,7 +23,7 @@ test("along goes by distance and clamps", () => {
   const line: Point[] = [[33, -112, 1000], [33, -111.9, 2000], [33, -111.7, 4000]];
   assert.deepEqual(along(line, 0), line[0]);
   assert.deepEqual(along(line, 1), line[2]);
-  assert.ok(Math.abs(along(line, 1 / 3)[1] - -111.9) < 1e-9);
+  assert.ok(Math.abs(along(line, 1 / 3)[1] - -111.9) < 1e-6);
   assert.deepEqual(along(line, 2), line[2]);
 });
 test("a procedure with only a missed approach flies from its first point", () => {

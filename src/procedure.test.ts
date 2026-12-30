@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import { decodeDem } from "./dem.js";
 import { airportsOffMap, clipPath, constraint, legKind, legSpeed, parseProcedures, type Point, type Procedure } from "./procedure.js";
 import type { AirspaceFile, Bounds } from "./airspace.js";
 import { cifpWaypointTypes, nm } from "./cifp.js";
@@ -208,6 +209,16 @@ test("FYRBD1: RW07B starts from both 7s' departure ends; runway 25L heads out to
   assert.ok(airports[0].procedures.some((p) => p.type === "STAR" && p.name === "SUNSS8"));
 });
 
+test("a departure starts at the pavement's end, past a displaced opposite threshold", () => {
+  const first = (text: string) => seg(parseProcedures(text, WIDE).procedures.find((p) => p.name === "SJN9")!, "transition")[0].pts[0];
+  // Columns 72 to 75 of runway 25R's record: its threshold 1,500 ft in from the end.
+  const moved = SIDSTAR.split("\n").map((l) => (l.startsWith("SUSAP KPHXK2GRW25R") ? l.slice(0, 71) + "1500" + l.slice(75) : l)).join("\n");
+  const [a, b] = [first(SIDSTAR), first(moved)];
+  assert.ok(Math.abs(nm(a[0], a[1], b[0], b[1]) * 6076 - 1500) < 15, `${Math.round(nm(a[0], a[1], b[0], b[1]) * 6076)} ft further`);
+  assert.ok(Math.abs(bearing(a, b) - 90) < 2, `along the runway, got ${bearing(a, b)}`);
+  assert.equal(a[2], b[2]);
+});
+
 test("SJN9 runway 7L: heading to 4 DME from PXR, then heading 045 to intercept", () => {
   const sid = parseProcedures(SIDSTAR, WIDE).procedures.find((p) => p.name === "SJN9")!;
   const [path] = seg(sid, "transition").map((p) => p.pts);
@@ -347,7 +358,7 @@ test("an airport with an approach off the map is named; one with all of them on 
 });
 
 /** What every built area must hold: its procedures, all inside it, every approach whole and on solid chart. */
-function builtArea(name: string) {
+async function builtArea(name: string) {
   const f: AirspaceFile = JSON.parse(readFileSync(new URL(`../data/${name}/area.json`, import.meta.url), "utf8"));
   const { s, n, w, e } = f.bounds;
   // The chart fades over its outer 5/256 (softEdge in viewer.ts). A new CIFP cycle can bring a longer approach.
@@ -373,13 +384,13 @@ function builtArea(name: string) {
   const b = area.bounds;
   assert.ok(b.s > f.bounds.s && b.n < f.bounds.n && b.w > f.bounds.w && b.e < f.bounds.e && b.s < b.n && b.w < b.e, `${name} area chart ${JSON.stringify(b)}`);
   const dem = readFileSync(new URL(`../data/${name}/${f.dem.url}`, import.meta.url));
-  assert.equal(dem.length, f.dem.nx * f.dem.ny * 2);
-  const ft = new Int16Array(dem.buffer, dem.byteOffset, dem.length / 2);
+  const ft = await decodeDem(dem);
+  assert.equal(ft.length, f.dem.nx * f.dem.ny);
   return { f, lo: ft.reduce((a, b) => Math.min(a, b)), hi: ft.reduce((a, b) => Math.max(a, b)) };
 }
 
-test("built Phoenix data: procedures for every airport on the chart, with terrain of the right size", () => {
-  const { f, lo, hi } = builtArea("phoenix");
+test("built Phoenix data: procedures for every airport on the chart, with terrain of the right size", async () => {
+  const { f, lo, hi } = await builtArea("phoenix");
   const phx = f.airports.find((a) => a.id === "KPHX")!;
   const count = (t: string) => phx.procedures.filter((p) => p.type === t).length;
   assert.equal(count("IAP"), 16);
@@ -389,8 +400,8 @@ test("built Phoenix data: procedures for every airport on the chart, with terrai
   assert.ok(lo > 300 && lo < 1100 && hi > 8000 && hi < 9500, `${lo} to ${hi}`);
 });
 
-test("built Miami data: the Keys up to Palm Beach, the sea at sea level, Fort Myers left out for its long approaches", () => {
-  const { f, lo, hi } = builtArea("miami");
+test("built Miami data: the Keys up to Palm Beach, the sea at sea level, Fort Myers left out for its long approaches", async () => {
+  const { f, lo, hi } = await builtArea("miami");
   const ids = f.airports.map((a) => a.id);
   for (const id of ["KEYW", "KMTH", "KMIA", "KOPF", "KTMB", "KFLL", "KFXE", "KBCT", "KLNA", "KDJT", "F45"]) assert.ok(ids.includes(id), id);
   assert.ok(!ids.includes("KRSW"));

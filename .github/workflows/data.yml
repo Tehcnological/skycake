@@ -61,6 +61,10 @@ jobs:
         shell: bash
         run: npm run data 2>&1 | tee data.log
 
+      - name: Geospatial verification
+        if: steps.cycle.outputs.due
+        run: npm run verify
+
       - name: Data files fit Cloudflare
         if: steps.cycle.outputs.due
         run: |

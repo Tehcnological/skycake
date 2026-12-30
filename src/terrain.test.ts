@@ -75,3 +75,25 @@ test("keeps the 40 last used", async () => {
   assert.equal(count("24_-124"), 2);
   at(t, 25, -123, 9);
 });
+
+test("Review H6: conservativeMax near() awaits terrain-max/ blocks before resolving and keeps them distinct from at()", async () => {
+  const { cols, rows } = blockShape("usa");
+  const farLen = (Math.round((FAR.usa.e - FAR.usa.w) * 20) + 1) * (Math.round((FAR.usa.n - FAR.usa.s) * 20) + 1);
+  const get = (async (url: string) => {
+    if (url.endsWith("/far.bin")) return new Response(new Int16Array(farLen).fill(100));
+    if (url.endsWith("/max-far.bin")) return new Response(new Int16Array(farLen).fill(200));
+    if (url.endsWith("/terrain/34_-114.bin")) return new Response(new Int16Array(cols * rows).fill(1100));
+    if (url.endsWith("/terrain-max/34_-114.bin")) {
+      // Simulate slightly slower terrain-max response so non-awaited fetches would miss it.
+      await new Promise((r) => setTimeout(r, 25));
+      return new Response(new Int16Array(cols * rows).fill(1850));
+    }
+    return new Response(null, { status: 404 });
+  }) as typeof fetch;
+  const t = await openTerrain("maps/usa/", "usa", get, { conservativeMax: true });
+  assert.equal(t.at(35, -113), 100);
+  assert.equal(t.maxAt?.(35, -113), 200);
+  await t.near(box(34, -114));
+  assert.equal(t.at(35, -113), 1100);
+  assert.equal(t.maxAt?.(35, -113), 1850);
+});

@@ -1,5 +1,5 @@
 import { type AirspaceFile } from "./airspace.js";
-import type { Procedure } from "./procedure.js";
+import { type Procedure } from "./procedure.js";
 import { type Scene } from "./scene.js";
 import type { Labels } from "./ui.js";
 import type { View } from "./viewer.js";

@@ -1,5 +1,6 @@
 import { type AirspaceFile, type Area, type ChartName, type Kind } from "./airspace.js";
-import type { Procedure } from "./procedure.js";
+import { type Obstacle } from "./obstacles.js";
+import { type Procedure } from "./procedure.js";
 import type { Camera, Resolved } from "./scene.js";
 /** over: drawn over the rest, without hiding what is behind it. */
 type Style = {
@@ -12,7 +13,7 @@ type Style = {
 };
 export declare const STYLE: Record<Kind, Style>;
 export declare const START_SCALE = 1;
-/** Ceiling over floor, as the chart prints them. */
+/** Ceiling over floor, as the chart prints them. Surface Class E mostly publishes no ceiling: its floor alone. */
 export declare const fraction: (a: Area, ground: number) => HTMLElement;
 export type View = {
     /** Raises or lowers every area of a type. */
@@ -54,8 +55,12 @@ export type View = {
     zoom(factor: number): void;
     /** Keyboard and the camera pad: moves the map under the camera, right and forward on the ground, by these fractions of the camera's distance. */
     pan(right: number, forward: number): void;
-    /** The elevation grid the view loaded (area.json's dem), or null when it failed to load. */
+    /** The representative elevation grid the view loaded (area.json's dem), or null when it failed to load. */
     dem(): Int16Array | null;
+    /** The separate conservative cell-maximum elevation grid (area.json's maxDem), or null when unavailable. Not for operational obstacle clearance. */
+    maxDem(): Int16Array | null;
+    /** Shows or hides optional FAA DOF obstacles >= 500 ft AGL (lazy-loaded, OFF by default; visualization only). */
+    obstacles(on: boolean): Promise<void>;
     /** Accessibility mode: no motion, forgiving taps, wider area rims and walls, airport tags out of the tab order. */
     setA11y(on: boolean): void;
 };
@@ -78,5 +83,7 @@ export declare function build(host: HTMLElement, data: AirspaceFile, label: (a: 
 /** A tap on an airport's tag on the chart. */
 airport?: (id: string) => void, 
 /** Accessibility mode at first; View.setA11y changes it. */
-a11y?: boolean): Promise<View>;
+a11y?: boolean, 
+/** Optional hover tooltip callback for FAA DOF obstacles when the optional obstacle layer is enabled. */
+obstacleTip?: (o: Obstacle | null, x: number, y: number) => void): Promise<View>;
 export {};

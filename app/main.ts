@@ -71,6 +71,9 @@ const params = new URLSearchParams(location.search);
 const area = params.get("area");
 const tutorial = params.has("tutorial") && params.get("tutorial") !== "0";
 
+// The format of the area files, set by scripts/app.mjs. It is part of a saved file's address (app/sw.js saved()).
+declare const DATA_FORMAT: number;
+
 // One Cache Storage cache per area and revision; the service worker answers from any of them. A cache counts as saved
 // only once it holds the marker, written after every file arrived (another tab, or a closed page, can see it half done).
 const cacheOf = (id: string, a: AreaInfo) => `data:${id}:${a.rev}`;
@@ -108,7 +111,9 @@ async function save(id: string, a: AreaInfo, progress: (share: number) => void) 
     await Promise.all(Array.from({ length: 6 }, async () => {
       for (let f = queue.shift(); f !== undefined && !failed; f = queue.shift()) {
         try {
-          await cache.add(new Request(`data/${id}/${f}`, { cache: "reload" }));
+          const url = `data/${id}/${f}`, r = await fetch(url, { cache: "reload" });
+          if (!r.ok) throw new Error(`${r.status} for ${url}`);
+          await cache.put(`${url}?format=${DATA_FORMAT}`, r);
         } catch (e) {
           failed = true; // the other workers stop, and stop reporting, so the button stays on Retry
           throw e;
