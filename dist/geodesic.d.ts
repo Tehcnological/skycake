@@ -17,9 +17,10 @@ export declare function geodesicArcPoints(centerLat: number, centerLon: number, 
 /**
  * Forward intersection of two WGS84 geodesic rays:
  * ray 1 from `(lat1, lon1)` along `az1Deg` (true), ray 2 from `(lat2, lon2)` along `az2Deg` (true).
- * `requireForward2` defaults to true; set false when intersecting an infinite inbound course line into a fix.
+ * `second`: where on course 2 the crossing may be. "forward", ahead of its start; "inbound", before it (a course to the
+ * fix there); "either", both.
  */
-export declare function geodesicRayIntersection(lat1: number, lon1: number, az1Deg: number, lat2: number, lon2: number, az2Deg: number, requireForward2?: boolean, maxDistNm?: number): [lat: number, lon: number] | null;
+export declare function geodesicRayIntersection(lat1: number, lon1: number, az1Deg: number, lat2: number, lon2: number, az2Deg: number, second?: "forward" | "inbound" | "either", maxDistNm?: number): [lat: number, lon: number] | null;
 /**
  * First forward intersection (dist > 0.02 NM) of a WGS84 geodesic ray from `(startLat, startLon)`
  * along true azimuth `azDeg` with a constant-radius WGS84 circle of radius `radiusNm` around

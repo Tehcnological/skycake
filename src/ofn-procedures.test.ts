@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cifpDmePositions, cifpNavaidDeclinations, cifpPositions, nm } from "./cifp.js";
-import { geodesicArcPoints, geodesicDirect, geodesicInverse, geodesicRayCircleIntersection } from "./geodesic.js";
+import { geodesicArcPoints, geodesicDirect, geodesicInverse, geodesicRayCircleIntersection, geodesicRayIntersection } from "./geodesic.js";
 import { importOpenFlightNavProcedures, type OpenFlightNavProcedureCollection } from "./ofn-procedures.js";
 import { isConditionalPath, parseProcedures, splitPathByStatus, type Path } from "./procedure.js";
 import type { Bounds } from "./airspace.js";
@@ -371,4 +371,44 @@ test("geodesicArcPoints & geodesicRayCircleIntersection achieve sub-millimeter W
   assert.ok(hit);
   assert.ok(Math.abs(geodesicInverse(ctr[0], ctr[1], hit[0], hit[1]).nm - 8.5) < 1e-4);
   void pad132;
+});
+
+test("geodesicRayIntersection lies on both geodesics", () => {
+  // Off the geodesic from `at` along `az`, NM.
+  const off = (at: [number, number], az: number, p: [number, number]) => {
+    const { nm: d, azimuth } = geodesicInverse(at[0], at[1], p[0], p[1]);
+    return Math.abs(d * Math.sin(((azimuth - az) * Math.PI) / 180));
+  };
+  for (const [a, az1, b, az2, second] of [
+    [[60, -150], 90, [59, -148], 0, "forward"],
+    [[33.4, -112], 45, [33.9, -112.1], 100, "forward"],
+    [[33.4, -112], 45, [33.5, -111.2], 100, "inbound"], // the second course runs into its fix
+    [[65, 179.5], 80, [64.8, -179.6], 350, "forward"], // over the date line
+  ] as [[number, number], number, [number, number], number, "forward" | "inbound"][]) {
+    const hit = geodesicRayIntersection(a[0], a[1], az1, b[0], b[1], az2, second);
+    assert.ok(hit);
+    assert.ok(off(a, az1, hit) < 1e-5 && off(b, az2, hit) < 1e-5, `${off(a, az1, hit)}, ${off(b, az2, hit)}`);
+  }
+  assert.equal(geodesicRayIntersection(33, -112, 90, 33.5, -112, 90), null);
+  assert.equal(geodesicRayIntersection(33.4, -112, 45, 33.5, -111.2, 100), null, "behind the second start");
+  assert.equal(geodesicRayIntersection(33.4, -112, 45, 33.5, -112.2, 100, "inbound"), null, "past the fix the course runs into");
+  assert.ok(geodesicRayIntersection(33.4, -112, 45, 33.5, -112.2, 100, "either"), "on the course out from the fix");
+});
+
+test("importOpenFlightNavProcedures climbs or descends evenly over legs with no altitude", () => {
+  const leg = (seq: number, alt: number | null) => ({
+    type: "Feature" as const,
+    geometry: { type: "LineString" as const, coordinates: [[-112 + seq * 0.1, 33.4], [-112 + (seq + 1) * 0.1, 33.4]] },
+    properties: { airport_id: "KTST", proc_type: "STAR", proc_id: "TEST1", route_type: "5", transition_id: "", seq_no: seq, layer: "procedure_leg", geom_status: "RESOLVED", path_term: "TF", alt_desc: "", alt1_ft: alt, alt2_ft: null, vpa_deg: null, fix_ident: "", speed_kt: null, speed_desc: "", is_approximation: false, is_missed_approach: false },
+  });
+  const fc = (alts: (number | null)[]) => ({ type: "FeatureCollection", metadata: { contract: "openflightnav.procedure_geometry.v2" }, features: alts.map((a, i) => leg(i, a)) }) as unknown as OpenFlightNavProcedureCollection;
+  const ends = (alts: (number | null)[]) => importOpenFlightNavProcedures(fc(alts))[0].paths.map((p) => p.pts[p.pts.length - 1][2]);
+  assert.deepEqual(ends([6000, null, null, null, 2000]), [6000, 5000, 4000, 3000, 2000]);
+  assert.deepEqual(ends([6000, null, null]), [6000, 6000, 6000], "level after the last altitude");
+  // Each leg again as its fix's point, before its line: the same heights.
+  const both = fc([6000, null, null, null, 2000]);
+  both.features = both.features.flatMap((f, i) => [{ ...f, geometry: { type: "Point" as const, coordinates: [-112 + (i + 1) * 0.1, 33.4] }, properties: { ...f.properties, fix_ident: `FIX${i}` } }, f]);
+  const [p] = importOpenFlightNavProcedures(both);
+  assert.deepEqual(p.paths.map((x) => [x.pts[0][2], x.pts[1][2]]), [[6000, 6000], [6000, 5000], [5000, 4000], [4000, 3000], [3000, 2000]]);
+  assert.deepEqual(p.fixes.map((x) => x.ft), [6000, 5000, 4000, 3000, 2000]);
 });

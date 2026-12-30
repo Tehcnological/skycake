@@ -177,7 +177,8 @@ export function geodesicArcPoints(
 /**
  * Forward intersection of two WGS84 geodesic rays:
  * ray 1 from `(lat1, lon1)` along `az1Deg` (true), ray 2 from `(lat2, lon2)` along `az2Deg` (true).
- * `requireForward2` defaults to true; set false when intersecting an infinite inbound course line into a fix.
+ * `second`: where on course 2 the crossing may be. "forward", ahead of its start; "inbound", before it (a course to the
+ * fix there); "either", both.
  */
 export function geodesicRayIntersection(
   lat1: number,
@@ -186,38 +187,33 @@ export function geodesicRayIntersection(
   lat2: number,
   lon2: number,
   az2Deg: number,
-  requireForward2 = true,
+  second: "forward" | "inbound" | "either" = "forward",
   maxDistNm = 200,
 ): [lat: number, lon: number] | null {
-  let refLat = (lat1 + lat2) / 2;
-  let refLon = (lon1 + lon2) / 2;
-  let cur: [number, number] | null = null;
-  for (let iter = 0; iter < 5; iter++) {
-    const cosLat = Math.max(1e-6, Math.cos(refLat * RAD));
-    const toXY = (la: number, lo: number): [number, number] => {
-      let dl = lo - refLon;
-      if (dl > 180) dl -= 360;
-      else if (dl < -180) dl += 360;
-      return [dl * 60 * cosLat, (la - refLat) * 60];
-    };
-    const [x1, y1] = toXY(lat1, lon1);
-    const [x2, y2] = toXY(lat2, lon2);
-    const a1 = az1Deg * RAD, a2 = az2Deg * RAD;
-    const dx1 = Math.sin(a1), dy1 = Math.cos(a1);
-    const dx2 = Math.sin(a2), dy2 = Math.cos(a2);
-    const det = dx1 * -dy2 - -dx2 * dy1;
-    if (Math.abs(det) < 1e-6) return null;
-    const t1 = ((x2 - x1) * -dy2 - -dx2 * (y2 - y1)) / det;
-    const t2 = (dx1 * (y2 - y1) - (x2 - x1) * dy1) / det;
-    if (t1 <= 0.01 || t1 > maxDistNm) return null;
-    if (requireForward2 && (t2 <= 0.01 || t2 > maxDistNm)) return null;
-    if (!requireForward2 && Math.abs(t2) > maxDistNm) return null;
-    const p1 = geodesicDirect(lat1, lon1, az1Deg, t1);
-    cur = p1;
-    refLat = p1[0];
-    refLon = p1[1];
+  const a1 = az1Deg * RAD, a2 = az2Deg * RAD;
+  const dx1 = Math.sin(a1), dy1 = Math.cos(a1);
+  const dx2 = Math.sin(a2), dy2 = Math.cos(a2);
+  const det = dx2 * dy1 - dx1 * dy2;
+  if (Math.abs(det) < 1e-6) return null;
+  // How far along each: solved flat, then again for the gap left between the two geodesics until there is none.
+  let t1 = 0, t2 = 0;
+  for (let iter = 0; iter < 50; iter++) {
+    const [la1, lo1] = geodesicDirect(lat1, lon1, az1Deg, t1);
+    const [la2, lo2] = geodesicDirect(lat2, lon2, az2Deg, t2);
+    let dl = lo2 - lo1;
+    if (dl > 180) dl -= 360;
+    else if (dl < -180) dl += 360;
+    const x = dl * 60 * Math.cos(((la1 + la2) / 2) * RAD), y = (la2 - la1) * 60;
+    if (Math.hypot(x, y) < 1e-6) {
+      if (t1 <= 0.01 || t1 > maxDistNm) return null;
+      if (second === "forward" ? t2 <= 0.01 || t2 > maxDistNm : Math.abs(t2) > maxDistNm || (second === "inbound" && t2 > 0)) return null;
+      return [la1, lo1];
+    }
+    t1 += (y * dx2 - x * dy2) / det;
+    t2 += (y * dx1 - x * dy1) / det;
+    if (!(Math.abs(t1) < 5000 && Math.abs(t2) < 5000)) return null;
   }
-  return cur;
+  return null;
 }
 
 /**

@@ -1569,9 +1569,9 @@ obstacleTip) {
         dem: () => dem,
         maxDem: () => maxDem,
         obstacles: async (on) => {
+            obstacleGroup.visible = on; // before the wait: turned off while the file loads, it stays off
             if (on)
                 await ensureObstacles();
-            obstacleGroup.visible = on;
             if (on)
                 layObstacles();
             if (!on)

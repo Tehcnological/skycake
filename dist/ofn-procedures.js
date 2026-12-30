@@ -65,6 +65,12 @@ function extractLineParts(geom, startFt, endFt, flatHold = false) {
     }
     return [];
 }
+/** Holds and procedure turns: flown level. */
+const FLAT_PATTERN = new Set(["HM", "HF", "HA", "PI"]);
+function lengthNm(geom) {
+    const lines = geom?.type === "LineString" ? [geom.coordinates] : geom?.type === "MultiLineString" ? geom.coordinates : [];
+    return lines.reduce((sum, l) => sum + l.slice(1).reduce((t, c, i) => t + nm(l[i][1], l[i][0], c[1], c[0]), 0), 0);
+}
 /**
  * Convert an OpenFlightNav Schema v2 GeoJSON `FeatureCollection` (`openflightnav.procedure_geometry.v2`)
  * into SkyCake `Procedure[]`.
@@ -120,38 +126,47 @@ export function importOpenFlightNavProcedures(fc, options = {}) {
         let fafFix = null;
         let mapFix = null;
         let mapCourseDeg = null;
-        // Pre-scan per-transition explicit altitudes so multi-leg climbs/descents interpolate smoothly across unconstrained legs
-        const transSeqAlts = new Map();
+        // Each transition's legs in order: published altitude, and how far along the transition each ends, NM. Legs with no
+        // altitude climb or descend evenly by distance between the ones that have one.
+        const transLegs = new Map();
         for (const feat of ordered) {
             const p = feat.properties;
-            if (p.layer === "procedure_display_approximation")
-                continue;
             const { ft } = formatAlt(p.alt_desc, p.alt1_ft, p.alt2_ft);
-            if (ft !== null) {
-                const tk = `${p.route_type}|${p.transition_id}`;
-                const arr = transSeqAlts.get(tk);
-                if (arr)
-                    arr.push({ seq: p.seq_no, ft });
-                else
-                    transSeqAlts.set(tk, [{ seq: p.seq_no, ft }]);
-            }
+            const tk = `${p.route_type}|${p.transition_id}`;
+            const legs = transLegs.get(tk) ?? [];
+            transLegs.set(tk, legs);
+            let leg = legs[legs.length - 1];
+            if (leg?.seq !== p.seq_no)
+                legs.push((leg = { seq: p.seq_no, ft: null, nm: 0, at: 0 }));
+            if (p.layer !== "procedure_display_approximation")
+                leg.ft ??= ft;
+            if (!FLAT_PATTERN.has(p.path_term))
+                leg.nm = Math.max(leg.nm, lengthNm(feat.geometry));
         }
+        for (const legs of transLegs.values())
+            legs.reduce((sum, l) => (l.at = sum + l.nm), 0);
         for (const feat of ordered) {
             const p = feat.properties;
             const seg = segmentOf(p);
             const transKey = `${p.route_type}|${p.transition_id}`;
             const { alt, ft } = formatAlt(p.alt_desc, p.alt1_ft, p.alt2_ft);
-            const prevFt = lastAltByTrans.get(transKey);
-            const nextAltEntry = (transSeqAlts.get(transKey) ?? []).find((x) => x.seq > p.seq_no);
+            // A leg can come as several features (its line, its fix): each starts where the leg before ended.
+            const last = lastAltByTrans.get(transKey);
+            const prevFt = last?.seq === p.seq_no ? last.from : last?.ft;
+            const legs = transLegs.get(transKey);
+            const leg = legs.find((x) => x.seq === p.seq_no);
+            const nextAltEntry = legs.find((x) => x.seq > p.seq_no && x.ft !== null);
             const defaultStartFt = procType === "SID" && prevFt === undefined && p.transition_id.startsWith("RW")
                 ? elevFt
                 : (prevFt ?? ft ?? nextAltEntry?.ft ?? fallbackFt);
-            const endFt = ft ?? (prevFt !== undefined && nextAltEntry ? 0.5 * (prevFt + nextAltEntry.ft) : defaultStartFt);
+            // The rest of the way to the next altitude, from this leg's start: the same slope whichever leg asks.
+            const left = nextAltEntry ? nextAltEntry.at - leg.at + leg.nm : 0;
+            const endFt = ft ?? (nextAltEntry && left > 0 ? defaultStartFt + (nextAltEntry.ft - defaultStartFt) * (leg.nm / left) : defaultStartFt);
             const startFt = prevFt ?? defaultStartFt;
             if (p.layer !== "procedure_leg_conditional_metadata") {
-                lastAltByTrans.set(transKey, endFt);
+                lastAltByTrans.set(transKey, { seq: p.seq_no, from: prevFt, ft: endFt });
             }
-            const isFlatPattern = p.path_term === "HM" || p.path_term === "HF" || p.path_term === "HA" || p.path_term === "PI";
+            const isFlatPattern = FLAT_PATTERN.has(p.path_term);
             if (p.vpa_deg !== null && Number.isFinite(p.vpa_deg) && seg === "final") {
                 vpas.push(Math.abs(p.vpa_deg));
             }

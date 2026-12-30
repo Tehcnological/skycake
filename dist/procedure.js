@@ -263,7 +263,7 @@ export function walkDetailed(rows, airportVar, start, seed) {
         const [oLat, oLon] = geodesicDirect(bLat, bLon, sideAz, 1);
         go(oLat, oLon, ft);
         const recipAz = (crsAz + 180) % 360;
-        const hit = geodesicRayIntersection(oLat, oLon, recipAz, fixLat, fixLon, outAz, true);
+        const hit = geodesicRayIntersection(oLat, oLon, recipAz, fixLat, fixLon, outAz);
         if (hit)
             go(hit[0], hit[1], ft);
     };
@@ -330,7 +330,7 @@ export function walkDetailed(rows, airportVar, start, seed) {
                     break;
                 const az = azOf(r);
                 const radAz = trueAzimuth(r.theta, false, r.navDecl, airportVar);
-                const hit = geodesicRayIntersection(curLat, curLon, az, r.nav[0], r.nav[1], radAz, true);
+                const hit = geodesicRayIntersection(curLat, curLon, az, r.nav[0], r.nav[1], radAz);
                 if (hit)
                     go(hit[0], hit[1], r.ft);
                 break;
@@ -342,7 +342,8 @@ export function walkDetailed(rows, airportVar, start, seed) {
                     break;
                 const az1 = azOf(r);
                 const az2 = azOf(next);
-                const hit = geodesicRayIntersection(curLat, curLon, az1, next.pos[0], next.pos[1], az2, false);
+                // A course to the next fix is met before it, or the line would overshoot and double back; one from it (FA, FM), either side.
+                const hit = geodesicRayIntersection(curLat, curLon, az1, next.pos[0], next.pos[1], az2, next.pt.startsWith("F") ? "either" : "inbound");
                 if (hit)
                     go(hit[0], hit[1], null);
                 break;
