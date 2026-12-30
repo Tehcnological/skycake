@@ -267,9 +267,12 @@ export function walkDetailed(rows, airportVar, start, seed) {
         if (hit)
             go(hit[0], hit[1], ft);
     };
+    // A heading leg whose intercept isn't drawn: the line to the next fix stands in for it, as conditional as it was.
+    let missed = null;
     rows.forEach((r, i) => {
         const started = ll.length > 0;
-        const ep = legEpistemic(r, started);
+        const ep = legEpistemic(r, started), drawnAs = missed ?? ep;
+        missed = null;
         if (ep.status === "conditional") {
             conditionalLegs.push({
                 pathTerm: r.pt,
@@ -346,6 +349,8 @@ export function walkDetailed(rows, airportVar, start, seed) {
                 const hit = geodesicRayIntersection(curLat, curLon, az1, next.pos[0], next.pos[1], az2, next.pt.startsWith("F") ? "either" : "inbound");
                 if (hit)
                     go(hit[0], hit[1], null);
+                else if (started && ep.status === "conditional")
+                    missed = ep;
                 break;
             }
             case "VM":
@@ -411,8 +416,8 @@ export function walkDetailed(rows, airportVar, start, seed) {
             spans.push({
                 from: spanFrom,
                 to: spanTo,
-                status: ep.status,
-                ...(ep.approx ? { approx: true } : {}),
+                status: drawnAs.status,
+                ...(drawnAs.approx ? { approx: true } : {}),
                 pathTerm: r.pt,
             });
         }

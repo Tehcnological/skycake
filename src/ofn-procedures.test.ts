@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { cifpDmePositions, cifpNavaidDeclinations, cifpPositions, nm } from "./cifp.js";
 import { geodesicArcPoints, geodesicDirect, geodesicInverse, geodesicRayCircleIntersection, geodesicRayIntersection } from "./geodesic.js";
 import { importOpenFlightNavProcedures, type OpenFlightNavProcedureCollection } from "./ofn-procedures.js";
-import { isConditionalPath, parseProcedures, splitPathByStatus, type Path } from "./procedure.js";
+import { isConditionalPath, parseProcedures, splitPathByStatus, walkDetailed, type Path } from "./procedure.js";
 import type { Bounds } from "./airspace.js";
 
 const WIDE: Bounds = { s: 31, w: -114, n: 35, e: -110 };
@@ -411,4 +411,14 @@ test("importOpenFlightNavProcedures climbs or descends evenly over legs with no 
   const [p] = importOpenFlightNavProcedures(both);
   assert.deepEqual(p.paths.map((x) => [x.pts[0][2], x.pts[1][2]]), [[6000, 6000], [6000, 5000], [5000, 4000], [4000, 3000], [3000, 2000]]);
   assert.deepEqual(p.fixes.map((x) => x.ft), [6000, 5000, 4000, 3000, 2000]);
+});
+
+test("a heading leg that meets the next course only past its fix goes to the fix, still conditional", () => {
+  const row = (r: object) => ({ fix: "", pos: null, course: null, courseIsTrue: true, ft: null, alt: null, turn: "", dist: "", nav: null, navDecl: null, dme: null, theta: null, center: null, ...r });
+  // The heading crosses the course to the fix before it from 33.4, and past it from 33.36.
+  const legs = (lat: number) => walkDetailed([row({ pt: "VI", course: 80 }), row({ pt: "CF", course: 100, fix: "FIXAA", pos: [33.4, -111.8], ft: 3000 })] as unknown as Parameters<typeof walkDetailed>[0], 0, [lat, -112, 1000]);
+  assert.deepEqual(legs(33.4).spans.map((s) => [s.pathTerm, s.status]), [["VI", "conditional"], ["CF", "resolved"]]);
+  const past = legs(33.36);
+  assert.deepEqual(past.spans.map((s) => [s.pathTerm, s.status, s.approx]), [["CF", "conditional", true]]);
+  assert.equal(past.pts.length, 2);
 });
