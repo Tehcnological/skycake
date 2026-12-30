@@ -411,6 +411,10 @@ test("importOpenFlightNavProcedures climbs or descends evenly over legs with no 
   const [p] = importOpenFlightNavProcedures(both);
   assert.deepEqual(p.paths.map((x) => [x.pts[0][2], x.pts[1][2]]), [[6000, 6000], [6000, 5000], [5000, 4000], [4000, 3000], [3000, 2000]]);
   assert.deepEqual(p.fixes.map((x) => x.ft), [6000, 5000, 4000, 3000, 2000]);
+  // A leg in two parts, as one is when cut at the date line, descends once.
+  const split = fc([6000, 2000]);
+  split.features[1].geometry = { type: "MultiLineString", coordinates: [[[-111.9, 33.4], [-111.85, 33.4]], [[-111.85, 33.4], [-111.8, 33.4]]] };
+  assert.deepEqual(importOpenFlightNavProcedures(split)[0].paths.slice(1).map((x) => x.pts.map((q) => q[2])), [[6000, 4000], [4000, 2000]]);
 });
 
 test("a heading leg that meets the next course only past its fix goes to the fix, still conditional", () => {

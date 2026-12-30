@@ -11,6 +11,7 @@ Notable changes. Sites install skycake from GitHub, so a version here is the `ve
 - The Airspace panel has an optional layer, off at first: FAA obstacles 500 ft AGL and higher, for looking only, not for clearance. The USA (22,648) and Alaska (8) have it as well as the regions.
 - New labels: `obstacles`, `obstacle` and `conditional`.
 - SkyCake Viewer: a saved area's files carry their format, so a viewer that can't read them never opens them. Copies saved by 1.2.0 still open.
+- USA and Alaska maps: changing the chart no longer flashes squares of the one before as the view moves.
 - Phone: an open sheet's rows no longer run under the caption.
 - Terrain files are compressed without loss: the national maps' blocks are about half their size or less. A separate highest-ground grid keeps AGL sheets clear of ridges.
 - `npm run verify` checks all of this in CI and before a data cycle's pull request. See `verification/README.md`.

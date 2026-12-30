@@ -317,6 +317,8 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
     world.add(t.mesh);
     t.ready = true;
   };
+  /** Still wears the chart from before a change. */
+  const stale = (t: Held) => t.paper && !!t.face && t.face.map !== none;
   const drop = (t: Held) => {
     if (t.mesh) {
       world.remove(t.mesh);
@@ -389,10 +391,14 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
         } else mesh.material = face;
         if (t.paper) wanted.push({ tile: d.tile, pri: 0 });
       }
-      for (const t of tiles.values()) {
+      for (const t of [...tiles.values()]) {
         t.seen = on.has(t);
         if (t.mesh) t.mesh.visible = t.seen;
+        // Off screen in the chart from before, it would flash that chart when next in view. The whole map's own stay, as
+        // the old chart beats a hole; they load first.
+        if (stale(t) && !t.seen && !t.loading && t.tile.z !== top[0].z) drop(t);
       }
+      for (const tile of top) if (stale(held(tile))) wanted.push({ tile, pri: -10 });
       // Where a drag or glide is heading, after what is on screen.
       if (frame % 5 === 0 && Math.hypot(...moving) > eye.y * 1e-3) wanted.push(...pick(camera, moving[0] * AHEAD, moving[1] * AHEAD).load.map((l) => ({ ...l, pri: l.pri + 50 })));
       wanted.sort((a, b) => a.pri - b.pri);

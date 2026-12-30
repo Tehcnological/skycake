@@ -43,6 +43,9 @@ function toFixKind(p) {
 function extractLineParts(geom, startFt, endFt, flatHold = false) {
     if (!geom)
         return [];
+    // Distance runs on over the parts of a MultiLineString, so the leg climbs or descends once.
+    const total = lengthNm(geom) || 1;
+    let along = 0;
     const interpLine = (coords) => {
         const ll = coords.map((c) => [Math.round(c[1] * 1e5) / 1e5, Math.round(c[0] * 1e5) / 1e5]);
         if (ll.length < 2)
@@ -50,20 +53,14 @@ function extractLineParts(geom, startFt, endFt, flatHold = false) {
         if (flatHold || Math.abs(endFt - startFt) < 1e-6) {
             return ll.map(([la, lo]) => [la, lo, Math.round(endFt)]);
         }
-        const along = [0];
-        for (let i = 1; i < ll.length; i++)
-            along.push(along[i - 1] + nm(ll[i - 1][0], ll[i - 1][1], ll[i][0], ll[i][1]));
-        const total = along[along.length - 1] || 1;
-        return ll.map(([la, lo], i) => [la, lo, Math.round(startFt + (endFt - startFt) * (along[i] / total))]);
+        return ll.map(([la, lo], i) => {
+            if (i)
+                along += nm(coords[i - 1][1], coords[i - 1][0], coords[i][1], coords[i][0]);
+            return [la, lo, Math.round(startFt + (endFt - startFt) * (along / total))];
+        });
     };
-    if (geom.type === "LineString") {
-        const pts = interpLine(geom.coordinates);
-        return pts.length >= 2 ? [pts] : [];
-    }
-    if (geom.type === "MultiLineString") {
-        return geom.coordinates.map(interpLine).filter((pts) => pts.length >= 2);
-    }
-    return [];
+    const lines = geom.type === "LineString" ? [geom.coordinates] : geom.type === "MultiLineString" ? geom.coordinates : [];
+    return lines.map(interpLine).filter((pts) => pts.length >= 2);
 }
 /** Holds and procedure turns: flown level. */
 const FLAT_PATTERN = new Set(["HM", "HF", "HA", "PI"]);

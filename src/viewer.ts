@@ -738,9 +738,9 @@ export async function build(
     if (obstacleLoad) return obstacleLoad;
     obstacleLoad = (async () => {
       if (!data.obstacles?.url) return;
-      const res = await fetch(data.obstacles.url).catch(() => null);
-      if (!res?.ok) return;
-      const { items } = decodeObstacles(await res.arrayBuffer());
+      const file = await fetch(data.obstacles.url).then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null);
+      if (!file) return void (obstacleLoad = null); // turning it on again tries again
+      const { items } = decodeObstacles(file);
       if (!items.length) return;
       const cone = new THREE.ConeGeometry(0.09, 1, 6);
       cone.translate(0, 0.5, 0);
