@@ -139,6 +139,7 @@ export function splitPathByStatus(p: Path): StyledPathPiece[] {
 
 // Display-approximation assumptions for conditional legs (explicitly tagged status="conditional", approx=true).
 const CLIMB_FT_PER_NM = 300;
+const FT_PER_NM = 6076.12;
 const HOLD_NM_PER_MIN = 2.5;
 const HOLD_RADIUS_NM = 1;
 /** Legs that end in radar vectors (VM, FM) are drawn this far as conditional approximations. */
@@ -674,7 +675,7 @@ export function parseProcedures(text: string, b: Bounds): { airports: Airport[];
     // The airport itself, for the vectors legs that name it.
     at.set(`PA|${id}|${id}`, apt);
     const variation = (rec[51] === "W" ? -1 : 1) * (Number(rec.slice(52, 56)) / 10);
-    const runways = new Map(r.rwy.map((l) => [l.slice(13, 18).trim(), [coord(l.slice(32, 41)), coord(l.slice(41, 51)), Number(l.slice(66, 71)) || elev] as Point]));
+    const runways = new Map(r.rwy.map((l): [string, Runway] => [l.slice(13, 18).trim(), { at: [coord(l.slice(32, 41)), coord(l.slice(41, 51)), Number(l.slice(66, 71)) || elev], displaced: Number(l.slice(71, 75)) || 0 }]));
     const mine = parse(id, r.procs, apt, variation, elev, runways, (l) => row(l, id, at, dmeAt, decls, types), b, inside);
     if (!mine.length) continue;
     procedures.push(...mine);
@@ -694,14 +695,21 @@ export function airportsOffMap(text: string, b: Bounds): Set<string> {
   return new Set(procedures.filter((p) => p.type === "IAP" && inside.has(p.airport) && p.paths.some((x) => x.pts.some(off))).map((p) => p.airport));
 }
 
-/** The departure end of a runway: the opposite threshold, at this one's elevation. */
-function departureEnd(rw: string, runways: Map<string, Point>): Point | null {
+/** A runway's landing threshold, and how far in feet it is displaced from the pavement's end. */
+interface Runway { at: Point; displaced: number }
+
+/** The departure end of a runway: the pavement's end past the opposite threshold, at this one's elevation. */
+function departureEnd(rw: string, runways: Map<string, Runway>): Point | null {
   const m = rw.match(/^RW(\d\d)([LRC]?)$/);
   const own = runways.get(rw);
   if (!m || !own) return null;
   const n = ((Number(m[1]) + 17) % 36) + 1;
   const other = runways.get(`RW${String(n).padStart(2, "0")}${({ L: "R", R: "L", C: "C" } as Record<string, string>)[m[2]] ?? ""}`);
-  return other ? [other[0], other[1], own[2]] : own;
+  if (!other) return own.at;
+  const [lat, lon] = other.displaced
+    ? geodesicDirect(other.at[0], other.at[1], geodesicInverse(other.at[0], other.at[1], own.at[0], own.at[1]).azimuth + 180, other.displaced / FT_PER_NM)
+    : other.at;
+  return [lat, lon, own.at[2]];
 }
 
 function parse(
@@ -710,7 +718,7 @@ function parse(
   apt: [number, number],
   variation: number,
   elev: number,
-  runways: Map<string, Point>,
+  runways: Map<string, Runway>,
   toRow: (l: string) => Row,
   b: Bounds,
   inside: (lat: number, lon: number) => boolean,

@@ -209,6 +209,16 @@ test("FYRBD1: RW07B starts from both 7s' departure ends; runway 25L heads out to
   assert.ok(airports[0].procedures.some((p) => p.type === "STAR" && p.name === "SUNSS8"));
 });
 
+test("a departure starts at the pavement's end, past a displaced opposite threshold", () => {
+  const first = (text: string) => seg(parseProcedures(text, WIDE).procedures.find((p) => p.name === "SJN9")!, "transition")[0].pts[0];
+  // Columns 72 to 75 of runway 25R's record: its threshold 1,500 ft in from the end.
+  const moved = SIDSTAR.split("\n").map((l) => (l.startsWith("SUSAP KPHXK2GRW25R") ? l.slice(0, 71) + "1500" + l.slice(75) : l)).join("\n");
+  const [a, b] = [first(SIDSTAR), first(moved)];
+  assert.ok(Math.abs(nm(a[0], a[1], b[0], b[1]) * 6076 - 1500) < 15, `${Math.round(nm(a[0], a[1], b[0], b[1]) * 6076)} ft further`);
+  assert.ok(Math.abs(bearing(a, b) - 90) < 2, `along the runway, got ${bearing(a, b)}`);
+  assert.equal(a[2], b[2]);
+});
+
 test("SJN9 runway 7L: heading to 4 DME from PXR, then heading 045 to intercept", () => {
   const sid = parseProcedures(SIDSTAR, WIDE).procedures.find((p) => p.name === "SJN9")!;
   const [path] = seg(sid, "transition").map((p) => p.pts);
