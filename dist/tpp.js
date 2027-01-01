@@ -30,6 +30,11 @@ export function chartLinks(block, base, procedures) {
     const recs = chartRecords(block);
     return chartGroups(recs).map((g) => ({ name: g.name, kind: g.kind, pages: g.pdfs.map((pdf) => `${base}/${pdf}`), procedures: proceduresOn(g.kind, g.name, `(${recs.find((r) => r.pdf === g.pdfs[0]).computer})`, procedures) }));
 }
+/** An airport's charts as rendered PNGs hosted at `base`, departures and arrivals matched by the metafile's computer codes. */
+export function chartPages(block, base, procedures) {
+    const recs = chartRecords(block);
+    return chartGroups(recs).map((g) => ({ name: g.name, kind: g.kind, pages: g.pdfs.map((pdf) => `${base}/${pageFile(pdf)}`), procedures: proceduresOn(g.kind, g.name, `(${recs.find((r) => r.pdf === g.pdfs[0]).computer})`, procedures) }));
+}
 /** The FAA's PDF of the airport's diagram. */
 export const diagramLink = (block, base) => {
     const r = chartRecords(block).find((x) => x.code === "APD" && x.action !== "D");

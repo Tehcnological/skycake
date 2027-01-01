@@ -36,6 +36,7 @@
     "test": "tsx --test src/*.test.ts",
     "verify": "tsx verification/verify_ci.ts",
     "charts": "tsx scripts/build-charts.ts",
+    "plates": "tsx scripts/build-plates.ts",
     "terrain": "tsx scripts/build-terrain.ts",
     "data": "tsx scripts/build-area.ts",
     "demo": "node scripts/demo.mjs",

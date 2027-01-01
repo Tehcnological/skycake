@@ -52,6 +52,11 @@ export declare function pickOrder(indexes: Map<string, ChartEntry[]>, refs: Proc
 export declare function chartFor(entries: ChartEntry[], name: string, current: ChartEntry | null): ChartEntry | null;
 /** Picking a chart shows the procedures it draws. */
 export declare const pickRefs: (p: PlatePick) => ProcedureRef[];
+/** Whether a page entry is an external PDF (opened in a new tab) or an image URL to render inline. */
+export declare function platePageTarget(src: string, resolve: (rel: string) => string): {
+    kind: "pdf" | "img";
+    url: string;
+};
 /** The arrows for page `page` (from 1) of `pages`; none for a chart of one page. */
 export declare function pageArrows(pages: number, page: number): {
     back: boolean;

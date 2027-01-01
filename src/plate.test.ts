@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { AirspaceFile } from "./airspace.js";
 import type { Context } from "./freeroam.js";
-import { chartFor, fitChart, keepIn, pageArrows, pickOrder, pickRefs, plateView, zoomAbout } from "./plate.js";
+import { chartFor, fitChart, keepIn, pageArrows, pickOrder, pickRefs, platePageTarget, plateView, zoomAbout } from "./plate.js";
 import type { ProcedureRef } from "./scene.js";
 import type { ChartEntry } from "./tpp.js";
 
@@ -42,6 +42,14 @@ test("fit and zoom", () => {
   // A chart can't be dragged away: zoomed in it covers the box, fitted it stays inside it.
   assert.deepEqual(keepIn({ x: 500, y: -5000, s: 1 }, { w: 1000, h: 1000 }, { w: 400, h: 600 }), { x: 0, y: -400, s: 1 });
   assert.deepEqual(keepIn({ x: -50, y: 900, s: 0.4 }, { w: 1000, h: 1000 }, { w: 400, h: 600 }), { x: 0, y: 200, s: 0.4 });
+});
+
+test("page targets: relative files and hosted PNGs render inline; external PDFs stay links", () => {
+  const resolve = (rel: string) => `https://skycake.app/viewer/maps/usa/${rel}`;
+  assert.deepEqual(platePageTarget("00322il7r.png", resolve), { kind: "img", url: "https://skycake.app/viewer/maps/usa/charts/00322il7r.png" });
+  assert.deepEqual(platePageTarget("../../../data/phoenix/charts/00322il7r.png", resolve), { kind: "img", url: "https://skycake.app/viewer/maps/usa/charts/../../../data/phoenix/charts/00322il7r.png" });
+  assert.deepEqual(platePageTarget("https://skycake-plates.pages.dev/2026-12-24/00556il18l.png", resolve), { kind: "img", url: "https://skycake-plates.pages.dev/2026-12-24/00556il18l.png" });
+  assert.deepEqual(platePageTarget("https://aeronav.faa.gov/d-tpp/2613/00556IL18L.PDF", resolve), { kind: "pdf", url: "https://aeronav.faa.gov/d-tpp/2613/00556IL18L.PDF" });
 });
 
 const data: AirspaceFile = JSON.parse(readFileSync(new URL("../data/phoenix/area.json", import.meta.url), "utf8"));
