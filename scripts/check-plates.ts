@@ -3,7 +3,7 @@
 //   tsx scripts/check-plates.ts due     # "due=1" when skycake-plates.pages.dev lacks the maps/ cycle and FAA d-TPP is live
 //   tsx scripts/check-plates.ts built   # stops when plates/ is incomplete or over Cloudflare Pages' file limit
 import { existsSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { dtppCode, referencedPlates } from "./build-plates.js";
 
@@ -36,7 +36,7 @@ async function due() {
   const cycle = await mapsCycle();
   const code = dtppCode(cycle);
   const live = await liveIndex();
-  const wanted = await referencedPlates();
+  const wanted = await referencedPlates(cycle);
   const behind = !live || live.cycle !== cycle || live.files.length !== wanted.length;
   let metaOk = true;
   if (behind) {
@@ -56,11 +56,14 @@ async function built() {
   const idxPath = join(OUT, "index.json");
   if (!existsSync(idxPath)) throw new Error("plates/index.json is missing");
   const idx = JSON.parse(await readFile(idxPath, "utf8")) as PlatesIndex;
-  const wanted = await referencedPlates();
+  const wanted = await referencedPlates(cycle);
   const wrong: string[] = [];
   if (idx.cycle !== cycle) wrong.push(`index cycle is ${idx.cycle}, expected ${cycle}`);
   if (idx.files.length !== wanted.length) wrong.push(`index lists ${idx.files.length} files, maps/ references ${wanted.length}`);
   if (idx.files.length > 19_900) wrong.push(`${idx.files.length} files exceeds Cloudflare Pages' 20,000-file limit`);
+
+  const extra = (await readdir(OUT)).filter((entry) => entry !== cycle && entry !== "index.json");
+  if (extra.length) wrong.push(`unexpected entries in plates/: ${extra.join(", ")}`);
 
   const idxSet = new Set(idx.files);
   const unindexed = wanted.filter((f) => !idxSet.has(f));
@@ -68,7 +71,7 @@ async function built() {
 
   let missing = 0, tiny = 0;
   for (const f of idx.files) {
-    const p = join(OUT, f);
+    const p = join(OUT, cycle, f);
     if (!existsSync(p)) {
       missing++;
       continue;
@@ -76,10 +79,10 @@ async function built() {
     const s = await stat(p);
     if (s.size < 500) tiny++;
   }
-  if (missing) wrong.push(`${missing} listed plate PNGs are missing from plates/`);
+  if (missing) wrong.push(`${missing} listed plate PNGs are missing from plates/${cycle}/`);
   if (tiny) wrong.push(`${tiny} plate PNGs are under 500 bytes`);
   if (wrong.length) throw new Error(wrong.join("\n"));
-  console.log(`plates: ${idx.files.length} PNGs verified for cycle ${cycle}`);
+  console.log(`plates: ${idx.files.length} PNGs verified in plates/${cycle}/`);
 }
 
 if (process.argv[1]?.endsWith("check-plates.ts")) {

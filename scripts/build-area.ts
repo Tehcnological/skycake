@@ -931,7 +931,7 @@ async function mapPlates(airports: Airport[], { base, meta }: Dtpp) {
       entries = (JSON.parse(await readFile(from!, "utf8")) as ChartEntry[]).map((e) => ({ ...e, pages: e.pages.map((p) => `../../../data/${r.name}/charts/${p}`) }));
       own++;
     } else if (block) {
-      entries = chartPages(block, PLATES_SITE, a.procedures);
+      entries = chartPages(block, `${PLATES_SITE}/${cycle}`, a.procedures);
       hosted++;
     }
     if (entries.length) await writeFile(join(out, `${a.id}.json`), JSON.stringify(entries));

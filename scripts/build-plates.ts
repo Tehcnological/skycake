@@ -1,5 +1,5 @@
 /**
- * Renders the FAA procedure charts (d-TPP) referenced by maps/{usa,alaska}/charts/*.json into plates/ for
+ * Renders the FAA procedure charts (d-TPP) referenced by maps/{usa,alaska}/charts/*.json into plates/<cycle>/ for
  * https://skycake-plates.pages.dev (git-ignored, built and uploaded by .github/workflows/plates.yml).
  *
  *   npm run plates                              # every hosted plate for the committed maps/ cycle
@@ -7,7 +7,7 @@
  *   npm run plates -- --airports KAUS,KSAT      # a subset of airports, for local checks
  */
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createCanvas } from "@napi-rs/canvas";
 import sharp from "sharp";
@@ -54,9 +54,11 @@ async function download(url: string, dir: string, name: string): Promise<Uint8Ar
   return new Uint8Array(await readFile(file));
 }
 
-/** Every hosted plate file name referenced by maps/{usa,alaska}/charts/*.json, sorted. */
-export async function referencedPlates(airports?: Set<string>): Promise<string[]> {
+/** Every hosted plate file name referenced by maps/{usa,alaska}/charts/*.json for `cycle`, sorted. */
+export async function referencedPlates(cycle: string, airports?: Set<string>): Promise<string[]> {
+  const prefix = `${PLATES_PREFIX}${cycle}/`;
   const wanted = new Set<string>();
+  const wrongCycle: string[] = [];
   for (const map of ["usa", "alaska"]) {
     const dir = join(ROOT, "maps", map, "charts");
     if (!existsSync(dir)) continue;
@@ -66,10 +68,14 @@ export async function referencedPlates(airports?: Set<string>): Promise<string[]
       const entries = JSON.parse(await readFile(join(dir, f), "utf8")) as ChartEntry[];
       for (const e of entries) {
         for (const p of e.pages) {
-          if (p.startsWith(PLATES_PREFIX)) wanted.add(p.slice(PLATES_PREFIX.length));
+          if (p.startsWith(prefix)) wanted.add(p.slice(prefix.length));
+          else if (p.startsWith(PLATES_PREFIX)) wrongCycle.push(p);
         }
       }
     }
+  }
+  if (wrongCycle.length) {
+    throw new Error(`${wrongCycle.length} plate URLs do not match cycle ${cycle} (e.g. ${wrongCycle.slice(0, 3).join(", ")})`);
   }
   return [...wanted].sort();
 }
@@ -110,16 +116,26 @@ async function main() {
   const code = dtppCode(cycle);
   const base = `https://aeronav.faa.gov/d-tpp/${code}`;
   const cacheDir = join(ROOT, ".cache", "dtpp", code);
+  const cycleOut = join(OUT, cycle);
+
+  // Drop rendered output from any older cycle so stale PNGs are never reused or uploaded.
+  if (existsSync(OUT)) {
+    for (const entry of await readdir(OUT)) {
+      if (entry !== cycle && entry !== "index.json") {
+        await rm(join(OUT, entry), { recursive: true, force: true });
+      }
+    }
+  }
 
   console.log(`plates: cycle ${cycle} (d-TPP ${code}), shard ${shardIndex}/${shardCount}`);
   const meta = Buffer.from(await download(`${base}/xml_data/d-tpp_Metafile.xml`, cacheDir, "d-tpp_Metafile.xml")).toString("utf8");
   const pdfByPng = pdfNameMap(meta);
-  const all = await referencedPlates(airports);
+  const all = await referencedPlates(cycle, airports);
   const missingMeta = all.filter((f) => !pdfByPng.has(f));
   if (missingMeta.length) throw new Error(`${missingMeta.length} referenced plates missing from d-TPP ${code} metafile (e.g. ${missingMeta.slice(0, 5).join(", ")})`);
 
   const mine = all.filter((_, i) => i % shardCount === shardIndex);
-  await mkdir(OUT, { recursive: true });
+  await mkdir(cycleOut, { recursive: true });
   const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
   const standardFontDataUrl = join(ROOT, "node_modules", "pdfjs-dist", "standard_fonts") + "/";
 
@@ -127,7 +143,7 @@ async function main() {
   const queue = [...mine];
   const worker = async () => {
     for (let png = queue.shift(); png !== undefined; png = queue.shift()) {
-      const dest = join(OUT, png);
+      const dest = join(cycleOut, png);
       if (existsSync(dest)) {
         skipped++;
         done++;

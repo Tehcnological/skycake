@@ -48,7 +48,7 @@ test("page targets: relative files and hosted PNGs render inline; external PDFs 
   const resolve = (rel: string) => `https://skycake.app/viewer/maps/usa/${rel}`;
   assert.deepEqual(platePageTarget("00322il7r.png", resolve), { kind: "img", url: "https://skycake.app/viewer/maps/usa/charts/00322il7r.png" });
   assert.deepEqual(platePageTarget("../../../data/phoenix/charts/00322il7r.png", resolve), { kind: "img", url: "https://skycake.app/viewer/maps/usa/charts/../../../data/phoenix/charts/00322il7r.png" });
-  assert.deepEqual(platePageTarget("https://skycake-plates.pages.dev/00556il18l.png", resolve), { kind: "img", url: "https://skycake-plates.pages.dev/00556il18l.png" });
+  assert.deepEqual(platePageTarget("https://skycake-plates.pages.dev/2026-12-24/00556il18l.png", resolve), { kind: "img", url: "https://skycake-plates.pages.dev/2026-12-24/00556il18l.png" });
   assert.deepEqual(platePageTarget("https://aeronav.faa.gov/d-tpp/2613/00556IL18L.PDF", resolve), { kind: "pdf", url: "https://aeronav.faa.gov/d-tpp/2613/00556IL18L.PDF" });
 });
 
