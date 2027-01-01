@@ -1,1 +1,1 @@
-[{"name":"RNAV (GPS)-A","kind":"IAP","pages":["https://aeronav.faa.gov/d-tpp/2613/06971RA.PDF"],"procedures":["RNAV (GPS)-A"]},{"name":"VOR-A","kind":"IAP","pages":["https://aeronav.faa.gov/d-tpp/2613/06971VA.PDF"],"procedures":["VOR-A"]}]
+[{"name":"RNAV (GPS)-A","kind":"IAP","pages":["https://skycake-plates.pages.dev/06971ra.png"],"procedures":["RNAV (GPS)-A"]},{"name":"VOR-A","kind":"IAP","pages":["https://skycake-plates.pages.dev/06971va.png"],"procedures":["VOR-A"]}]

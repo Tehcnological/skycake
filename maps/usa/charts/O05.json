@@ -1,1 +1,1 @@
-[{"name":"RNAV (GPS) RWY 34","kind":"IAP","pages":["https://aeronav.faa.gov/d-tpp/2613/10031R34.PDF"],"procedures":["RNAV (GPS) RWY 34"]},{"name":"CHOTT ONE (OBSTACLE) (RNAV)","kind":"DP","pages":["https://aeronav.faa.gov/d-tpp/2613/10031CHOTT.PDF"],"procedures":["CHOTT1"]}]
+[{"name":"RNAV (GPS) RWY 34","kind":"IAP","pages":["https://skycake-plates.pages.dev/10031r34.png"],"procedures":["RNAV (GPS) RWY 34"]},{"name":"CHOTT ONE (OBSTACLE) (RNAV)","kind":"DP","pages":["https://skycake-plates.pages.dev/10031chott.png"],"procedures":["CHOTT1"]}]

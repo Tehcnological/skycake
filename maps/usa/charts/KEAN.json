@@ -1,1 +1,1 @@
-[{"name":"RNAV (GPS) RWY 26","kind":"IAP","pages":["https://aeronav.faa.gov/d-tpp/2613/10272R26.PDF"],"procedures":["RNAV (GPS) RWY 26"]},{"name":"SLATR ONE (OBSTACLE) (RNAV)","kind":"DP","pages":["https://aeronav.faa.gov/d-tpp/2613/10272SLATR.PDF"],"procedures":["SLATR1"]}]
+[{"name":"RNAV (GPS) RWY 26","kind":"IAP","pages":["https://skycake-plates.pages.dev/10272r26.png"],"procedures":["RNAV (GPS) RWY 26"]},{"name":"SLATR ONE (OBSTACLE) (RNAV)","kind":"DP","pages":["https://skycake-plates.pages.dev/10272slatr.png"],"procedures":["SLATR1"]}]

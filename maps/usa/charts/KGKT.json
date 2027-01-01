@@ -1,1 +1,1 @@
-[{"name":"RNAV (GPS) RWY 10","kind":"IAP","pages":["https://aeronav.faa.gov/d-tpp/2613/06006R10.PDF"],"procedures":["RNAV (GPS) RWY 10"]},{"name":"VOR/DME RWY 10","kind":"IAP","pages":["https://aeronav.faa.gov/d-tpp/2613/06006VD10.PDF"],"procedures":["VOR/DME RWY 10"]}]
+[{"name":"RNAV (GPS) RWY 10","kind":"IAP","pages":["https://skycake-plates.pages.dev/06006r10.png"],"procedures":["RNAV (GPS) RWY 10"]},{"name":"VOR/DME RWY 10","kind":"IAP","pages":["https://skycake-plates.pages.dev/06006vd10.png"],"procedures":["VOR/DME RWY 10"]}]

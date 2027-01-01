@@ -129,11 +129,11 @@ export function plateView(c: Context, on: {
       img = null;
       return body.replaceChildren(h("p", { class: "sc-plate-missing" }, L.plateEmpty));
     }
-    const src = p.entry.pages[n - 1];
+    const target = platePageTarget(p.entry.pages[n - 1], c.url);
     // The FAA lets no other site read its PDFs, so one opens in its own tab.
-    if (src.startsWith("https:")) {
+    if (target.kind === "pdf") {
       img = null;
-      return body.replaceChildren(h("a", { class: "sc-pill sc-plate-link", href: src, target: "_blank", rel: "noopener" }, icon(ICONS.plate), L.plateLink));
+      return body.replaceChildren(h("a", { class: "sc-pill sc-plate-link", href: target.url, target: "_blank", rel: "noopener" }, icon(ICONS.plate), L.plateLink));
     }
     // Unfitted until it loads, so a chart that loads while the panel is closed is fitted as it reopens.
     t = fit = { x: 0, y: 0, s: 1 };
@@ -144,7 +144,7 @@ export function plateView(c: Context, on: {
       img = null;
       body.replaceChildren(h("p", { class: "sc-plate-missing" }, L.plateMissing));
     });
-    i.src = c.url(`charts/${src}`);
+    i.src = target.url;
     body.replaceChildren(i, zoom);
   };
 
@@ -434,6 +434,14 @@ export function chartFor(entries: ChartEntry[], name: string, current: ChartEntr
 
 /** Picking a chart shows the procedures it draws. */
 export const pickRefs = (p: PlatePick): ProcedureRef[] => p.entry.procedures.map((name) => ({ airport: p.airport, name }));
+
+/** Whether a page entry is an external PDF (opened in a new tab) or an image URL to render inline. */
+export function platePageTarget(src: string, resolve: (rel: string) => string): { kind: "pdf" | "img"; url: string } {
+  if (/^https:/i.test(src)) {
+    return /\.pdf(?:$|\?)/i.test(src) ? { kind: "pdf", url: src } : { kind: "img", url: src };
+  }
+  return { kind: "img", url: resolve(`charts/${src}`) };
+}
 
 /** The arrows for page `page` (from 1) of `pages`; none for a chart of one page. */
 export function pageArrows(pages: number, page: number): { back: boolean; next: boolean } | null {

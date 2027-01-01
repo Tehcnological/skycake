@@ -1,1 +1,1 @@
-[{"name":"RNAV (GPS) RWY 26","kind":"IAP","pages":["https://aeronav.faa.gov/d-tpp/2613/09469R26.PDF"],"procedures":["RNAV (GPS) RWY 26"]},{"name":"OKACO ONE (OBSTACLE) (RNAV)","kind":"DP","pages":["https://aeronav.faa.gov/d-tpp/2613/09469OKACO.PDF"],"procedures":["OKACO1"]}]
+[{"name":"RNAV (GPS) RWY 26","kind":"IAP","pages":["https://skycake-plates.pages.dev/09469r26.png"],"procedures":["RNAV (GPS) RWY 26"]},{"name":"OKACO ONE (OBSTACLE) (RNAV)","kind":"DP","pages":["https://skycake-plates.pages.dev/09469okaco.png"],"procedures":["OKACO1"]}]

@@ -2,7 +2,7 @@
  * The FAA's procedure charts (d-TPP) of an airport: its records in the cycle's metafile, grouped into charts with their
  * continuation pages, and matched to the procedures skycake builds from the CIFP. Pure; scripts/build-area.ts does the I/O.
  */
-/** A chart in data/<area>/charts/<airport>.json: its pages (file names, first page first) and the procedures it draws. On the USA and Alaska maps a page is a region's file, or the FAA's own PDF (https). */
+/** A chart in data/<area>/charts/<airport>.json: its pages (file names, first page first) and the procedures it draws. On the USA and Alaska maps a page is a region's file, a hosted PNG (https), or the FAA's own PDF (https). */
 export type ChartEntry = {
     name: string;
     kind: "IAP" | "DP" | "STR";
@@ -30,6 +30,8 @@ export declare function chartGroups(recs: ChartRecord[]): {
 }[];
 /** An airport's charts as links to the FAA's own PDFs, departures and arrivals matched by the metafile's computer codes: nothing downloaded. */
 export declare function chartLinks(block: string, base: string, procedures: Parameters<typeof proceduresOn>[3]): ChartEntry[];
+/** An airport's charts as rendered PNGs hosted at `base`, departures and arrivals matched by the metafile's computer codes. */
+export declare function chartPages(block: string, base: string, procedures: Parameters<typeof proceduresOn>[3]): ChartEntry[];
 /** The FAA's PDF of the airport's diagram. */
 export declare const diagramLink: (block: string, base: string) => string | undefined;
 /** A page's image file: "00322IL7R.PDF" to "00322il7r.png". */

@@ -3,7 +3,7 @@
  * continuation pages, and matched to the procedures skycake builds from the CIFP. Pure; scripts/build-area.ts does the I/O.
  */
 
-/** A chart in data/<area>/charts/<airport>.json: its pages (file names, first page first) and the procedures it draws. On the USA and Alaska maps a page is a region's file, or the FAA's own PDF (https). */
+/** A chart in data/<area>/charts/<airport>.json: its pages (file names, first page first) and the procedures it draws. On the USA and Alaska maps a page is a region's file, a hosted PNG (https), or the FAA's own PDF (https). */
 export type ChartEntry = { name: string; kind: "IAP" | "DP" | "STR"; pages: string[]; procedures: string[] };
 /** One <record> of the metafile. */
 /** computer: a departure or arrival's computer code, "ARLIN.ARLIN4". */
@@ -42,6 +42,12 @@ export function chartGroups(recs: ChartRecord[]): { kind: ChartEntry["kind"]; na
 export function chartLinks(block: string, base: string, procedures: Parameters<typeof proceduresOn>[3]): ChartEntry[] {
   const recs = chartRecords(block);
   return chartGroups(recs).map((g) => ({ name: g.name, kind: g.kind, pages: g.pdfs.map((pdf) => `${base}/${pdf}`), procedures: proceduresOn(g.kind, g.name, `(${recs.find((r) => r.pdf === g.pdfs[0])!.computer})`, procedures) }));
+}
+
+/** An airport's charts as rendered PNGs hosted at `base`, departures and arrivals matched by the metafile's computer codes. */
+export function chartPages(block: string, base: string, procedures: Parameters<typeof proceduresOn>[3]): ChartEntry[] {
+  const recs = chartRecords(block);
+  return chartGroups(recs).map((g) => ({ name: g.name, kind: g.kind, pages: g.pdfs.map((pdf) => `${base}/${pageFile(pdf)}`), procedures: proceduresOn(g.kind, g.name, `(${recs.find((r) => r.pdf === g.pdfs[0])!.computer})`, procedures) }));
 }
 
 /** The FAA's PDF of the airport's diagram. */

@@ -1,1 +1,1 @@
-[{"name":"RNAV (GPS) RWY 35","kind":"IAP","pages":["https://aeronav.faa.gov/d-tpp/2613/05477R35.PDF"],"procedures":["RNAV (GPS) RWY 35"]},{"name":"OGDEN ONE (OBSTACLE)","kind":"DP","pages":["https://aeronav.faa.gov/d-tpp/2613/05477OGDEN.PDF"],"procedures":["OGD1"]}]
+[{"name":"RNAV (GPS) RWY 35","kind":"IAP","pages":["https://skycake-plates.pages.dev/05477r35.png"],"procedures":["RNAV (GPS) RWY 35"]},{"name":"OGDEN ONE (OBSTACLE)","kind":"DP","pages":["https://skycake-plates.pages.dev/05477ogden.png"],"procedures":["OGD1"]}]

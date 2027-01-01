@@ -292,18 +292,20 @@ Procedure charts come from the same d-TPP cycle as the airport diagrams: every a
 
 ### Charts for the USA and Alaska maps
 
-These two maps stream their charts, so nothing of them can be saved offline. Their airspace, airports, procedures, obstacles and chart lists are in `maps/`, rebuilt by `npm run data`. A region's own plates and diagrams show where one holds the airport; elsewhere they are links to the FAA's PDFs.
+These two maps stream their charts, so nothing of them can be saved offline. Their airspace, airports, procedures, obstacles and chart lists are in `maps/`, rebuilt by `npm run data`. A region's own plates and diagrams show where one holds the airport; elsewhere plates are rendered PNGs hosted on `skycake-plates.pages.dev` and diagrams link to the FAA's PDFs.
 
 ```sh
 npm run charts -- usa alaska                    # sectionals into charts/ and maps/<map>/fade.bin
 npm run charts -- usa:tac alaska:tac            # TACs over them into charts-tac/, after the sectionals
 npm run charts -- usa:low alaska:low            # IFR low into charts-low/
 npx tsx scripts/check-charts.ts built           # whether what was built may replace what is up
+npm run plates                                  # non-region d-TPP PNGs into plates/ for skycake-plates.pages.dev
+npx tsx scripts/check-plates.ts built           # verify every referenced plate PNG is present
 npm run terrain                                 # maps/<map>/far.bin, terrain/ and world.webp, once; after charts
 node scripts/check-ground.mjs                   # flashes, holes, a dropped connection and speed, in Chrome
 ```
 
-The tiles (git-ignored) are on four Cloudflare Pages sites, at most 20,000 files each: `skycake-charts` (USA sectionals), `skycake-alaska`, `skycake-tac` and `skycake-ifr`. Closer than those reach, the viewer takes the FAA's own tiles. Chart tiles are averaged down from zoom 12 of the FAA's `VFR_Sectional` tile service, the only zoom it does not shrink by dropping pixels; Alaska's IFR low comes from its four sheets, which the FAA does not join. Terrain and coastlines are USGS GMTED2010.
+The tiles (git-ignored) are on four Cloudflare Pages sites, at most 20,000 files each: `skycake-charts` (USA sectionals), `skycake-alaska`, `skycake-tac` and `skycake-ifr`. Non-region procedure plates are on a fifth free Cloudflare Pages site, `skycake-plates` (rebuilt and uploaded by [`.github/workflows/plates.yml`](.github/workflows/plates.yml) whenever `maps/` updates on `main` for a new 28-day cycle). Closer than those reach, the viewer takes the FAA's own tiles. Chart tiles are averaged down from zoom 12 of the FAA's `VFR_Sectional` tile service, the only zoom it does not shrink by dropping pixels; Alaska's IFR low comes from its four sheets, which the FAA does not join. Terrain and coastlines are USGS GMTED2010.
 
 [`.github/workflows/charts.yml`](.github/workflows/charts.yml) checks daily at 11:00 UTC. When a new 56-day edition is in effect and the FAA has posted its tiles, it builds all six sets, checks them and uploads them.
 

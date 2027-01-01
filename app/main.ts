@@ -305,9 +305,24 @@ try {
 } catch (error) {
   console.warn("skycake: viewer unavailable", error);
   status.remove();
+  const webgl = /webgl/i.test(error instanceof Error ? error.message : String(error));
   const retry = el("button", { type: "button", textContent: "Try again" });
   retry.addEventListener("click", () => location.reload());
   const actions = el("div", { className: "actions" }, retry);
   if (area || tutorial) actions.append(el("a", { className: "go", href: "./", textContent: TEXT.choose }));
-  root.replaceChildren(el("section", { className: "areas" }, el("h1", { textContent: area || tutorial ? "Chart unavailable" : "Areas unavailable" }), el("p", { className: "notice", role: "alert", textContent: "Check your connection and try again." }), actions));
+  root.replaceChildren(
+    el(
+      "section",
+      { className: "areas" },
+      el("h1", { textContent: webgl ? "3D view unavailable" : area || tutorial ? "Chart unavailable" : "Areas unavailable" }),
+      el("p", {
+        className: "notice",
+        role: "alert",
+        textContent: webgl
+          ? "Your browser could not start WebGL. Restarting the browser or enabling hardware acceleration usually fixes this."
+          : "Check your connection and try again.",
+      }),
+      actions,
+    ),
+  );
 }

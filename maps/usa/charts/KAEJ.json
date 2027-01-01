@@ -1,1 +1,1 @@
-[{"name":"RNAV (GPS) RWY 33","kind":"IAP","pages":["https://aeronav.faa.gov/d-tpp/2613/09302R33.PDF"],"procedures":["RNAV (GPS) RWY 33"]},{"name":"PUEBLO TWO (OBSTACLE) (RNAV)","kind":"DP","pages":["https://aeronav.faa.gov/d-tpp/2613/09302PUEBLO.PDF"],"procedures":["PUBLO2"]}]
+[{"name":"RNAV (GPS) RWY 33","kind":"IAP","pages":["https://skycake-plates.pages.dev/09302r33.png"],"procedures":["RNAV (GPS) RWY 33"]},{"name":"PUEBLO TWO (OBSTACLE) (RNAV)","kind":"DP","pages":["https://skycake-plates.pages.dev/09302pueblo.png"],"procedures":["PUBLO2"]}]

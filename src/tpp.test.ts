@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { airportBlock, approachMatches, chartGroups, chartLinks, chartRecords, codesIn, diagramLink, noChart, pageFile, pageTurn, proceduresOn } from "./tpp.js";
+import { airportBlock, approachMatches, chartGroups, chartLinks, chartPages, chartRecords, codesIn, diagramLink, noChart, pageFile, pageTurn, proceduresOn } from "./tpp.js";
 
 const rec = (code: string, name: string, pdf: string, action = "") => `<record><chart_code>${code}</chart_code><chart_name>${name}</chart_name><useraction>${action}</useraction><pdf_name>${pdf}</pdf_name></record>`;
 const META = `<airport_name ID="PHOENIX SKY HARBOR INTL" apt_ident="PHX" icao_ident="KPHX">` +
@@ -73,6 +73,10 @@ test("the FAA's own PDFs as links, matched by the metafile's computer codes", ()
   assert.deepEqual(chartLinks(block, "https://faa/2613", KPHX), [
     { name: "BUCKEYE FOUR", kind: "DP", pages: ["https://faa/2613/00322BUCKEYE.PDF", "https://faa/2613/00322BUCKEYE_C.PDF"], procedures: ["BXK4"] },
     { name: "ILS OR LOC RWY 07R", kind: "IAP", pages: ["https://faa/2613/00322IL7R.PDF"], procedures: ["ILS RWY 07R", "LOC RWY 07R"] },
+  ]);
+  assert.deepEqual(chartPages(block, "https://skycake-plates.pages.dev", KPHX), [
+    { name: "BUCKEYE FOUR", kind: "DP", pages: ["https://skycake-plates.pages.dev/00322buckeye.png", "https://skycake-plates.pages.dev/00322buckeye_c.png"], procedures: ["BXK4"] },
+    { name: "ILS OR LOC RWY 07R", kind: "IAP", pages: ["https://skycake-plates.pages.dev/00322il7r.png"], procedures: ["ILS RWY 07R", "LOC RWY 07R"] },
   ]);
   assert.equal(diagramLink(block, "https://faa/2613"), "https://faa/2613/00322AD.PDF");
   assert.equal(diagramLink(rec("APD", "AIRPORT DIAGRAM", "00322AD.PDF", "D"), "x"), undefined);

@@ -1,1 +1,1 @@
-[{"name":"RNAV (GPS)-A","kind":"IAP","pages":["https://aeronav.faa.gov/d-tpp/2613/09292RA.PDF"],"procedures":["RNAV (GPS)-A"]},{"name":"COLD BAY TWO (OBSTACLE) (RNAV)","kind":"DP","pages":["https://aeronav.faa.gov/d-tpp/2613/09292COLDBAY.PDF"],"procedures":["COLD2"]}]
+[{"name":"RNAV (GPS)-A","kind":"IAP","pages":["https://skycake-plates.pages.dev/09292ra.png"],"procedures":["RNAV (GPS)-A"]},{"name":"COLD BAY TWO (OBSTACLE) (RNAV)","kind":"DP","pages":["https://skycake-plates.pages.dev/09292coldbay.png"],"procedures":["COLD2"]}]

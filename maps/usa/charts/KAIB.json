@@ -1,1 +1,1 @@
-[{"name":"RNAV (GPS)-A","kind":"IAP","pages":["https://aeronav.faa.gov/d-tpp/2613/09483RA.PDF"],"procedures":["RNAV (GPS)-A"]},{"name":"NUCLA TWO (OBSTACLE) (RNAV)","kind":"DP","pages":["https://aeronav.faa.gov/d-tpp/2613/09483NUCLA.PDF"],"procedures":["NUCLA2"]}]
+[{"name":"RNAV (GPS)-A","kind":"IAP","pages":["https://skycake-plates.pages.dev/09483ra.png"],"procedures":["RNAV (GPS)-A"]},{"name":"NUCLA TWO (OBSTACLE) (RNAV)","kind":"DP","pages":["https://skycake-plates.pages.dev/09483nucla.png"],"procedures":["NUCLA2"]}]

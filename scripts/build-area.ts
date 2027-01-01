@@ -41,7 +41,7 @@ import { boundsOf, fitLabels, frame, labelValue, northUp, readOutlines, snapLabe
 import type { Streamed } from "../src/fade.js";
 import { airportsOffMap, parseProcedures, type Airport } from "../src/procedure.js";
 import { BLOCK, FAR, FAR_PER_DEGREE, blockShape } from "../src/terrain.js";
-import { airportBlock, chartGroups, chartLinks, chartRecords, diagramLink, noChart, pageFile, pageTurn, proceduresOn, type ChartEntry } from "../src/tpp.js";
+import { airportBlock, chartGroups, chartPages, chartRecords, diagramLink, noChart, pageFile, pageTurn, proceduresOn, type ChartEntry } from "../src/tpp.js";
 
 const ROOT = join(import.meta.dirname, "..");
 const DAY = 86_400_000;
@@ -909,7 +909,9 @@ async function plates(airports: Airport[], { base, dir, meta }: Dtpp): Promise<b
   return texts.size > 0;
 }
 
-/** A map's charts and diagrams: a region's own pictures where one holds the airport, else links to the FAA's PDFs. */
+const PLATES_SITE = "https://skycake-plates.pages.dev";
+
+/** A map's charts and diagrams: a region's own pictures where one holds the airport, else hosted PNGs on skycake-plates.pages.dev. */
 async function mapPlates(airports: Airport[], { base, meta }: Dtpp) {
   const out = join(OUT, "charts"), cycle = cycleDate.toISOString().slice(0, 10), region = new Map<string, { name: string; airport: Airport }>();
   await rm(out, { recursive: true, force: true });
@@ -920,7 +922,7 @@ async function mapPlates(airports: Airport[], { base, meta }: Dtpp) {
   }
   const blocks = new Map<string, string>();
   for (const b of meta.split("<airport_name").slice(1)) for (const [, id] of b.slice(0, b.indexOf(">")).matchAll(/(?:icao_ident|apt_ident)="([^"]+)"/g)) if (!blocks.has(id)) blocks.set(id, b);
-  let own = 0, linked = 0, pdfs = 0;
+  let own = 0, hosted = 0, pdfs = 0;
   const lost: string[] = [];
   for (const a of airports) {
     const r = region.get(a.id), block = blocks.get(a.id), from = r && join(ROOT, "data", r.name, "charts", `${a.id}.json`);
@@ -929,8 +931,8 @@ async function mapPlates(airports: Airport[], { base, meta }: Dtpp) {
       entries = (JSON.parse(await readFile(from!, "utf8")) as ChartEntry[]).map((e) => ({ ...e, pages: e.pages.map((p) => `../../../data/${r.name}/charts/${p}`) }));
       own++;
     } else if (block) {
-      entries = chartLinks(block, base, a.procedures);
-      linked++;
+      entries = chartPages(block, PLATES_SITE, a.procedures);
+      hosted++;
     }
     if (entries.length) await writeFile(join(out, `${a.id}.json`), JSON.stringify(entries));
     lost.push(...noChart(entries, a.procedures).map((p) => `${a.id} ${p}`));
@@ -938,7 +940,7 @@ async function mapPlates(airports: Airport[], { base, meta }: Dtpp) {
     if (r?.airport.diagram) a.diagram = { ...r.airport.diagram, url: `../../data/${r.name}/${r.airport.diagram.url}` };
     else if (pdf) a.diagramPdf = pdf, pdfs++;
   }
-  console.log(`charts: ${own} airports from the regions, ${linked} linked to the FAA; diagrams: ${airports.filter((a) => a.diagram).length} from the regions, ${pdfs} linked; procedures with no chart: ${lost.length}${lost.length ? ` (${lost.slice(0, 40).join(", ")})` : ""}`);
+  console.log(`charts: ${own} airports from the regions, ${hosted} hosted on skycake-plates; diagrams: ${airports.filter((a) => a.diagram).length} from the regions, ${pdfs} linked; procedures with no chart: ${lost.length}${lost.length ? ` (${lost.slice(0, 40).join(", ")})` : ""}`);
 }
 
 /** A map's ground as one grid, for the heights under its airspace: every 30 seconds, as its blocks have it. */
