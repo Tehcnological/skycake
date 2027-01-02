@@ -36,19 +36,36 @@ function rawRequest(
   });
 }
 
-test("previewHeaders emits all AVN-04 / CFW-10 security headers and X-Robots-Tag: noindex, nofollow", () => {
+test("previewHeaders emits exact skycake-site /viewer/* security headers and X-Robots-Tag: noindex, nofollow", () => {
   const rootHeaders = previewHeaders("/");
   assert.equal(rootHeaders["X-Robots-Tag"], "noindex, nofollow");
   assert.equal(rootHeaders["Strict-Transport-Security"], "max-age=31536000; includeSubDomains");
   assert.equal(rootHeaders["X-Content-Type-Options"], "nosniff");
   assert.equal(rootHeaders["X-Frame-Options"], "DENY");
-  assert.equal(rootHeaders["Referrer-Policy"], "strict-origin-when-cross-origin");
-  assert.equal(rootHeaders["Permissions-Policy"], "camera=(), microphone=(), geolocation=()");
+  assert.equal(rootHeaders["Referrer-Policy"], "no-referrer");
+  assert.equal(rootHeaders["Permissions-Policy"], "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
+  assert.match(rootHeaders["Permissions-Policy"], /payment=\(\), usb=\(\)/);
   assert.equal(rootHeaders["Content-Security-Policy"], VIEWER_CSP);
+  for (const directive of [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self'",
+    "font-src 'self'",
+    "manifest-src 'self'",
+    "worker-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ]) {
+    assert.ok(rootHeaders["Content-Security-Policy"].includes(directive), `CSP must include ${directive}`);
+  }
   assert.equal(rootHeaders["Cache-Control"], "no-cache");
 
   const cssHeaders = previewHeaders("/style.css");
   assert.equal(cssHeaders["Content-Security-Policy"], VIEWER_CSP);
+  assert.equal(cssHeaders["Referrer-Policy"], "no-referrer");
+  assert.equal(cssHeaders["Permissions-Policy"], "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
   assert.equal(cssHeaders["X-Robots-Tag"], "noindex, nofollow");
   assert.equal(cssHeaders["Cache-Control"], undefined);
 });
@@ -89,8 +106,8 @@ test("isolated loopback preview serves in-place viewer assets with full security
       "strict-transport-security": "max-age=31536000; includeSubDomains",
       "x-content-type-options": "nosniff",
       "x-frame-options": "DENY",
-      "referrer-policy": "strict-origin-when-cross-origin",
-      "permissions-policy": "camera=(), microphone=(), geolocation=()",
+      "referrer-policy": "no-referrer",
+      "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
       "content-security-policy": VIEWER_CSP,
     };
 

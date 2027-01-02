@@ -1076,4 +1076,23 @@ test("parsePreferredRoutes filters high-altitude jet routes, resolves radial/dis
   const partialRoute = parsed.routes[3];
   assert.equal(partialRoute.complete, false);
   assert.deepEqual(partialRoute.unresolved, ["UNKNOWNFIX", "EMI450", "ZZZ321"]);
+
+  // Malformed CSV with an unclosed trailing quote drops the unterminated record cleanly instead of swallowing it.
+  const truncatedCsv = [
+    "Orig,Route String,Dest,Type",
+    'KTUS,"TUS V105 PXR",KPHX,L',
+    'KPHX,"PXR V105 TUS,KTUS,L',
+  ].join("\r\n");
+  const truncatedParsed = parsePreferredRoutes(truncatedCsv, lookupData);
+  assert.equal(truncatedParsed.totalRows, 1);
+  assert.equal(truncatedParsed.routes.length, 1);
+  assert.equal(truncatedParsed.routes[0].origin, "KTUS");
+
+  const onlyUnterminatedCsv = [
+    "Orig,Route String,Dest,Type",
+    'KTUS,"TUS V105 PXR,KPHX,L',
+  ].join("\r\n");
+  const emptyParsed = parsePreferredRoutes(onlyUnterminatedCsv, lookupData);
+  assert.equal(emptyParsed.totalRows, 0);
+  assert.deepEqual(emptyParsed.routes, []);
 });

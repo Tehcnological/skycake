@@ -1,6 +1,6 @@
 // Isolated security-hardened loopback-only review preview server for SkyCake Viewer.
-// Binds strictly to 127.0.0.1 (never exposed to LAN or public preview hosts) and emits all
-// AVN-04 / CFW-10 security headers plus X-Robots-Tag: noindex, nofollow on every response.
+// Binds strictly to 127.0.0.1 (never exposed to LAN or public preview hosts) and emits exact
+// skycake-site /viewer/* security headers plus X-Robots-Tag: noindex, nofollow on every response.
 // Default mode compiles app/main.ts in memory via esbuild (0 MB www/ copy on disk).
 // Pass --www to serve an existing www/ directory instead.
 import { build } from "esbuild";
@@ -52,10 +52,10 @@ const CONTOUR_SPECS = {
 };
 
 export const VIEWER_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https://skycake-plates.pages.dev; connect-src 'self' data: blob: https://skycake-charts.pages.dev https://skycake-alaska.pages.dev https://skycake-tac.pages.dev https://skycake-ifr.pages.dev https://tiles.arcgis.com; worker-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob: https://skycake-plates.pages.dev; connect-src 'self' data: blob: https://skycake-charts.pages.dev https://skycake-alaska.pages.dev https://skycake-tac.pages.dev https://skycake-ifr.pages.dev https://tiles.arcgis.com; font-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /**
- * Security headers matching skycake-site /viewer/* (AVN-04 / CFW-10) plus X-Robots-Tag: noindex, nofollow.
+ * Security headers matching skycake-site /viewer/* 1:1 plus X-Robots-Tag: noindex, nofollow.
  */
 export function previewHeaders(pathname = "/") {
   const clean = typeof pathname === "string" ? pathname.split("?")[0] : "/";
@@ -64,8 +64,8 @@ export function previewHeaders(pathname = "/") {
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
-    "Referrer-Policy": "strict-origin-when-cross-origin",
-    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
     "Content-Security-Policy": VIEWER_CSP,
   };
   if (clean === "/" || clean === "/index.html" || clean === "/main.js" || clean === "/sw.js") {

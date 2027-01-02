@@ -1,5 +1,5 @@
 // A question: what it asks, how an answer is scored, and the scenes it shows. Pure; card.ts draws it.
-import { LEGACY_AREA_IDS, type AirspaceFile } from "./airspace.js";
+import { LEGACY_AREA_IDS, resolveAreaId, type AirspaceFile } from "./airspace.js";
 import { nm } from "./cifp.js";
 import type { Procedure } from "./procedure.js";
 import type { AreaRef, Scene, Target } from "./scene.js";
@@ -30,6 +30,8 @@ export const locator = (data: Pick<AirspaceFile, "airports" | "waypoints">, proc
 };
 
 const FIND_NM = 1.5;
+const CANONICAL_LEGACY_IDS: ReadonlySet<string> = new Set(Object.values(LEGACY_AREA_IDS));
+const normalizeAreaId = (id: string) => resolveAreaId(id, CANONICAL_LEGACY_IDS);
 
 /** A malformed question (one validateQuiz would reject) scores false with a warning: the quiz goes on. */
 export function score(q: Question, a: Answer, locate: Locate): boolean {
@@ -38,8 +40,10 @@ export function score(q: Question, a: Answer, locate: Locate): boolean {
     if ("number" in q) return "number" in a && Math.abs(a.number - q.number.answer) <= q.number.tolerance;
     if (!("area" in a)) return false;
     if ("area" in q.answer) {
-      const matches = (expected: string) => a.area === expected || (a.area !== null && Object.hasOwn(LEGACY_AREA_IDS, expected) && LEGACY_AREA_IDS[expected] === a.area);
-      return matches(q.answer.area) || (a.area !== null && !!q.also?.some(matches));
+      if (a.area === null) return false;
+      const tapped = normalizeAreaId(a.area);
+      const matches = (expected: string) => tapped === normalizeAreaId(expected);
+      return matches(q.answer.area) || !!q.also?.some(matches);
     }
     const p = locate(q.answer);
     return !!(p && a.at && nm(p[0], p[1], a.at[0], a.at[1]) <= FIND_NM);

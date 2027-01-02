@@ -193,7 +193,8 @@ test("validateWalkthrough and validateQuiz resolve all 15 legacy Alaska offshore
   };
   assert.deepEqual(await validateQuiz(quiz, alaska, emptyProcs, "alaska"), []);
 
-  // Verify find scoring accepts tapping the canonical ID e-control-1234l for legacy answer efloor-control-1234l-sfc-180.
+  // Verify bidirectional find scoring across legacy/canonical answer, tap, and mixed `also` entries:
+  // (a) legacy answer + canonical tap
   assert.equal(
     score(
       { type: "find", prompt: "Tap Control 1234L surface Class E.", answer: { area: "efloor-control-1234l-sfc-180" } },
@@ -202,6 +203,27 @@ test("validateWalkthrough and validateQuiz resolve all 15 legacy Alaska offshore
     ),
     true,
   );
+  // (b) canonical answer + legacy tap
+  assert.equal(
+    score(
+      { type: "find", prompt: "Tap Control 1234L surface Class E.", answer: { area: "e-control-1234l" } },
+      { area: "efloor-control-1234l-sfc-180", at: [55, -160] },
+      () => null,
+    ),
+    true,
+  );
+  // (c) mixed legacy/canonical `also` entries (both tap directions)
+  const mixedAlsoQ = {
+    type: "find" as const,
+    prompt: "Tap any listed Alaska area.",
+    answer: { area: "e-anchorage-class-e" },
+    also: ["efloor-control-1234l-sfc-180", "efloor-control-1487l-7-180"],
+  };
+  assert.equal(score(mixedAlsoQ, { area: "e-control-1234l", at: [55, -160] }, () => null), true);
+  assert.equal(score(mixedAlsoQ, { area: "e700-control-1487l", at: [55, -160] }, () => null), true);
+  assert.equal(score(mixedAlsoQ, { area: "efloor-control-1487l-7-180", at: [55, -160] }, () => null), true);
+  assert.equal(score(mixedAlsoQ, { area: "e-unrelated-area", at: [55, -160] }, () => null), false);
+  assert.equal(score(mixedAlsoQ, { area: null, at: [55, -160] }, () => null), false);
 
   // Verify non-tappable legacy IDs (E700/EFLOOR) still report as untappable in find answers instead of silently passing.
   const untappableQuiz: Quiz = {

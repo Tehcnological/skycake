@@ -7,7 +7,7 @@ import { FT_PER_NM } from "./geodesic.js";
 import { insetsIn } from "./insets.js";
 import type { Projection } from "./projection.js";
 import type { Terrain } from "./terrain.js";
-import { closeImageSource, isValidImageSource } from "./texture.js";
+import { closeImageSource, isValidImageSource, uploadTextureSafe } from "./texture.js";
 import { box, choose, key, latAt, tileSize, type Slot, type Tile } from "./tiles.js";
 
 const FAA = "https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services";
@@ -323,26 +323,25 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
       m.map = none;
     }
     if (image) {
-      t.image = image;
       const texture = new THREE.Texture(image);
       texture.flipY = false;
       texture.colorSpace = THREE.SRGBColorSpace;
       texture.anisotropy = 4;
-      texture.needsUpdate = true;
-      texture.onUpdate = () => {
-        if (gl.isContextLost()) return;
-        const err = gl.getError();
-        if (err !== gl.NO_ERROR) {
-          console.warn(`skycake: tile texture upload GL error ${err} for ${key(t.tile)}, scheduling retry`);
-          texture.dispose();
-          m.map = none;
-          t.paper = true;
-          t.wait = performance.now() + RETRY;
-          o.changed();
+      // Drain preexisting gl.getError() (bounded 16-iteration loop in uploadTextureSafe) before
+      // uploading and checking GL errors so unrelated prior errors cannot spuriously trigger retries.
+      const uploaded = uploadTextureSafe(renderer, texture);
+      closeImageSource(image);
+      if (!uploaded.ok) {
+        if (uploaded.reason === "gl-error") {
+          console.warn(`skycake: tile texture upload GL error ${uploaded.glError} for ${key(t.tile)}, scheduling retry`);
         }
-        closeImageSource(image);
-        if (t.image === image) t.image = undefined;
-      };
+        texture.dispose();
+        m.map = none;
+        t.paper = true;
+        t.wait = performance.now() + RETRY;
+        o.changed();
+        return;
+      }
       m.map = texture;
     }
     if (t.mesh) {
@@ -541,6 +540,7 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
       for (const a of arrived) a.image?.close();
       fadeMap.dispose();
       coast.dispose();
+      if (typeof ImageBitmap !== "undefined" && coast.image instanceof ImageBitmap) coast.image.close();
       sheet.dispose();
       beneath.material.dispose();
       world.remove(beneath);

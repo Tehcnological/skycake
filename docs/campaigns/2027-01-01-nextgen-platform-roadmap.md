@@ -92,7 +92,7 @@ Live interface coordination with the concurrent OpenFlightNav Next-Generation (`
 ### 2.4 SightLine Cache & Compatibility Contract
 
 - **Verified compatibility:** `12/12` tests in SightLine's `experiments/phase5/04-openflightnav-context/test_ofn_adapter.py` pass unchanged against Schema v2 SQLite databases under both SightLine's `v0.1.0` wheel and the upgraded `v2` SDK.
-- **Schema-version-aware tile cache (`ofn_tile_cache.v3`):** SightLine bumped `CACHE_SCHEMA_VERSION` from `ofn_tile_cache.v2` to `ofn_tile_cache.v3` in `ofn_context_adapter.py` so stale v0.1.0 `is_missed_approach` flags cached under `B:\sightline-work\phase5\cache\ofn\` cannot silently coexist with live Schema v2 queries. Any future schema minor/major bump must likewise include `db.schema_version` in the cache key.
+- **Schema-version-aware tile cache (`ofn_tile_cache.v3`):** SightLine bumped `CACHE_SCHEMA_VERSION` from `ofn_tile_cache.v2` to `ofn_tile_cache.v3` in `ofn_context_adapter.py` so stale v0.1.0 `is_missed_approach` flags in its local OFN tile cache cannot silently coexist with live Schema v2 queries. Any future schema minor/major bump must likewise include `db.schema_version` in the cache key.
 - **No cross-repo coupling:** SightLine continues to call only OpenFlightNav's published APIs (`NavDatabase`, `SightLineAdapter`, `build_context_graph`, `get_procedure_geometries`, `nearby_procedure_geometries`, `get_localizers`), and never imports SkyCake runtime modules or `gt_offline_*` labels.
 
 ### 2.5 `skycake-site` Deployment & CSP Contract

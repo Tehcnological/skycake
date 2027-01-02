@@ -1772,6 +1772,10 @@ function parseCsvRows(csvText) {
             field += ch;
         }
     }
+    // Guard against an unclosed trailing quote: drop the unterminated record instead of silently
+    // swallowing malformed multi-line CSV input.
+    if (inQuotes)
+        return rows;
     row.push(field);
     if (row.some((cell) => cell.trim().length > 0))
         rows.push(row);
