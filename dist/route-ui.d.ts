@@ -50,7 +50,9 @@ export type RoutePlannerHandle = {
     setPlan(next: RoutePlan): void;
     clearRoute(): void;
     startWalkthrough(): void;
-    stopWalkthrough(): void;
+    stopWalkthrough(opts?: {
+        reopenRoute?: boolean;
+    }): void;
     destroy(): void;
 };
 /**

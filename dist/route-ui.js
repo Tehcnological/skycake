@@ -473,6 +473,7 @@ export function createRoutePlanner(c, callbacks = {}) {
     let wtRaf = null;
     let wtLastNow = 0;
     let wtReturnToPanel = true;
+    let wtKeyAbort = null;
     // Restore initialRoute (?route=) if valid, else fall back to saved offline draft for this area.
     if (callbacks.initialRoute && callbacks.initialRoute.points.length > 0) {
         plan = normalizeIncomingPlan(callbacks.initialRoute);
@@ -1510,20 +1511,39 @@ export function createRoutePlanner(c, callbacks = {}) {
         }
         fig.classList.add("sc-route-wt");
         walkthroughBar.hidden = false;
+        if (wtKeyAbort) {
+            wtKeyAbort.abort();
+            wtKeyAbort = null;
+        }
+        wtKeyAbort = new AbortController();
+        if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+            window.addEventListener("keydown", (e) => {
+                if (e.key === "Escape" && wtActive) {
+                    e.preventDefault?.();
+                    e.stopPropagation?.();
+                    stopWalkthrough();
+                }
+            }, { signal: wtKeyAbort.signal });
+        }
         callbacks.onWalkthroughChange?.(true);
         sync3DScene();
         renderWalkthroughStep(0);
+        wtPlayBtn.focus();
         wtLastNow = performance.now();
         if (wtRaf !== null)
             cancelAnimationFrame(wtRaf);
         wtRaf = requestAnimationFrame(tickWalkthrough);
         announce(`Started route walkthrough with ${wtSteps.length} legs.`);
     }
-    function stopWalkthrough() {
+    function stopWalkthrough(opts = {}) {
         if (!wtActive)
             return;
         wtActive = false;
         wtPlaying = false;
+        if (wtKeyAbort) {
+            wtKeyAbort.abort();
+            wtKeyAbort = null;
+        }
         if (wtRaf !== null) {
             cancelAnimationFrame(wtRaf);
             wtRaf = null;
@@ -1532,7 +1552,8 @@ export function createRoutePlanner(c, callbacks = {}) {
         walkthroughBar.hidden = true;
         fig.classList.remove("sc-route-wt");
         callbacks.onWalkthroughChange?.(false);
-        if (wtReturnToPanel && !destroyed) {
+        const shouldReopen = opts.reopenRoute ?? wtReturnToPanel;
+        if (shouldReopen && !destroyed) {
             setOpen(true);
         }
         else if (!destroyed) {
@@ -1568,8 +1589,7 @@ export function createRoutePlanner(c, callbacks = {}) {
         if (destroyed)
             return;
         if (wtActive && next) {
-            wtReturnToPanel = false;
-            stopWalkthrough();
+            stopWalkthrough({ reopenRoute: false });
         }
         if (open === next && panel.hidden === !next)
             return;
@@ -1593,7 +1613,7 @@ export function createRoutePlanner(c, callbacks = {}) {
         joinTicket++;
         setAddPointMode(false);
         if (wtActive)
-            stopWalkthrough();
+            stopWalkthrough({ reopenRoute: false });
         plan = {
             ...plan,
             points: [],
@@ -1632,6 +1652,10 @@ export function createRoutePlanner(c, callbacks = {}) {
         joinTicket++;
         if (statusTimer)
             clearTimeout(statusTimer);
+        if (wtKeyAbort) {
+            wtKeyAbort.abort();
+            wtKeyAbort = null;
+        }
         if (wtRaf !== null)
             cancelAnimationFrame(wtRaf);
         wtRaf = null;

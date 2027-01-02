@@ -70,8 +70,13 @@ class FakeEventTarget {
     const idx = this.listeners.findIndex((l) => l.type === type && l.fn === fn);
     if (idx >= 0) this.listeners.splice(idx, 1);
   }
-  dispatchEvent(e: Event | { type: string; preventDefault?: () => void }): boolean {
-    const ev = e as Event;
+  dispatchEvent(e: Event | { type: string; bubbles?: boolean; preventDefault?: () => void; stopPropagation?: () => void }): boolean {
+    const ev = e as Event & { _scStopped?: boolean };
+    const origStop = ev.stopPropagation?.bind(ev);
+    ev.stopPropagation = () => {
+      ev._scStopped = true;
+      origStop?.();
+    };
     for (const l of [...this.listeners]) {
       if (l.type !== ev.type) continue;
       if (typeof l.fn === "function") l.fn(ev);
@@ -201,7 +206,27 @@ class FakeElement extends FakeEventTarget {
     for (const c of this.children) if (c instanceof FakeElement && c.contains(node)) return true;
     return false;
   }
-  focus() {}
+  focus() {
+    const doc = (globalThis as Record<string, unknown>).document as FakeDocument | undefined;
+    if (doc) doc.activeElement = this;
+  }
+  override dispatchEvent(
+    e: Event | { type: string; bubbles?: boolean; preventDefault?: () => void; stopPropagation?: () => void },
+  ): boolean {
+    super.dispatchEvent(e);
+    const ev = e as Event & { bubbles?: boolean; _scStopped?: boolean };
+    if (ev.bubbles && !ev._scStopped) {
+      if (this.parent) {
+        this.parent.dispatchEvent(ev);
+      } else {
+        const doc = (globalThis as Record<string, unknown>).document as FakeDocument | undefined;
+        if (doc && this === doc.documentElement) {
+          doc.dispatchEvent(ev);
+        }
+      }
+    }
+    return true;
+  }
   click() {
     this.dispatchEvent({ type: "click", preventDefault() {} });
   }
@@ -210,15 +235,41 @@ class FakeElement extends FakeEventTarget {
   }
 }
 
+class FakeWindow extends FakeEventTarget {}
+
 class FakeDocument extends FakeEventTarget {
   documentElement = new FakeElement("html");
+  body = new FakeElement("body");
   activeElement: FakeElement | null = null;
   fullscreenElement: FakeElement | null = null;
+  constructor() {
+    super();
+    this.documentElement.append(this.body);
+  }
+  override dispatchEvent(
+    e: Event | { type: string; bubbles?: boolean; preventDefault?: () => void; stopPropagation?: () => void },
+  ): boolean {
+    super.dispatchEvent(e);
+    const ev = e as Event & { bubbles?: boolean; _scStopped?: boolean };
+    if (ev.bubbles && !ev._scStopped) {
+      const win = (globalThis as Record<string, unknown>).window as FakeWindow | undefined;
+      if (win) win.dispatchEvent(ev);
+    }
+    return true;
+  }
   createElement(tag: string) {
     return new FakeElement(tag);
   }
   createElementNS(_ns: string, tag: string) {
     return new FakeElement(tag);
+  }
+}
+
+class FakeKeyboardEvent extends Event {
+  readonly key: string;
+  constructor(type: string, init: { key?: string; bubbles?: boolean; cancelable?: boolean } = {}) {
+    super(type, { bubbles: init.bubbles ?? false, cancelable: init.cancelable ?? true });
+    this.key = init.key ?? "";
   }
 }
 
@@ -382,13 +433,20 @@ function makeMockView() {
   };
 }
 
-async function withFakeDomAsync<T>(fn: (doc: FakeDocument) => Promise<T>): Promise<T> {
+async function withFakeDomAsync<T>(fn: (doc: FakeDocument, win: FakeWindow) => Promise<T>): Promise<T> {
   const prevDocument = (globalThis as Record<string, unknown>).document;
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevKeyboardEvent = (globalThis as Record<string, unknown>).KeyboardEvent;
   const prevMatchMedia = (globalThis as Record<string, unknown>).matchMedia;
   const prevLocation = (globalThis as Record<string, unknown>).location;
   const prevResizeObserver = (globalThis as Record<string, unknown>).ResizeObserver;
   const doc = new FakeDocument();
+  const win = new FakeWindow();
   (globalThis as Record<string, unknown>).document = doc;
+  (globalThis as Record<string, unknown>).window = win;
+  if (typeof prevKeyboardEvent === "undefined") {
+    (globalThis as Record<string, unknown>).KeyboardEvent = FakeKeyboardEvent;
+  }
   (globalThis as Record<string, unknown>).matchMedia = () => Object.assign(new FakeEventTarget(), { matches: false });
   (globalThis as Record<string, unknown>).location = { href: "https://skycake.app/viewer/?area=phoenix" };
   (globalThis as Record<string, unknown>).ResizeObserver = class {
@@ -396,22 +454,31 @@ async function withFakeDomAsync<T>(fn: (doc: FakeDocument) => Promise<T>): Promi
     disconnect() {}
   };
   try {
-    return await fn(doc);
+    return await fn(doc, win);
   } finally {
     (globalThis as Record<string, unknown>).document = prevDocument;
+    (globalThis as Record<string, unknown>).window = prevWindow;
+    (globalThis as Record<string, unknown>).KeyboardEvent = prevKeyboardEvent;
     (globalThis as Record<string, unknown>).matchMedia = prevMatchMedia;
     (globalThis as Record<string, unknown>).location = prevLocation;
     (globalThis as Record<string, unknown>).ResizeObserver = prevResizeObserver;
   }
 }
 
-function withFakeDom<T>(fn: (doc: FakeDocument) => T): T {
+function withFakeDom<T>(fn: (doc: FakeDocument, win: FakeWindow) => T): T {
   const prevDocument = (globalThis as Record<string, unknown>).document;
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevKeyboardEvent = (globalThis as Record<string, unknown>).KeyboardEvent;
   const prevMatchMedia = (globalThis as Record<string, unknown>).matchMedia;
   const prevLocation = (globalThis as Record<string, unknown>).location;
   const prevResizeObserver = (globalThis as Record<string, unknown>).ResizeObserver;
   const doc = new FakeDocument();
+  const win = new FakeWindow();
   (globalThis as Record<string, unknown>).document = doc;
+  (globalThis as Record<string, unknown>).window = win;
+  if (typeof prevKeyboardEvent === "undefined") {
+    (globalThis as Record<string, unknown>).KeyboardEvent = FakeKeyboardEvent;
+  }
   (globalThis as Record<string, unknown>).matchMedia = () => Object.assign(new FakeEventTarget(), { matches: false });
   (globalThis as Record<string, unknown>).location = { href: "https://skycake.app/viewer/?area=phoenix" };
   (globalThis as Record<string, unknown>).ResizeObserver = class {
@@ -419,9 +486,11 @@ function withFakeDom<T>(fn: (doc: FakeDocument) => T): T {
     disconnect() {}
   };
   try {
-    return fn(doc);
+    return fn(doc, win);
   } finally {
     (globalThis as Record<string, unknown>).document = prevDocument;
+    (globalThis as Record<string, unknown>).window = prevWindow;
+    (globalThis as Record<string, unknown>).KeyboardEvent = prevKeyboardEvent;
     (globalThis as Record<string, unknown>).matchMedia = prevMatchMedia;
     (globalThis as Record<string, unknown>).location = prevLocation;
     (globalThis as Record<string, unknown>).ResizeObserver = prevResizeObserver;
@@ -897,21 +966,28 @@ test("M-1: Route walkthrough synchronizes open/sc-open-route/aria-pressed, preve
       assert.equal(routeTab.getAttribute("aria-pressed"), "false");
       assert.equal(routeRail.getAttribute("aria-pressed"), "false");
 
-      // Open Airspace sheet during walkthrough, then press Escape: exits walkthrough, restores Route panel, closes Airspace sheet (zero overlap!).
-      airspaceTab.click();
-      assert.equal(fig.classList.contains("sc-open-kinds"), true);
+      // Pressing Escape during walkthrough exits cleanly and restores Route panel state.
       fig.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} } as unknown as Event);
       assert.equal(fig.classList.contains("sc-route-wt"), false);
       assert.equal(fig.classList.contains("sc-open-route"), true);
-      assert.equal(fig.classList.contains("sc-open-kinds"), false, "exiting walkthrough must not leave Airspace sheet overlapping Route panel");
       assert.equal(routeTab.getAttribute("aria-pressed"), "true");
       assert.equal(routeRail.getAttribute("aria-pressed"), "true");
-      assert.equal(airspaceTab.getAttribute("aria-pressed"), "false");
 
-      // Second Escape closes the restored Route panel cleanly.
-      fig.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} } as unknown as Event);
+      // Re-enter walkthrough, then open Airspace sheet: walkthrough stops cleanly with zero overlap!
+      flyBtn.click();
+      assert.equal(fig.classList.contains("sc-route-wt"), true);
+      airspaceTab.click();
+      assert.equal(fig.classList.contains("sc-route-wt"), false, "opening Airspace sheet must stop active route walkthrough");
+      assert.equal(fig.querySelector(".sc-rp-walkthrough")!.hidden, true, "walkthrough bar must hide when Airspace sheet opens");
+      assert.equal(fig.classList.contains("sc-open-kinds"), true);
       assert.equal(fig.classList.contains("sc-open-route"), false);
+      assert.equal(airspaceTab.getAttribute("aria-pressed"), "true");
       assert.equal(routeTab.getAttribute("aria-pressed"), "false");
+
+      // Escape closes the Airspace sheet cleanly.
+      fig.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} } as unknown as Event);
+      assert.equal(fig.classList.contains("sc-open-kinds"), false);
+      assert.equal(airspaceTab.getAttribute("aria-pressed"), "false");
     } finally {
       ac.abort();
       globalThis.requestAnimationFrame = prevRaf;
@@ -1139,5 +1215,169 @@ test("RP3a-01 & RP3a-04: SVG X-axis edge anchors prevent right-edge clipping and
     assert.ok(xLabels.length >= 2);
     assert.equal(xLabels[0].getAttribute("text-anchor"), "start");
     assert.equal(xLabels[xLabels.length - 1].getAttribute("text-anchor"), "end");
+  });
+});
+
+test("RP4b-02: Clicking Fly route focuses walkthrough bar and Escape on document.body/window exits cleanly with zero leaked listeners", async () => {
+  await withFakeDomAsync(async (doc, win) => {
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCancel = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = () => 1;
+    globalThis.cancelAnimationFrame = () => {};
+    const fig = new FakeElement("figure");
+    doc.body.append(fig);
+    const mock = makeMockView();
+    const plan: RoutePlan = {
+      points: [
+        { id: "KPHX", name: "Phoenix Sky Harbor", lat: 33.434, lon: -112.012, kind: "airport", elevFt: 1135 },
+        { id: "KPRC", name: "Prescott Regional", lat: 34.654, lon: -112.419, kind: "airport", elevFt: 5045 },
+      ],
+      rules: "vfr",
+      cruiseFt: 7500,
+      tasKt: 115,
+      windDirDeg: 0,
+      windKt: 0,
+      gph: 8.5,
+    };
+
+    const planner = createRoutePlanner(
+      {
+        fig: fig as unknown as HTMLElement,
+        view: mock.view,
+        data: sampleAreaData(),
+        first: {},
+        airport: null,
+        labels: LABELS,
+        url: (p) => p,
+        procedures: async () => [],
+        startScale: 1,
+        a11y: false,
+      },
+      { storage: memoryStorage(), initialRoute: plan },
+    );
+
+    try {
+      fig.append(
+        planner.panel as unknown as FakeElement,
+        planner.pickBanner as unknown as FakeElement,
+        planner.walkthroughBar as unknown as FakeElement,
+      );
+      planner.setOpen(true);
+      const panelEl = planner.panel as unknown as FakeElement;
+      const wtBar = planner.walkthroughBar as unknown as FakeElement;
+      const flyBtn = panelEl.querySelectorAll(".sc-rp-btn").find((b) => b.textContent === "Fly route")!;
+      assert.ok(flyBtn);
+      assert.equal(win.listeners.length, 0);
+
+      // Click "Fly route" -> hides Route panel, unhides walkthrough bar, moves focus into walkthrough bar, attaches scoped window listener.
+      flyBtn.click();
+      assert.equal(planner.isWalkthroughActive(), true);
+      assert.equal(planner.isOpen(), false);
+      assert.equal(wtBar.hidden, false);
+      assert.ok(doc.activeElement && wtBar.contains(doc.activeElement), "focus must move into visible walkthrough bar");
+      assert.equal(win.listeners.filter((l) => l.type === "keydown").length, 1, "scoped window keydown listener must be attached");
+
+      // Simulate focus dropping to document.body and pressing Escape -> bubbles to window and exits walkthrough cleanly!
+      doc.body.focus();
+      const escEv = new KeyboardEvent("keydown", { key: "Escape", bubbles: true });
+      doc.body.dispatchEvent(escEv);
+
+      assert.equal(planner.isWalkthroughActive(), false, "Escape on document.body must exit walkthrough");
+      assert.equal(wtBar.hidden, true);
+      assert.equal(planner.isOpen(), true, "exiting walkthrough via Escape must restore Route panel");
+      assert.equal(mock.flyLines[mock.flyLines.length - 1], null);
+      assert.equal(win.listeners.filter((l) => l.type === "keydown").length, 0, "scoped window keydown listener must be cleaned up on exit");
+
+      // Start walkthrough again and destroy() -> zero leaked window listeners.
+      flyBtn.click();
+      assert.equal(win.listeners.filter((l) => l.type === "keydown").length, 1);
+      planner.destroy();
+      assert.equal(win.listeners.filter((l) => l.type === "keydown").length, 0, "destroy() must abort scoped window keydown listener");
+    } finally {
+      globalThis.requestAnimationFrame = prevRaf;
+      globalThis.cancelAnimationFrame = prevCancel;
+    }
+  });
+});
+
+test("RP4b-03: Opening View or Procedures phone sheet while route walkthrough is active stops walkthrough cleanly with zero overlap", async () => {
+  await withFakeDomAsync(async (doc, win) => {
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCancel = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = () => 1;
+    globalThis.cancelAnimationFrame = () => {};
+    const fig = new FakeElement("figure");
+    const viewEl = new FakeElement("div");
+    viewEl.className = "view";
+    fig.append(viewEl);
+    doc.body.append(fig);
+    const mock = makeMockView();
+    const ac = new AbortController();
+
+    const plan: RoutePlan = {
+      points: [
+        { id: "KPHX", name: "Phoenix Sky Harbor", lat: 33.434, lon: -112.012, kind: "airport", elevFt: 1135 },
+        { id: "KPRC", name: "Prescott Regional", lat: 34.654, lon: -112.419, kind: "airport", elevFt: 5045 },
+      ],
+      rules: "vfr",
+      cruiseFt: 7500,
+      tasKt: 115,
+      windDirDeg: 0,
+      windKt: 0,
+      gph: 8.5,
+    };
+
+    try {
+      await freeRoam({
+        fig: fig as unknown as HTMLElement,
+        view: mock.view,
+        data: sampleAreaData(),
+        first: {},
+        airport: null,
+        labels: LABELS,
+        url: (p) => p,
+        procedures: async () => [],
+        startScale: 1,
+        a11y: false,
+        signal: ac.signal,
+        initialRoute: plan,
+      });
+
+      const viewTab = fig.querySelectorAll(".sc-tab").find((b) => b.textContent.trim() === LABELS.viewTab)!;
+      const procTab = fig.querySelectorAll(".sc-tab").find((b) => b.textContent.trim() === LABELS.procedureTab)!;
+      const routeTab = fig.querySelectorAll(".sc-tab").find((b) => b.textContent.trim() === LABELS.routeTab)!;
+      const wtBar = fig.querySelector(".sc-rp-walkthrough")!;
+      const flyBtn = fig.querySelectorAll(".sc-rp-btn").find((b) => b.textContent === "Fly route")!;
+
+      // Start walkthrough, then tap View tab -> stops walkthrough, hides .sc-rp-walkthrough, opens .sc-vs with zero overlap.
+      flyBtn.click();
+      assert.equal(fig.classList.contains("sc-route-wt"), true);
+      assert.equal(wtBar.hidden, false);
+
+      viewTab.click();
+      assert.equal(fig.classList.contains("sc-open-view"), true, "View sheet must open");
+      assert.equal(fig.classList.contains("sc-route-wt"), false, "opening View sheet must exit active route walkthrough");
+      assert.equal(fig.classList.contains("sc-open-route"), false, "Route panel must not reopen over View sheet");
+      assert.equal(wtBar.hidden, true, ".sc-rp-walkthrough must be hidden so it never overlaps .sc-vs");
+      assert.equal(mock.flyLines[mock.flyLines.length - 1], null);
+      assert.equal(win.listeners.filter((l) => l.type === "keydown").length, 0);
+
+      // Re-open Route, start walkthrough again, then tap Procedures tab -> stops walkthrough cleanly as well.
+      routeTab.click();
+      assert.equal(fig.classList.contains("sc-open-route"), true);
+      flyBtn.click();
+      assert.equal(fig.classList.contains("sc-route-wt"), true);
+      assert.equal(wtBar.hidden, false);
+
+      procTab.click();
+      assert.equal(fig.classList.contains("sc-open-find"), true, "Procedures search sheet must open");
+      assert.equal(fig.classList.contains("sc-route-wt"), false, "opening Procedures must exit active route walkthrough");
+      assert.equal(wtBar.hidden, true, ".sc-rp-walkthrough must hide when Procedures opens");
+      assert.equal(win.listeners.filter((l) => l.type === "keydown").length, 0);
+    } finally {
+      ac.abort();
+      globalThis.requestAnimationFrame = prevRaf;
+      globalThis.cancelAnimationFrame = prevCancel;
+    }
   });
 });

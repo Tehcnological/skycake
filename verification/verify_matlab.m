@@ -58,10 +58,12 @@ for rname = {'phoenix', 'denver'}
 end
 fprintf('Airway legs verified (Phoenix+Denver): %d legs, max WGS84 geodesic span=%.2f NM\n', legCount, legMaxNm);
 
-% 4. DEM vs CIFP airport elevation residuals across all 17 regions (decoding lossless SCD1 in MATLAB via Java GZIPInputStream)
+% 4. DEM vs airport elevation residuals across all 17 regions (decoding lossless SCD1 in MATLAB)
 dataDir = fullfile(repoRoot, 'data');
 dirs = dir(dataDir);
 allRes = [];
+surfaceRes = [];
+otherRes = [];
 for k = 1:numel(dirs)
     if ~dirs(k).isdir || startsWith(dirs(k).name, '.'), continue; end
     jpath = fullfile(dataDir, dirs(k).name, 'area.json');
@@ -72,16 +74,31 @@ for k = 1:numel(dirs)
     apts = ad.airports; if ~iscell(apts), apts = num2cell(apts); end
     b = ad.bounds; [ny, nx] = size(grid);
     for m = 1:numel(apts)
-        fi = max(0, min(nx - 1, ((apts{m}.lon - b.w) / (b.e - b.w)) * (nx - 1)));
-        fj = max(0, min(ny - 1, ((b.n - apts{m}.lat) / (b.n - b.s)) * (ny - 1)));
+        ap = apts{m};
+        fi = max(0, min(nx - 1, ((ap.lon - b.w) / (b.e - b.w)) * (nx - 1)));
+        fj = max(0, min(ny - 1, ((b.n - ap.lat) / (b.n - b.s)) * (ny - 1)));
         ii = min(floor(fi), nx - 2) + 1; jj = min(floor(fj), ny - 2) + 1;
         aa = fi - (ii - 1); cc = fj - (jj - 1);
         est = (double(grid(jj, ii))*(1-aa) + double(grid(jj, ii+1))*aa)*(1-cc) + ...
               (double(grid(jj+1, ii))*(1-aa) + double(grid(jj+1, ii+1))*aa)*cc;
-        allRes(end+1) = est - apts{m}.elev; %#ok<SAGROW>
+        res = est - ap.elev;
+        allRes(end+1) = res; %#ok<SAGROW>
+        isSurfacePublic = (~isfield(ap, 'facility') || isempty(ap.facility) || strcmp(ap.facility, 'airport')) && ...
+                          (~isfield(ap, 'use') || isempty(ap.use) || strcmp(ap.use, 'public'));
+        if isSurfacePublic
+            surfaceRes(end+1) = res; %#ok<SAGROW>
+        else
+            otherRes(end+1) = res; %#ok<SAGROW>
+        end
     end
 end
-fprintf('DEM vs CIFP airports (%d total): RMSE=%.2f ft, median_abs=%.2f ft, IQR=%.2f ft, P95=%.2f ft\n', ...
+fprintf('DEM vs surface public/CIFP airports (%d total): RMSE=%.2f ft, median_abs=%.2f ft, IQR=%.2f ft, P95=%.2f ft\n', ...
+    numel(surfaceRes), sqrt(mean(surfaceRes.^2)), median(abs(surfaceRes)), iqr(surfaceRes), prctile(abs(surfaceRes), 95));
+if ~isempty(otherRes)
+    fprintf('DEM vs heliports/private/other NASR facilities (%d total, incl. rooftop pads): RMSE=%.2f ft, median_abs=%.2f ft, IQR=%.2f ft, P95=%.2f ft\n', ...
+        numel(otherRes), sqrt(mean(otherRes.^2)), median(abs(otherRes)), iqr(otherRes), prctile(abs(otherRes), 95));
+end
+fprintf('DEM vs all landing facilities (%d total): RMSE=%.2f ft, median_abs=%.2f ft, IQR=%.2f ft, P95=%.2f ft\n', ...
     numel(allRes), sqrt(mean(allRes.^2)), median(abs(allRes)), iqr(allRes), prctile(abs(allRes), 95));
 
 % 5. Geoid undulation audit (Aerospace / Mapping Toolbox EGM96) across key SkyCake airports
@@ -118,7 +135,8 @@ fprintf('MATLAB reckon(Shemya, 5NM, 100deg) = [%.8f, %.8f] (west-ext %.8f)\n', s
 
 assert(max(errs_ft) < 15.0, 'DCA 60 NM radial error exceeded 15 ft!');
 assert(max(derrs_ft) < 15.0, 'Disneyland 3 NM radial error exceeded 15 ft!');
-assert(sqrt(mean(allRes.^2)) < 40.0, 'DEM vs CIFP RMSE unexpectedly exceeded 40 ft!');
+assert(~isempty(surfaceRes) && sqrt(mean(surfaceRes.^2)) < 40.0, ...
+    'DEM vs surface public/CIFP airport RMSE unexpectedly exceeded 40 ft!');
 fprintf('MATLAB verification PASSED.\n');
 
 function raw = fileread_bytes(p)

@@ -304,6 +304,9 @@ export function freeRoam(c) {
     fig.querySelector(".view").append(padEl);
     fig.append(tabBar);
     const sheet = (name) => {
+        if (name !== "route" && routePlanner.isWalkthroughActive()) {
+            routePlanner.stopWalkthrough({ reopenRoute: false });
+        }
         fig.classList.toggle("sc-open-kinds", name === "kinds");
         fig.classList.toggle("sc-open-view", name === "view");
         fig.classList.toggle("sc-open-inview", name === "inview");
@@ -406,6 +409,9 @@ export function freeRoam(c) {
     // The plate panel's buttons.
     const togglePlate = () => {
         warmIfr();
+        if (plates.mode() === null && routePlanner.isWalkthroughActive()) {
+            routePlanner.stopWalkthrough({ reopenRoute: false });
+        }
         plates.set(plates.mode() === null ? "split" : null);
     };
     plateButton.addEventListener("click", togglePlate);
