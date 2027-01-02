@@ -32,6 +32,7 @@ import { fromUrl } from "geotiff";
 import polygonClipping, { type MultiPolygon as PcMultiPoly, type Polygon as PcPoly, type Ring as PcRing } from "polygon-clipping";
 import sharp from "sharp";
 import simplify from "simplify-js";
+import { mergeNasrFacilities, parseNasrAptBaseCsv, parseNasrAptTxt, type Airport } from "../src/airport.js";
 import { TOP, areaIds, boundaryKind, circle, classKind, feet, inArea, suaKind, type AirspaceFile, type AltRef, type Area, type Bounds, type Kind, type Obstacles, type Ring } from "../src/airspace.js";
 import { decodeDem, encodeDem } from "../src/dem.js";
 import { encodeObstacles, type Obstacle } from "../src/obstacles.js";
@@ -39,7 +40,7 @@ import { parseAirways } from "../src/airway.js";
 import { cifpPositions } from "../src/cifp.js";
 import { boundsOf, fitLabels, frame, labelValue, northUp, readOutlines, snapLabels, squareUp, turn, type Glyph, type Label, type Stroke } from "../src/diagram.js";
 import type { Streamed } from "../src/fade.js";
-import { airportsOffMap, parseProcedures, type Airport } from "../src/procedure.js";
+import { airportsOffMap, parseProcedures } from "../src/procedure.js";
 import { BLOCK, FAR, FAR_PER_DEGREE, blockShape } from "../src/terrain.js";
 import { airportBlock, chartGroups, chartPages, chartRecords, diagramLink, noChart, pageFile, pageTurn, proceduresOn, type ChartEntry } from "../src/tpp.js";
 import { safeAirportJsonPath, writeAirportProcedures } from "./procedure-files.js";
@@ -739,6 +740,51 @@ async function cifp(): Promise<string> {
   const zip = unzipSync(await download(`https://aeronav.faa.gov/Upload_313-d/cifp/CIFP_${c[0].slice(2)}${c[1]}${c[2]}.zip`), { filter: (f) => f.name === "FAACIFP18" });
   return Buffer.from(zip.FAACIFP18).toString("latin1");
 }
+let nasrMemo: Promise<Airport[]> | null = null;
+/**
+ * Load all FAA NASR 28-day landing facilities (airports, heliports, seaplane bases, gliderports,
+ * ultralight parks, balloonports; public, private, military) from cached or downloaded NASR
+ * APT_BASE.csv (preferred) or legacy APT.txt. Default facility="airport" and use="public" are
+ * omitted on disk to keep area.json compact and 100% backward-compatible.
+ */
+function loadNasrFacilities(): Promise<Airport[]> {
+  if (nasrMemo) return nasrMemo;
+  nasrMemo = (async () => {
+    const cycleIso = cycleDate.toISOString().slice(0, 10);
+    const dir = join(ROOT, ".cache", "nasr", cycleIso);
+    const csvFile = join(dir, "APT_BASE.csv");
+    if (existsSync(csvFile)) {
+      return parseNasrAptBaseCsv(await readFile(csvFile, "utf8"));
+    }
+    const txtFile = join(dir, "APT.txt");
+    if (existsSync(txtFile)) {
+      return parseNasrAptTxt(await readFile(txtFile, "utf8"));
+    }
+    const csvZipUrl = `https://nfdc.faa.gov/webContent/28DaySub/extra/${cycleIso}_APT_CSV.zip`;
+    try {
+      const zip = unzipSync(await download(csvZipUrl, dir), {
+        filter: (f) => /(?:^|\/)APT_BASE\.csv$/i.test(f.name),
+      });
+      const entry = Object.values(zip)[0];
+      if (entry) return parseNasrAptBaseCsv(Buffer.from(entry).toString("utf8"));
+    } catch (err) {
+      console.warn(`skycake: NASR APT_BASE.csv unavailable (${String(err)}), trying legacy APT.txt`);
+    }
+    const txtZipUrl = `https://nfdc.faa.gov/webContent/28DaySub/28DaySubscription_Effective_${cycleIso}.zip`;
+    try {
+      const zip = unzipSync(await download(txtZipUrl, dir), {
+        filter: (f) => /(?:^|\/)APT\.txt$/i.test(f.name),
+      });
+      const entry = Object.values(zip)[0];
+      if (entry) return parseNasrAptTxt(Buffer.from(entry).toString("latin1"));
+    } catch (err) {
+      console.warn(`skycake: NASR APT.txt unavailable (${String(err)}), using CIFP procedure airports only`);
+    }
+    return [];
+  })();
+  return nasrMemo;
+}
+
 async function procedures() {
   const text = await cifp();
   const off = airportsOffMap(text, BOUNDS);
@@ -748,7 +794,13 @@ async function procedures() {
   // Ids become file names (procedures/<id>.json, charts/<id>.json); validate and enforce containment BEFORE writing.
   const { valid, rejected: odd } = await writeAirportProcedures(join(OUT, "procedures"), kept, procedures);
   if (odd.length) console.log(`left out, an id that cannot be a file name: ${odd.map((a) => JSON.stringify(a.id)).join(" ")}`);
-  return { airports: valid, ...parseAirways(text, BOUNDS) };
+  const nasrAll = await loadNasrFacilities();
+  const nasrInBounds = nasrAll.filter((f) => {
+    const lon = BOUNDS.w < -180 && f.lon > BOUNDS.e ? f.lon - 360 : f.lon;
+    return f.lat >= BOUNDS.s && f.lat <= BOUNDS.n && lon >= BOUNDS.w && lon <= BOUNDS.e;
+  });
+  const mergedAirports = nasrInBounds.length ? mergeNasrFacilities(valid, nasrInBounds) : valid;
+  return { airports: mergedAirports, ...parseAirways(text, BOUNDS) };
 }
 
 type Dtpp = { base: string; dir: string; meta: string };

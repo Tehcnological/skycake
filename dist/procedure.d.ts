@@ -1,4 +1,6 @@
+import type { Airport } from "./airport.js";
 import type { Bounds } from "./airspace.js";
+export type { Airport, FacilityFilter, FacilityKind, FacilityUse } from "./airport.js";
 export type Point = [lat: number, lon: number, ft: number];
 export type ProcType = "IAP" | "SID" | "STAR";
 /** Approaches: transition, final, missed. Departures and arrivals: transition, the common route, and vectors to or from the field. */
@@ -74,22 +76,6 @@ export type Procedure = {
     /** Structured metadata for conditional/aircraft-dependent legs in this procedure (additive Schema v2). */
     conditionalLegs?: ConditionalLeg[];
 };
-export type Airport = {
-    id: string;
-    name: string;
-    lat: number;
-    lon: number;
-    elev: number;
-    procedures: {
-        type: ProcType;
-        name: string;
-    }[];
-    diagram?: {
-        url: string;
-        bounds: Bounds;
-    }; /** The FAA's own PDF of it, where there is no picture to lay on the ground. */
-    diagramPdf?: string;
-};
 export type StyledPathPiece = {
     seg: Segment;
     pts: Point[];
@@ -162,4 +148,3 @@ export declare function parseProcedures(text: string, b: Bounds): {
  * cut, and rather than grow to fit it: in Florida each long approach reaches another airport, up to Gainesville.
  */
 export declare function airportsOffMap(text: string, b: Bounds): Set<string>;
-export {};

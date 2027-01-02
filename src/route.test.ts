@@ -7,11 +7,16 @@ import { along } from "./fly.js";
 import { geodesicInverse } from "./geodesic.js";
 import type { Procedure } from "./procedure.js";
 import {
+  DEFAULT_ROUTE_PERFORMANCE,
   DEFAULT_SAMPLE_STEP_NM,
+  ILLUSTRATIVE_CLIMB_LABEL,
   MAX_ROUTE_POINTS,
   MAX_ROUTE_SAMPLES,
+  PERFORMANCE_PRESETS,
+  buildIllustrativeSidClimb,
   buildRouteProfileGeometry,
   buildRouteWalkthroughSteps,
+  computeRouteNavlog,
   cruisingAltitudeNote,
   decodeRouteParam,
   encodeRouteParam,
@@ -19,11 +24,15 @@ import {
   parsePreferredRoutes,
   parseTypedRoute,
   planRoute,
+  profileRoute,
   resolvePoint,
   sampleRouteCrossings,
   sampleRouteProfile,
+  searchRoutePoints,
   windTriangle,
   type AirspaceCrossing,
+  type RouteLookupData,
+  type RoutePerformance,
   type RoutePlan,
   type RoutePoint,
 } from "./route.js";
@@ -343,7 +352,7 @@ test("link encoding round-trip and adversarial/malformed rejection", () => {
     "a".repeat(9000), // oversized string
     toBase64Url("just a string"),
     toBase64Url([]),
-    toBase64Url({ v: 2, r: "v", a: 5500, t: 110, wd: 0, ws: 0, g: 8, p: [["c", 33, -111, "A"]] }),
+    toBase64Url({ v: 99, r: "v", a: 5500, t: 110, wd: 0, ws: 0, g: 8, p: [["c", 33, -111, "A"]] }),
     toBase64Url({ v: 1, r: "svfr", a: 5500, t: 110, wd: 0, ws: 0, g: 8, p: [["c", 33, -111, "A"]] }),
     toBase64Url({ v: 1, r: "v", a: 5500, t: 110, wd: 0, ws: 0, g: 8, p: [] }),
     toBase64Url({ v: 1, r: "v", a: 5500, t: 110, wd: 0, ws: 0, g: 8, p: [["c", 95, -111, "BADLAT"]] }),
@@ -1095,4 +1104,543 @@ test("parsePreferredRoutes filters high-altitude jet routes, resolves radial/dis
   const emptyParsed = parsePreferredRoutes(onlyUnterminatedCsv, lookupData);
   assert.equal(emptyParsed.totalRows, 0);
   assert.deepEqual(emptyParsed.routes, []);
+});
+
+
+// --- Route Planner 1.5.0 Tests: D-3, D-4, D-6, v2 URL params, and P2 Regressions ---
+
+test("D-3: resolvePoint, searchRoutePoints, and parseTypedRoute enforce public-use default, support 3-4 char FAA LIDs, and attach access warnings", () => {
+  const mixedData: RouteLookupData = {
+    airports: [
+      { id: "KPHX", faaId: "PHX", name: "PHOENIX SKY HARBOR INTL", lat: 33.43428, lon: -112.01158, elev: 1135, variation: 11 },
+      { id: "2W6", name: "ST MARYS COUNTY", lat: 38.3154, lon: -76.5501, elev: 142, variation: -11 },
+      { id: "E25", name: "WICKENBURG MUNI", lat: 33.9689, lon: -112.7986, elev: 2377, ppr: true },
+      { id: "0AZ0", name: "DESERT RANCH", lat: 33.61, lon: -112.22, elev: 1320, use: "private", ppr: true },
+      { id: "AZ41", name: "BANNER HELIPORT", lat: 33.47, lon: -112.07, elev: 1150, facility: "heliport", use: "private", ppr: true },
+      { id: "PHX1", name: "DOWNTOWN HELIPORT", lat: 33.45, lon: -112.06, elev: 1120, facility: "heliport" },
+      { id: "KLUF", faaId: "LUF", name: "LUKE AFB", lat: 33.535, lon: -112.383, elev: 1085, use: "military" },
+      { id: "62AZ", name: "ESTRELLA SAILPORT", lat: 33.08, lon: -112.16, elev: 1275, facility: "gliderport" },
+    ],
+    waypoints: [
+      { name: "PXR", lat: 33.43302, lon: -111.9702, ft: 5000 },
+    ],
+  };
+
+  // Default filter: public-use airports only (supports both 4-char ICAO and 3-char FAA LIDs)
+  const phxByLid = resolvePoint("PHX", mixedData);
+  assert.ok(phxByLid);
+  assert.equal(phxByLid.id, "KPHX");
+  assert.equal(phxByLid.accessWarning, undefined, "unrestricted public airport carries no warning");
+
+  const stMarys = resolvePoint("2W6", mixedData);
+  assert.ok(stMarys);
+  assert.equal(stMarys.id, "2W6");
+  assert.equal(stMarys.accessWarning, undefined);
+
+  const wickenburg = resolvePoint("E25", mixedData);
+  assert.ok(wickenburg);
+  assert.equal(wickenburg.ppr, true);
+  assert.match(wickenburg.accessWarning ?? "", /Public \(PPR\)/i);
+
+  // Private, heliport, military, and gliderport are excluded by default
+  assert.equal(resolvePoint("0AZ0", mixedData), null);
+  assert.equal(resolvePoint("AZ41", mixedData), null);
+  assert.equal(resolvePoint("PHX1", mixedData), null);
+  assert.equal(resolvePoint("KLUF", mixedData), null);
+  assert.equal(resolvePoint("LUF", mixedData), null);
+  assert.equal(resolvePoint("62AZ", mixedData), null);
+
+  // Enabling explicit filters unlocks matching facilities with clear metadata & accessWarning
+  const ranch = resolvePoint("0AZ0", mixedData, null, { includePrivate: true });
+  assert.ok(ranch);
+  assert.equal(ranch.use, "private");
+  assert.equal(ranch.ppr, true);
+  assert.match(ranch.accessWarning ?? "", /Private \(PPR\)/i);
+
+  // Private heliport requires BOTH includePrivate and includeHeliports
+  assert.equal(resolvePoint("AZ41", mixedData, null, { includeHeliports: true }), null);
+  assert.equal(resolvePoint("AZ41", mixedData, null, { includePrivate: true }), null);
+  const privHeli = resolvePoint("AZ41", mixedData, null, { includePrivate: true, includeHeliports: true });
+  assert.ok(privHeli);
+  assert.equal(privHeli.facility, "heliport");
+  assert.equal(privHeli.use, "private");
+  assert.match(privHeli.accessWarning ?? "", /Private \(PPR\) heliport/i);
+
+  const luke = resolvePoint("LUF", mixedData, null, { includeMilitary: true });
+  assert.ok(luke);
+  assert.equal(luke.id, "KLUF");
+  assert.equal(luke.use, "military");
+  assert.match(luke.accessWarning ?? "", /Military/i);
+
+  // parseTypedRoute honors FacilityFilter
+  const defaultParsed = parseTypedRoute("KPHX 0AZ0 62AZ", mixedData);
+  assert.deepEqual(defaultParsed.points.map((p) => p.id), ["KPHX"]);
+  assert.deepEqual(defaultParsed.unresolved, ["0AZ0", "62AZ"]);
+
+  const filteredParsed = parseTypedRoute("KPHX 0AZ0 62AZ", mixedData, {
+    includePrivate: true,
+    includeOther: true,
+  });
+  assert.deepEqual(filteredParsed.points.map((p) => p.id), ["KPHX", "0AZ0", "62AZ"]);
+  assert.deepEqual(filteredParsed.unresolved, []);
+  assert.ok(filteredParsed.points[1].accessWarning);
+  assert.ok(filteredParsed.points[2].accessWarning);
+
+  // searchRoutePoints defaults to public airports + waypoints, and respects filters
+  const defaultSearch = searchRoutePoints("HELIPORT", mixedData);
+  assert.equal(defaultSearch.length, 0);
+  const heliSearch = searchRoutePoints("HELIPORT", mixedData, { filter: { includeHeliports: true } });
+  assert.deepEqual(heliSearch.map((p) => p.id), ["PHX1"]);
+  const allHeliSearch = searchRoutePoints("HELIPORT", mixedData, {
+    filter: { includeHeliports: true, includePrivate: true },
+  });
+  assert.deepEqual(allHeliSearch.map((p) => p.id).sort(), ["AZ41", "PHX1"]);
+});
+
+test("D-4: performance presets, groundspeed gradient conversion, multi-leg TOC/TOD, short-hop intersection, and impossible wind", () => {
+  // Educational presets carry explicit educationalOnly: true metadata
+  for (const preset of Object.values(PERFORMANCE_PRESETS)) {
+    assert.equal(preset.educationalOnly, true);
+    assert.match(preset.disclaimer, /POH\/AFM/i);
+  }
+
+  // Exact analytical check on single leg with headwind
+  const perf: RoutePerformance = {
+    climbRateFpm: 700,
+    climbTasKt: 80,
+    climbGph: 10.5,
+    cruiseTasKt: 115,
+    cruiseGph: 8.5,
+    descentRateFpm: 500,
+    descentTasKt: 120,
+    descentGph: 6.5,
+    reserveMin: 45,
+  };
+  // Due north leg (~120 NM): direct 20 KT headwind (wind from 360)
+  const legPlan: RoutePlan = {
+    points: [
+      { id: "DEP", name: "DEP", lat: 33.0, lon: -112.0, kind: "airport", elevFt: 1000 },
+      { id: "ARR", name: "ARR", lat: 35.0, lon: -112.0, kind: "airport", elevFt: 2000 },
+    ],
+    rules: "vfr",
+    cruiseFt: 9500,
+    tasKt: 115,
+    windDirDeg: 360,
+    windKt: 20,
+    gph: 8.5,
+    performance: perf,
+  };
+
+  const nav = computeRouteNavlog(legPlan);
+  assert.equal(nav.noSolution, false);
+  assert.equal(nav.cruiseReached, true);
+  assert.equal(nav.peakAltFt, 9500);
+  assert.ok(nav.toc && nav.tod);
+
+  // Climb GS = 80 - 20 = 60 KT -> climbGradient = (700 * 60) / 60 = 700 ft/NM
+  // Climb alt = 8500 ft -> climbNm = 8500 / 700 = 12.142857 NM, climbMin = 8500 / 700 = 12.142857 min
+  assert.ok(Math.abs(nav.toc.gsKt - 60) < 1e-6);
+  assert.ok(Math.abs(nav.toc.gradientFtPerNm - 700) < 1e-6);
+  assert.ok(Math.abs(nav.toc.nm - 8500 / 700) < 1e-6);
+
+  // Descent GS = 120 - 20 = 100 KT -> descentGradient = (500 * 60) / 100 = 300 ft/NM
+  // Descent alt = 7500 ft -> descentNm = 7500 / 300 = 25.0 NM
+  assert.ok(Math.abs(nav.tod.gsKt - 100) < 1e-6);
+  assert.ok(Math.abs(nav.tod.gradientFtPerNm - 300) < 1e-6);
+  assert.ok(Math.abs((nav.totalDistNm - nav.tod.nm) - 25.0) < 1e-6);
+
+  // Exact fuel reconciliation: tripFuel = climb + cruise + descent, total = trip + reserve
+  const expectedClimbGal = (8500 / 700 / 60) * 10.5;
+  const expectedDescGal = (7500 / 500 / 60) * 6.5;
+  const cruiseNm = nav.totalDistNm - 8500 / 700 - 25.0;
+  const expectedCruiseGal = (cruiseNm / 95) * 8.5;
+  const expectedReserveGal = (45 / 60) * 8.5;
+  assert.ok(Math.abs(nav.climbFuelGal! - expectedClimbGal) < 1e-6);
+  assert.ok(Math.abs(nav.cruiseFuelGal! - expectedCruiseGal) < 1e-6);
+  assert.ok(Math.abs(nav.descentFuelGal! - expectedDescGal) < 1e-6);
+  assert.ok(Math.abs(nav.tripFuelGal! - (expectedClimbGal + expectedCruiseGal + expectedDescGal)) < 1e-6);
+  assert.ok(Math.abs(nav.reserveFuelGal! - expectedReserveGal) < 1e-6);
+  assert.ok(Math.abs(nav.totalFuelGal! - (nav.tripFuelGal! + expectedReserveGal)) < 1e-6);
+
+  // planRoute integrates navlog and phase totals when performance is provided
+  const planned = planRoute(legPlan);
+  assert.equal(planned.valid, true);
+  assert.equal(planned.noSolution, false);
+  assert.ok(Math.abs(planned.totalFuelGal! - nav.tripFuelGal!) < 1e-6);
+  assert.ok(Math.abs(planned.totalFuelWithReserveGal! - nav.totalFuelGal!) < 1e-6);
+
+  // Short-hop overlap: 15 NM leg with climbNm + descentNm > 15 NM -> exact intersection, cruiseReached: false
+  const shortHop: RoutePlan = {
+    points: [
+      { id: "A", name: "A", lat: 33.0, lon: -112.0, kind: "airport", elevFt: 1000 },
+      { id: "B", name: "B", lat: 33.2504, lon: -112.0, kind: "airport", elevFt: 1000 },
+    ],
+    rules: "vfr",
+    cruiseFt: 9500,
+    tasKt: 115,
+    windDirDeg: 0,
+    windKt: 0,
+    gph: 8.5,
+    performance: perf,
+  };
+  const shNav = computeRouteNavlog(shortHop);
+  assert.equal(shNav.noSolution, false);
+  assert.equal(shNav.cruiseReached, false);
+  assert.ok(shNav.toc && shNav.tod);
+  assert.ok(Math.abs(shNav.toc.nm - shNav.tod.nm) < 1e-9, "short-hop TOC and TOD meet at exact intersection");
+  assert.equal(shNav.legs[0].phaseBreakdown.cruise.nm, 0, "no negative cruise distance");
+  // Exact closed-form peak altitude check: g_c = 525, g_d = 250
+  const gc = (700 * 60) / 80;
+  const gd = (500 * 60) / 120;
+  const expectedS = (gd * shNav.totalDistNm) / (gc + gd);
+  const expectedPeak = 1000 + gc * expectedS;
+  assert.ok(Math.abs(shNav.toc.nm - expectedS) < 1e-6);
+  assert.ok(Math.abs(shNav.peakAltFt! - expectedPeak) < 1e-6);
+  assert.ok(shNav.peakAltFt! < 9500);
+
+  // Impossible headwind during climb (85 KT headwind > 80 KT climbTasKt, even though < 115 KT cruiseTasKt)
+  const impossibleClimb = planRoute({ ...legPlan, windDirDeg: 360, windKt: 85 });
+  assert.equal(impossibleClimb.valid, false);
+  assert.equal(impossibleClimb.noSolution, true);
+  assert.equal(impossibleClimb.toc, null);
+  assert.equal(impossibleClimb.tod, null);
+  assert.equal(impossibleClimb.totalMinutes, null);
+  assert.equal(impossibleClimb.totalFuelGal, null);
+  assert.equal(impossibleClimb.navlog.noSolution, true);
+  assert.equal(impossibleClimb.navlog.tripFuelGal, null);
+
+  // Zero-length leg does not produce NaN or Infinity
+  const zeroLeg = computeRouteNavlog({
+    ...legPlan,
+    points: [legPlan.points[0], { ...legPlan.points[0] }],
+  });
+  assert.equal(zeroLeg.noSolution, false);
+  assert.equal(zeroLeg.totalDistNm, 0);
+  assert.equal(zeroLeg.totalEteMin, 0);
+  assert.equal(zeroLeg.tripFuelGal, 0);
+  assert.ok(Number.isFinite(zeroLeg.totalFuelGal!));
+
+  // profileRoute alias & TOC/TOD projection into buildRouteProfileGeometry
+  const phx = loadArea("phoenix");
+  const prof = profileRoute(legPlan, phx, () => 1000);
+  assert.ok(prof.toc && prof.tod);
+  const geom = buildRouteProfileGeometry(prof, [], {
+    width: 800,
+    height: 240,
+    padLeft: 56,
+    padRight: 20,
+    padTop: 16,
+    padBottom: 28,
+  });
+  assert.ok(geom.tocMarker && geom.todMarker);
+  assert.equal(geom.tocMarker.label, "TOC");
+  assert.equal(geom.todMarker.label, "TOD");
+  assert.ok(geom.tocMarker.x < geom.todMarker.x);
+});
+
+test("D-6: unconstrained SID emits separate illustrativeClimb with honest terrain conflicts without fabricating fix altitudes", () => {
+  const phx = loadArea("phoenix");
+  const mountainSid: Procedure = {
+    airport: "KMTN",
+    type: "SID",
+    name: "PEAK1",
+    paths: [
+      {
+        seg: "common",
+        pts: [
+          [39.0, -106.0, 5000],
+          [39.1, -106.0, 5000],
+          [39.25, -106.0, 5000],
+        ],
+        status: "resolved",
+      },
+    ],
+    fixes: [
+      { name: "RIDGE", lat: 39.1, lon: -106.0, ft: 5000, alt: null, role: null, seg: "common", speed: null },
+      { name: "PEAKS", lat: 39.25, lon: -106.0, ft: 5000, alt: null, role: null, seg: "common", speed: null },
+    ],
+    course: null,
+    glidepath: null,
+    fafToMap: null,
+  };
+
+  const basePlan: RoutePlan = {
+    points: [
+      { id: "KMTN", name: "MOUNTAIN", lat: 39.0, lon: -106.0, kind: "airport", elevFt: 5000 },
+      { id: "KDST", name: "DEST", lat: 39.5, lon: -106.0, kind: "airport", elevFt: 5200 },
+    ],
+    rules: "ifr",
+    cruiseFt: 14000,
+    tasKt: 115,
+    windDirDeg: 0,
+    windKt: 0,
+    gph: 8.5,
+    performance: { ...DEFAULT_ROUTE_PERFORMANCE, climbRateFpm: 500, climbTasKt: 100 }, // 300 ft/NM
+  };
+
+  // Rising terrain wall: 5,000 ft at airport, spiking to 9,500 ft at 39.10 (~6 NM out, where climb is only 6,800 ft!)
+  const risingTerrain = (lat: number) => (lat >= 39.05 ? 9500 : 5000);
+
+  const joined = joinRouteProcedures(basePlan, { sid: mountainSid }, {
+    data: phx,
+    grid: risingTerrain,
+    maxGrid: risingTerrain,
+  });
+
+  // Never mutate or fabricate published altitudes on SID fixes
+  assert.equal(mountainSid.fixes[0].alt, null);
+  assert.equal(mountainSid.fixes[0].ft, 5000);
+  const ridgePt = joined.points.find((p) => p.name === "RIDGE")!;
+  assert.equal(ridgePt.publishedAlt, null);
+  assert.equal(ridgePt.publishedAltFt, null);
+
+  // Separate illustrativeClimb object surfaces terrain conflicts honestly
+  assert.ok(joined.illustrativeClimb);
+  assert.equal(joined.illustrativeClimb.label, ILLUSTRATIVE_CLIMB_LABEL);
+  assert.equal(joined.illustrativeClimb.illustrative, true);
+  assert.equal(joined.illustrativeClimb.noSolution, false);
+  assert.deepEqual(joined.illustrativeClimb.unknownConstraintFixes, ["RIDGE", "PEAKS"]);
+  assert.equal(joined.illustrativeClimb.hasTerrainConflict, true);
+  assert.ok(
+    joined.illustrativeClimb.points.some((p) => p.conflict && p.clearanceFt !== null && p.clearanceFt < 0),
+    "must honestly expose negative terrain clearance without pushing climb above terrain",
+  );
+
+  // Projected separately in buildRouteProfileGeometry (never merged into plannedPoints)
+  const prof = sampleRouteProfile(joined.plan, phx, risingTerrain, {
+    maxGrid: risingTerrain,
+    illustrativeClimb: joined.illustrativeClimb,
+  });
+  const geom = buildRouteProfileGeometry(prof, [], {
+    width: 800,
+    height: 240,
+    padLeft: 56,
+    padRight: 20,
+    padTop: 16,
+    padBottom: 28,
+  });
+  assert.ok(geom.illustrativeClimb);
+  assert.equal(geom.illustrativeClimb.illustrative, true);
+  assert.equal(geom.illustrativeClimb.hasTerrainConflict, true);
+  assert.ok(geom.illustrativeClimb.conflictPoints.length > 0);
+  assert.deepEqual(geom.illustrativeClimb.unknownConstraintFixes, ["RIDGE", "PEAKS"]);
+
+  // Impossible headwind in buildIllustrativeSidClimb yields honest noSolution: true
+  const noSol = buildIllustrativeSidClimb(
+    mountainSid,
+    [basePlan.points[0], { name: "RIDGE", lat: 39.1, lon: -106.0 }],
+    { ...basePlan, windDirDeg: 360, windKt: 120 },
+  );
+  assert.ok(noSol);
+  assert.equal(noSol.noSolution, true);
+  assert.equal(noSol.climbGsKt, null);
+  assert.deepEqual(noSol.points, []);
+});
+
+test("v2 ?route= link encoding round-trips D-4 performance, D-3 facilityFilter, and non-default facility metadata while rejecting malformed v2 payloads", () => {
+  const v2Plan: RoutePlan = {
+    points: [
+      { id: "KPHX", name: "PHOENIX SKY HARBOR", lat: 33.43428, lon: -112.01158, kind: "airport", elevFt: 1135, variationDeg: 11 },
+      {
+        id: "AZ41",
+        name: "BANNER HELIPORT",
+        lat: 33.47,
+        lon: -112.07,
+        kind: "airport",
+        elevFt: 1150,
+        facility: "heliport",
+        use: "private",
+        ppr: true,
+        accessWarning: "Private (PPR) heliport: private-use facility; prior owner permission required.",
+      },
+    ],
+    rules: "vfr",
+    cruiseFt: 5500,
+    tasKt: 115,
+    windDirDeg: 270,
+    windKt: 10,
+    gph: 8.5,
+    performance: {
+      climbRateFpm: 700,
+      climbTasKt: 80,
+      climbGph: 10.5,
+      cruiseTasKt: 115,
+      cruiseGph: 8.5,
+      descentRateFpm: 500,
+      descentTasKt: 120,
+      descentGph: 6.5,
+      reserveMin: 30,
+    },
+    facilityFilter: {
+      includePrivate: true,
+      includeHeliports: true,
+      includeOther: false,
+      includeMilitary: false,
+    },
+  };
+
+  const encoded = encodeRouteParam(v2Plan);
+  assert.ok(encoded.length <= 8192);
+  const decoded = decodeRouteParam(encoded);
+  assert.deepEqual(decoded, v2Plan);
+
+  // Malformed v2 payloads rejected cleanly
+  const badV2: unknown[] = [
+    toBase64Url({ v: 2, r: "v", a: 5500, t: 115, wd: 0, ws: 0, g: 8.5, p: [["a", 33, -112, "A"]], pf: [10, 80, 10, 115, 8.5, 500, 120, 6.5, 45] }), // climbRate < 100
+    toBase64Url({ v: 2, r: "v", a: 5500, t: 115, wd: 0, ws: 0, g: 8.5, p: [["a", 33, -112, "A"]], pf: [700, 80] }), // short pf tuple
+    toBase64Url({ v: 2, r: "v", a: 5500, t: 115, wd: 0, ws: 0, g: 8.5, p: [["a", 33, -112, "A"]], ff: 99 }), // invalid bitmask
+    toBase64Url({ v: 2, r: "v", a: 5500, t: 115, wd: 0, ws: 0, g: 8.5, p: [["a", 33, -112, "A", "A", 1000, 0, "constructor:pu:0"]] }), // proto key
+    toBase64Url({ v: 2, r: "v", a: 5500, t: 115, wd: 0, ws: 0, g: 8.5, p: [["a", 33, -112, "A", "A", 1000, 0, "a:__proto__:0"]] }), // proto key
+  ];
+  for (const bad of badV2) {
+    assert.equal(decodeRouteParam(bad), null);
+  }
+});
+
+test("P2 regression: sampleRouteCrossings passes terrain sampler callback to classAt for AGL ceilings over elevated terrain", () => {
+  // Scalar data.ground = 1000 ft, but callback terrain is 5000 ft MSL.
+  // Class D ceiling is 2500 AGL: against scalar 1000 -> 3500 MSL (misses 6500 MSL cruise);
+  // against callback 5000 -> 7500 MSL (correctly captures 6500 MSL cruise!).
+  const aglAirspace: AirspaceFile = {
+    edition: "test",
+    bounds: { s: 38, n: 41, w: -106, e: -104 },
+    ground: 1000,
+    charts: { sectional: "sectional.webp" },
+    dem: { url: "dem.bin", nx: 2, ny: 2 },
+    airports: [],
+    airways: [],
+    waypoints: [],
+    areas: [
+      {
+        id: "elevated-d",
+        kind: "D",
+        name: "ELEVATED CLASS D",
+        floor: 1000,
+        ceiling: 3500,
+        floorRef: "SFC",
+        ceilRef: "AGL",
+        ceilAgl: 2500,
+        rings: [
+          [
+            [39.0, -105.2],
+            [39.0, -104.8],
+            [39.4, -104.8],
+            [39.4, -105.2],
+          ],
+        ],
+      },
+    ],
+  };
+
+  const plan: RoutePlan = {
+    points: [
+      { name: "W", lat: 39.2, lon: -105.3, kind: "custom" },
+      { name: "E", lat: 39.2, lon: -104.7, kind: "custom" },
+    ],
+    rules: "vfr",
+    cruiseFt: 6500,
+    tasKt: 115,
+    windDirDeg: 0,
+    windKt: 0,
+    gph: 8.5,
+  };
+
+  const withCallback = sampleRouteCrossings(plan, aglAirspace, () => 5000, { stepNm: 1 });
+  const hit = withCallback.crossings.find((c) => c.id === "elevated-d");
+  assert.ok(hit, "classAt must use terrain callback (5000 + 2500 = 7500 MSL > 6500 MSL)");
+  assert.equal(hit.floorFt, 5000);
+  assert.equal(hit.ceilingFt, 7500);
+});
+
+test("P2 & OFN NG regression: joinRouteProcedures selects a single connected transition branch on EAGUL6/FORPE1 and prefers IAP IAF -> MAP without missed approach", () => {
+  const phx = loadArea("phoenix");
+  const kphxProcs = JSON.parse(fs.readFileSync("data/phoenix/procedures/KPHX.json", "utf8")) as Procedure[];
+  const eagul6 = kphxProcs.find((p) => p.type === "STAR" && p.name === "EAGUL6")!;
+  const forpe1 = kphxProcs.find((p) => p.type === "SID" && p.name === "FORPE1")!;
+  const ils25L = kphxProcs.find((p) => p.type === "IAP" && p.name === "ILS RWY 25L")!;
+  const ils26 = kphxProcs.find((p) => p.type === "IAP" && p.name === "ILS RWY 26")!;
+  const rnav25L = kphxProcs.find((p) => p.type === "IAP" && p.name === "RNAV (GPS) Y RWY 25L")!;
+  assert.ok(eagul6 && forpe1 && ils25L && ils26 && rnav25L);
+
+  const kphx = resolvePoint("KPHX", phx)!;
+  const ktus = resolvePoint("KTUS", phx)!;
+  const baseInbound: RoutePlan = {
+    points: [ktus, kphx],
+    rules: "ifr",
+    cruiseFt: 11000,
+    tasKt: 130,
+    windDirDeg: 0,
+    windKt: 0,
+    gph: 10,
+  };
+
+  // EAGUL6 alone must pick ONE connected exit branch (never concatenating GIPSE, ZAMEX, JAGAL, BOHTX)
+  const starOnly = joinRouteProcedures(baseInbound, { star: eagul6 });
+  const starNames = starOnly.points.filter((p) => p.source === "star").map((p) => p.name);
+  const exclusiveExitsPresent = ["OBASE", "GIPSE", "ZAMEX", "JAGAL"].filter((n) => starNames.includes(n));
+  assert.equal(
+    exclusiveExitsPresent.length,
+    1,
+    `EAGUL6 must select exactly ONE exit branch, got ${JSON.stringify(starNames)}`,
+  );
+
+  // Explicit transition option selects JAGAL branch cleanly
+  const starJagal = joinRouteProcedures(baseInbound, { star: eagul6 }, { transition: "JAGAL" });
+  const jagalNames = starJagal.points.filter((p) => p.source === "star").map((p) => p.name);
+  assert.deepEqual(jagalNames, ["EAGUL", "HOMRR", "VNNOM", "ESDEE", "BASSL", "DERVL", "JAGAL"]);
+
+  // EAGUL6 + ILS RWY 25L selects the GIPSE branch and stops at MAP RW25L (excluding POPKE missed approach)
+  const arr25L = joinRouteProcedures(baseInbound, { star: eagul6, iap: ils25L });
+  const arr25LNames = arr25L.points.map((p) => p.name);
+  assert.ok(arr25LNames.includes("GIPSE") && arr25LNames.includes("RW25L"));
+  assert.equal(arr25LNames.includes("ZAMEX"), false);
+  assert.equal(arr25LNames.includes("JAGAL"), false);
+  assert.equal(arr25LNames.includes("POPKE"), false, "missed approach fix must not enter active route");
+
+  // EAGUL6 + ILS RWY 26 selects the JAGAL branch and stops at MAP RW26 (excluding AVENT missed approach)
+  const arr26 = joinRouteProcedures(baseInbound, { star: eagul6, iap: ils26 });
+  const arr26Names = arr26.points.map((p) => p.name);
+  assert.ok(arr26Names.includes("JAGAL") && arr26Names.includes("RW26"));
+  assert.equal(arr26Names.includes("GIPSE"), false);
+  assert.equal(arr26Names.includes("AVENT"), false);
+
+  // Multi-IAF IAP (RNAV Y RWY 25L: IAFs IWA to south, FIXAR to northeast) joins nearest IAF (IWA from KTUS)
+  const iapFromSouth = joinRouteProcedures(baseInbound, { iap: rnav25L });
+  const iapSouthNames = iapFromSouth.points.filter((p) => p.source === "iap").map((p) => p.name);
+  assert.equal(iapSouthNames[0], "IWA", "from south (KTUS), nearest IAF must be IWA");
+  assert.equal(iapSouthNames.includes("FIXAR"), false, "must not concatenate unrelated FIXAR IAF branch");
+  assert.equal(iapSouthNames[iapSouthNames.length - 1], "RW25L", "must stop at MAP RW25L");
+  assert.equal(iapSouthNames.includes("CHOCK"), false, "must exclude missed approach fixes");
+
+  // Multi-runway SID FORPE1 selects ONE runway branch (never concatenating SPRKY + ZOLUP + JINOL + WIVLA)
+  const sidOnly = joinRouteProcedures({ ...baseInbound, points: [kphx, ktus] }, { sid: forpe1 });
+  const sidNames = sidOnly.points.filter((p) => p.source === "sid").map((p) => p.name);
+  const exclusiveRunways = ["SPRKY", "ZOLUP", "JINOL", "WIVLA"].filter((n) => sidNames.includes(n));
+  assert.equal(
+    exclusiveRunways.length,
+    1,
+    `FORPE1 must select exactly ONE runway branch, got ${JSON.stringify(sidNames)}`,
+  );
+
+  // Fallback to IF when an IAP has no IAF
+  const ifOnlyIap: Procedure = {
+    airport: "KPHX",
+    type: "IAP",
+    name: "TEST IF ONLY",
+    paths: [{ seg: "final", pts: [[33.43, -111.74, 4000], [33.43, -111.88, 3000], [33.43, -112.0, 1175]], status: "resolved" }],
+    fixes: [
+      { name: "IF01", lat: 33.43, lon: -111.74, ft: 4000, alt: "4000", role: "IF", seg: "final", speed: null },
+      { name: "FAF01", lat: 33.43, lon: -111.88, ft: 3000, alt: "3000", role: "FAF", seg: "final", speed: null },
+      { name: "MAP01", lat: 33.43, lon: -112.0, ft: 1175, alt: "1175", role: "MAP", seg: "final", speed: null },
+      { name: "MIS01", lat: 33.3, lon: -112.1, ft: 5000, alt: "5000+", role: null, seg: "missed", speed: null },
+    ],
+    course: 258,
+    glidepath: 3,
+    fafToMap: 5.5,
+  };
+  const ifJoin = joinRouteProcedures(baseInbound, { iap: ifOnlyIap });
+  assert.deepEqual(
+    ifJoin.points.filter((p) => p.source === "iap").map((p) => p.name),
+    ["IF01", "FAF01", "MAP01"],
+  );
 });

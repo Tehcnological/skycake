@@ -1,7 +1,9 @@
 // Instrument procedures for the 3D view: approaches, departures (SIDs) and arrivals (STARs) for
 // every airport on the chart, built from the CIFP's real legs on the WGS84 ellipsoid. Built by
 // scripts/build-area.ts; the browser only reads the result (or imports OpenFlightNav Schema v2 GeoJSON).
+import type { Airport } from "./airport.js";
 import type { Bounds } from "./airspace.js";
+export type { Airport, FacilityFilter, FacilityKind, FacilityUse } from "./airport.js";
 import {
   approachName,
   cifpDmePositions,
@@ -86,7 +88,6 @@ export type Procedure = {
   /** Structured metadata for conditional/aircraft-dependent legs in this procedure (additive Schema v2). */
   conditionalLegs?: ConditionalLeg[];
 };
-export type Airport = { id: string; name: string; lat: number; lon: number; elev: number; procedures: { type: ProcType; name: string }[]; diagram?: { url: string; bounds: Bounds }; /** The FAA's own PDF of it, where there is no picture to lay on the ground. */ diagramPdf?: string };
 
 export type StyledPathPiece = {
   seg: Segment;
