@@ -1,6 +1,6 @@
 // A scene: everything the view shows at one moment. Free roam starts from one; walkthrough steps and quiz questions
 // each set one. resolve() fills in the defaults and checks every name against the area's data.
-import { KINDS, chartsIn, drawn, modeOf, pickChart, type AirspaceFile, type ChartName, type Kind } from "./airspace.js";
+import { KINDS, chartsIn, drawn, modeOf, pickChart, resolveAreaId, type AirspaceFile, type ChartName, type Kind } from "./airspace.js";
 
 export type ProcedureRef = { airport: string; name: string };
 export type AreaRef = { area: string };
@@ -41,16 +41,19 @@ export function resolve(scene: Scene, data: AirspaceFile): Resolved {
     if (typeof r === "string") {
       for (const a of data.areas) if (a.kind === r) raised.add(a.id);
     } else {
-      if (!known.has(r.area)) throw new SceneError(`no area ${r.area}`);
-      raised.add(r.area);
+      const areaId = resolveAreaId(r.area, known);
+      if (!known.has(areaId)) throw new SceneError(`no area ${r.area}`);
+      raised.add(areaId);
     }
   }
   const procedures = (scene.procedures ?? []).map(({ airport, name, draw }) => {
     procedureOf({ airport, name }, data);
     return { airport, name, draw: draw ?? false };
   });
-  const highlight = scene.highlight ?? [];
-  for (const t of highlight) target(t, data);
+  const highlight = (scene.highlight ?? []).map((t) => {
+    target(t, data, known);
+    return "area" in t ? { area: resolveAreaId(t.area, known) } : t;
+  });
   // A highlighted area stands up out of the chart: what a lesson or question is about is in 3D.
   for (const t of highlight) if ("area" in t) raised.add(t.area);
   const airplane = scene.airplane ?? null;
@@ -64,23 +67,32 @@ export function resolve(scene: Scene, data: AirspaceFile): Resolved {
   if (diagram !== null && !data.airports.find((a) => a.id === diagram)?.diagram) throw new SceneError(`no diagram for ${diagram}`);
   const plate = scene.plate;
   if (plate) {
-    target({ airport: plate.airport }, data);
+    target({ airport: plate.airport }, data, known);
     if (plate.page !== undefined && !(Number.isInteger(plate.page) && plate.page >= 1)) throw new SceneError(`plate page ${plate.page} is not a page number`);
   }
-  const camera = scene.camera;
-  if (camera && typeof camera === "object" && "frame" in camera) for (const t of camera.frame) target(t, data);
+  let camera = scene.camera;
+  if (camera && typeof camera === "object" && "frame" in camera) {
+    const frame = camera.frame.map((t) => {
+      target(t, data, known);
+      return "area" in t ? { area: resolveAreaId(t.area, known) } : t;
+    });
+    camera = { ...camera, frame };
+  }
   // A scene that shows or flies a procedure and names no chart is on an IFR chart, with what it raises still shown.
   const ifr = scene.chart === undefined && (procedures.length > 0 || !!(airplane && "along" in airplane)) ? chartsIn(data.charts, "ifr")[0] : undefined;
   const chart = pickChart(data.charts, scene.chart ?? ifr);
-  return { camera: scene.camera === undefined ? "fit" : scene.camera, raised, procedures, highlight, airplane, diagram, height: scene.height ?? 1, tags: scene.tags ?? true, chart, keepRaised: !!ifr && modeOf(chart) === "ifr" };
+  return { camera: camera === undefined ? "fit" : camera, raised, procedures, highlight, airplane, diagram, height: scene.height ?? 1, tags: scene.tags ?? true, chart, keepRaised: !!ifr && modeOf(chart) === "ifr" };
 }
 
 function procedureOf({ airport, name }: ProcedureRef, data: AirspaceFile) {
   if (!data.airports.find((a) => a.id === airport)?.procedures.some((p) => p.name === name)) throw new SceneError(`no procedure ${name} at ${airport}`);
 }
 
-function target(t: Target, data: AirspaceFile) {
-  if ("area" in t && !data.areas.some((a) => a.id === t.area)) throw new SceneError(`no area ${t.area}`);
+function target(t: Target, data: AirspaceFile, known?: ReadonlySet<string>) {
+  if ("area" in t) {
+    const ids = known ?? new Set(data.areas.map((a) => a.id));
+    if (!ids.has(resolveAreaId(t.area, ids))) throw new SceneError(`no area ${t.area}`);
+  }
   if ("airport" in t && !data.airports.some((a) => a.id === t.airport)) throw new SceneError(`no airport ${t.airport}`);
   if ("procedure" in t) procedureOf(t.procedure, data);
   if ("diagram" in t && !data.airports.find((a) => a.id === t.diagram)?.diagram) throw new SceneError(`no diagram for ${t.diagram}`);

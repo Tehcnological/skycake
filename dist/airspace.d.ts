@@ -106,7 +106,7 @@ export declare function classKind(cls: string | null, localType: string | null, 
 export declare function suaKind(typeCode: string | null): Kind | null;
 /** Boundary airspace record (TYPE_CODE, LOCAL_TYPE) to a kind: TRSAs, SFRAs, special air traffic rule areas, offshore
  * Class E, permanent national defense TFRs and national security areas. The ADIZ is left out. */
-export declare function boundaryKind(typeCode: string | null, localType: string | null, lowerVal?: number): Kind | null;
+export declare function boundaryKind(typeCode: string | null, localType: string | null, lowerVal?: number, lowerCode?: string | null): Kind | null;
 /** An altitude in feet MSL. SFC values are heights above the ground; FL values are hundreds of feet; unlimited is Infinity. */
 export declare function feet(val: number, uom: string | null, code: string | null, ground: number): number;
 /** The surface under an area: its own on a whole-country map, else the file's one height. */
@@ -127,6 +127,17 @@ export declare const areaCeilingText: (a: Pick<Area, "ceiling" | "ceilRef" | "ce
 export declare const areaFloorHundreds: (a: Pick<Area, "floor" | "floorRef" | "floorAgl">, ground: number) => string;
 export declare const areaCeilingHundreds: (a: Pick<Area, "ceiling" | "ceilRef" | "ceilAgl">, ground: number) => string;
 /**
+ * Backward-compatible alias map for the 15 Alaska offshore airspace IDs renamed between 1.3.0 (db287e8a)
+ * and 1.4.0 (1b176089) after the offshore CLASS_E7 vertical-datum and E700 ceiling fixes.
+ */
+export declare const LEGACY_AREA_IDS: Readonly<Record<string, string>>;
+/**
+ * Resolves an area ID against a dataset's known IDs. Returns `id` unchanged when already present,
+ * or maps a known legacy ID to its canonical replacement when the legacy ID is absent and the
+ * canonical ID exists in `knownIds`.
+ */
+export declare function resolveAreaId(id: string, knownIds: ReadonlySet<string>): string;
+/**
  * One readable id per area, in the same order: kind and name ("d-chandler-municipal-airport-class-d"); where that
  * repeats, the floor and ceiling as the chart writes them ("b-phoenix-class-b-50-90"); where that still repeats, a
  * number by position, west to east, then north to south. Input order never changes an id.
@@ -140,6 +151,19 @@ export declare function inRing(p: number[], ring: number[][]): boolean;
 export declare function inPoly(p: number[], outer: number[][], holes?: number[][][]): boolean;
 /** Point-in-area across all outer rings, excluding any interior cutout holes. */
 export declare function inArea(a: Pick<Area, "rings" | "holes">, lat: number, lon: number): boolean;
+/** Lazy 1-degree uniform grid + per-area AABB spatial index for fast airspace containment and proximity queries. */
+export type SpatialIndex = {
+    /** All areas containing (lat, lon), respecting holes and antimeridian bounds, in original data.areas order. */
+    areasAt(lat: number, lon: number): Area[];
+    /** Candidate areas whose AABB lies within padNm of (lat, lon), in original data.areas order. */
+    areasNear(lat: number, lon: number, padNm: number): Area[];
+};
+/** Lazily builds and caches the 1-degree spatial grid + AABB index for an AirspaceFile. */
+export declare function spatialIndex(data: AirspaceFile): SpatialIndex;
+/** Indexed lookup of all areas containing (lat, lon), respecting holes and antimeridian bounds. */
+export declare function areasAt(data: AirspaceFile, lat: number, lon: number): Area[];
+/** Indexed lookup of candidate areas whose AABB lies within padNm of (lat, lon). */
+export declare function areasNear(data: AirspaceFile, lat: number, lon: number, padNm: number): Area[];
 /**
  * Where a ring's tag goes: well inside it, clear of its edges and holes, and of those spots the one nearest its middle.
  * avoid: smaller areas lying over it, whose ground is theirs to tag; ignored where they leave it none of its own.

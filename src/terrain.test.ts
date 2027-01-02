@@ -97,3 +97,43 @@ test("Review H6: conservativeMax near() awaits terrain-max/ blocks before resolv
   assert.equal(t.at(35, -113), 1100);
   assert.equal(t.maxAt?.(35, -113), 1850);
 });
+
+test("H-5 & H-2: openTerrain().near() normalizes positive east & dateline-spanning boxes and notifies onLoad", async () => {
+  const { cols, rows } = blockShape("alaska");
+  const farLen = (Math.round((FAR.alaska.e - FAR.alaska.w) * 20) + 1) * (Math.round((FAR.alaska.n - FAR.alaska.s) * 20) + 1);
+  const loadedBoxes: { s: number; n: number; w: number; e: number }[] = [];
+  const get = (async (url: string) => {
+    if (url.endsWith("/far.bin")) return new Response(new Int16Array(farLen).fill(24));
+    if (url.endsWith("/max-far.bin")) return new Response(new Int16Array(farLen).fill(40));
+    if (url.endsWith("/terrain/52_-186.bin")) return new Response(new Int16Array(cols * rows).fill(45));
+    if (url.endsWith("/terrain-max/52_-186.bin")) return new Response(new Int16Array(cols * rows).fill(180));
+    if (url.endsWith("/terrain/50_-182.bin")) return new Response(new Int16Array(cols * rows).fill(310));
+    if (url.endsWith("/terrain-max/50_-182.bin")) return new Response(new Int16Array(cols * rows).fill(920));
+    if (url.endsWith("/terrain/50_-180.bin")) return new Response(new Int16Array(cols * rows).fill(210));
+    if (url.endsWith("/terrain-max/50_-180.bin")) return new Response(new Int16Array(cols * rows).fill(640));
+    return new Response(null, { status: 404 });
+  }) as typeof fetch;
+
+  const t = await openTerrain("maps/alaska/", "alaska", get, {
+    conservativeMax: true,
+    onLoad: (b) => loadedBoxes.push(b),
+  });
+  assert.equal(t.at(52.71, 174.11), 24);
+  assert.equal(t.maxAt?.(52.71, 174.11), 40);
+
+  // Positive east longitude box around Shemya (+174.11 E = -185.89 W) loads 52_-186 cleanly.
+  await t.near({ s: 52.1, n: 53.5, w: 174.05, e: 175.5 });
+  assert.equal(t.at(52.71, 174.11), 45);
+  assert.equal(t.at(52.71, -185.89), 45);
+  assert.equal(t.maxAt?.(52.71, 174.11), 180);
+  assert.equal(loadedBoxes.length, 1);
+  assert.deepEqual(loadedBoxes[0], { s: 52, n: 54, w: -186, e: -184 });
+
+  // Dateline-spanning box (w = 179 E, e = -179 W) loads both 50_-182 and 50_-180.
+  await t.near({ s: 50.5, n: 51.5, w: 179.0, e: -179.0 });
+  assert.equal(t.at(51.0, 179.5), 310);
+  assert.equal(t.maxAt?.(51.0, 179.5), 920);
+  assert.equal(t.at(51.0, -179.5), 210);
+  assert.equal(t.maxAt?.(51.0, -179.5), 640);
+  assert.equal(loadedBoxes.length, 2);
+});

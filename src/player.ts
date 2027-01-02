@@ -173,6 +173,23 @@ export function player(c: Context, w: Walkthrough, nextLink: { label: string; hr
     html.classList.add("skycake-full");
   }
 
+  const onUnmount = () => {
+    cancelAnimationFrame(raf);
+    off.abort();
+    unwake();
+    stage.stop();
+    closeCard();
+    plates.destroy();
+    html.classList.remove("skycake-full");
+  };
+  if (c.signal) {
+    if (c.signal.aborted) {
+      onUnmount();
+      return Promise.resolve();
+    }
+    c.signal.addEventListener("abort", onUnmount, { once: true, signal: off.signal });
+  }
+
   const leave = () => {
     cancelAnimationFrame(raf);
     off.abort();

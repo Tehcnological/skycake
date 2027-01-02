@@ -3,12 +3,13 @@
 // see-through ground shows every overlap, so tiles being swapped would flash.
 import * as THREE from "three";
 import { CELLS, WINDOW, WORLD, onMap, fadeSize, roots } from "./fade.js";
+import { FT_PER_NM } from "./geodesic.js";
 import { insetsIn } from "./insets.js";
+import { closeImageSource, isValidImageSource, uploadTextureSafe } from "./texture.js";
 import { box, choose, key, latAt, tileSize } from "./tiles.js";
 const FAA = "https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services";
 /** The charts a map can wear, and the FAA service and its finest zoom that each comes from close up. */
 const SERVICE = { sectional: { name: "VFR_Sectional", zoom: 12 }, low: { name: "IFR_AreaLow", zoom: 11 } };
-const FT_PER_NM = 6076.12;
 /** The finest zoom drawn. Past our own tiles it comes from the FAA's finest, the only one it doesn't shrink by dropping pixels. */
 const MAX = 11;
 const SIZE = 512;
@@ -18,6 +19,10 @@ const UPLOADS = 3, UPLOAD_MS = 3; // tiles built in a frame, and the time after 
 const RETRY = 2000, STALLED = 20_000; // ms
 const HELD = 110, IDLE_LOAD = 20, IDLE_HELD = 60; // tiles; frames
 const AHEAD = 28; // frames a drag or glide is followed on, to load where it is going
+const TILE_PROGRAM_KEY = "skycake-ground-tile-v1";
+const tileProgramCacheKey = () => TILE_PROGRAM_KEY;
+// Packed SMI integer key for z <= 11 (x, y in 0..2047) to avoid per-frame template string allocations.
+const tileId = ({ z, x, y }) => z * 4194304 + y * 2048 + x;
 /** The dark world round the map. A place: in zoom 7 tiles. */
 const AROUND = `uniform sampler2D uCoast;
 uniform vec4 uRound;
@@ -85,15 +90,25 @@ export async function streamGround(o) {
     none.needsUpdate = true;
     const tiles = new Map(), top = roots(map);
     let frame = 0, last = performance.now(), downloads = 0, gone = false;
+    let retryTimer;
     const arrived = [];
+    const sharedTileUniforms = {
+        uFade: { value: fadeMap },
+        uWindow: { value: new THREE.Vector4(w / CELLS, h / CELLS, x0, y0) },
+        uWhole: whole,
+        ...around,
+    };
+    const on = new Set();
+    const toDrop = [];
+    const toDelete = [];
     const held = (tile) => {
-        const k = key(tile);
-        let t = tiles.get(k);
+        const id = tileId(tile);
+        let t = tiles.get(id);
         if (!t) {
             const n = 2 ** tile.z, lat = latAt(tile.y + 0.5, tile.z), lon = ((tile.x + 0.5) / n) * 360 - 180;
             // Shares of the picture nothing shows on are known at once.
             const blank = !onMap(fade, map, tile);
-            tiles.set(k, (t = { tile, center: projection.toMap(lat, lon), size: tileSize(tile), ready: blank, blank, shown: 0, seen: false, sunk: { value: new THREE.Vector4() }, paper: false, wait: 0, used: frame }));
+            tiles.set(id, (t = { tile, center: projection.toMap(lat, lon), size: tileSize(tile), ready: blank, blank, shown: 0, seen: false, sunk: { value: new THREE.Vector4() }, fadingMask: -1, paper: false, wait: 0, used: frame }));
         }
         t.used = frame;
         return t;
@@ -138,8 +153,11 @@ export async function streamGround(o) {
         const m = new THREE.MeshBasicMaterial({ map: none, transparent: true });
         const across = 128 / 2 ** t.tile.z; // the tile's width in the fade picture's zoom 7 tiles
         const at = new THREE.Vector4(((t.tile.x * across - x0) * 32) / w, ((t.tile.y * across - y0) * 32) / h, (across * 32) / w, (across * 32) / h);
+        const uSink = { value: skirt(t.tile.z) };
+        const uFadeAt = { value: at };
+        m.customProgramCacheKey = tileProgramCacheKey;
         m.onBeforeCompile = (s) => {
-            Object.assign(s.uniforms, { uSunk: t.sunk, uSink: { value: skirt(t.tile.z) }, uFade: { value: fadeMap }, uFadeAt: { value: at }, uWindow: { value: new THREE.Vector4(w / CELLS, h / CELLS, x0, y0) }, uWhole: whole, ...around });
+            Object.assign(s.uniforms, sharedTileUniforms, { uSunk: t.sunk, uSink, uFadeAt });
             // Quarters covered in full by finer tiles sink below them, their edges staying put, so no hole opens.
             s.vertexShader = s.vertexShader
                 .replace("#include <common>", "#include <common>\nuniform vec4 uSunk;\nuniform float uSink;\nuniform vec4 uFadeAt;\nvarying vec2 vFade;")
@@ -168,7 +186,12 @@ export async function streamGround(o) {
             return null;
         if (!r.ok)
             throw new Error(`${r.status} for ${url}`);
-        return createImageBitmap(await r.blob(), turned ? { imageOrientation: "flipY" } : undefined);
+        const bmp = await createImageBitmap(await r.blob(), turned ? { imageOrientation: "flipY" } : undefined);
+        if (!isValidImageSource(bmp)) {
+            closeImageSource(bmp);
+            throw new Error(`Invalid tile image dimensions for ${url}`);
+        }
+        return bmp;
     };
     // Without the pictures printed out at sea: clear, so water shows.
     const plain = (image, t) => {
@@ -260,26 +283,41 @@ export async function streamGround(o) {
     };
     const finish = ({ t, image, worn: was }) => {
         t.loading = undefined;
-        if (was !== worn || t.used < frame - IDLE_LOAD) {
-            image?.close();
+        const gl = renderer.getContext();
+        if (was !== worn || t.used < frame - IDLE_LOAD || gl.isContextLost() || (image && !isValidImageSource(image))) {
+            closeImageSource(image);
+            if (gl.isContextLost() || (image && !isValidImageSource(image)))
+                t.wait = performance.now() + RETRY;
             return;
         }
         const m = (t.face ??= material(t));
         // Its chart from before, if it had one.
         if (t.mesh && m.map !== none) {
             m.map?.dispose();
-            t.image?.close();
+            closeImageSource(t.image);
             t.image = undefined;
             m.map = none;
         }
         if (image) {
-            t.image = image;
             const texture = new THREE.Texture(image);
             texture.flipY = false;
             texture.colorSpace = THREE.SRGBColorSpace;
             texture.anisotropy = 4;
-            texture.needsUpdate = true;
-            texture.onUpdate = () => image.close();
+            // Drain preexisting gl.getError() (bounded 16-iteration loop in uploadTextureSafe) before
+            // uploading and checking GL errors so unrelated prior errors cannot spuriously trigger retries.
+            const uploaded = uploadTextureSafe(renderer, texture);
+            closeImageSource(image);
+            if (!uploaded.ok) {
+                if (uploaded.reason === "gl-error") {
+                    console.warn(`skycake: tile texture upload GL error ${uploaded.glError} for ${key(t.tile)}, scheduling retry`);
+                }
+                texture.dispose();
+                m.map = none;
+                t.paper = true;
+                t.wait = performance.now() + RETRY;
+                o.changed();
+                return;
+            }
             m.map = texture;
         }
         if (t.mesh) {
@@ -305,35 +343,51 @@ export async function streamGround(o) {
             t.bare?.dispose();
             t.image?.close();
         }
-        tiles.delete(key(t.tile));
+        tiles.delete(tileId(t.tile));
     };
     // A phone may take the graphics card back while another app is in front. The pictures went with it: load them again.
     const restored = () => {
-        for (const t of [...tiles.values()])
+        fadeMap.needsUpdate = true;
+        coast.needsUpdate = true;
+        none.needsUpdate = true;
+        toDrop.length = 0;
+        for (const t of tiles.values())
             if (t.mesh)
-                drop(t);
+                toDrop.push(t);
+        for (let i = 0; i < toDrop.length; i++)
+            drop(toDrop[i]);
         o.changed();
     };
     renderer.domElement.addEventListener("webglcontextrestored", restored);
     // ---- Choosing.
     const frustum = new THREE.Frustum(), matrix = new THREE.Matrix4(), ball = new THREE.Sphere(), eye = new THREE.Vector3(), size = new THREE.Vector2();
+    const slotOf = (t) => tiles.get(tileId(t));
+    let pickX = 0, pickZ = 0, pickPerNm = 0, pickHills = 0;
+    const farOf = (t) => Math.max(Math.hypot(t.center[0] - pickX - eye.x, eye.y, t.center[1] - pickZ - eye.z) - t.size / 2, 0.1);
+    const pickView = {
+        sees: (tile) => {
+            const t = held(tile);
+            ball.center.set(t.center[0] - pickX, 0, t.center[1] - pickZ);
+            ball.radius = t.size * 0.8 + pickHills;
+            return frustum.intersectsSphere(ball);
+        },
+        pixels: (tile) => {
+            const t = held(tile);
+            return (t.size / farOf(t)) * pickPerNm;
+        },
+        far: (tile) => farOf(held(tile)),
+    };
+    const pickOpts = { max: MAX };
     /** What a camera sees, moved by x and z. */
     const pick = (camera, x, z) => {
         frustum.setFromProjectionMatrix(matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
         camera.getWorldPosition(eye);
         renderer.getDrawingBufferSize(size);
-        const perNm = size.y / 2 / Math.tan((camera.fov * Math.PI) / 360), hills = 3 * world.scale.y;
-        const far = (t) => Math.max(Math.hypot(t.center[0] - x - eye.x, eye.y, t.center[1] - z - eye.z) - t.size / 2, 0.1);
-        return choose(top, {
-            sees: (tile) => {
-                const t = held(tile);
-                ball.center.set(t.center[0] - x, 0, t.center[1] - z);
-                ball.radius = t.size * 0.8 + hills;
-                return frustum.intersectsSphere(ball);
-            },
-            pixels: (tile) => (held(tile).size / far(held(tile))) * perNm,
-            far: (tile) => far(held(tile)),
-        }, (t) => tiles.get(key(t)), { max: MAX });
+        pickX = x;
+        pickZ = z;
+        pickPerNm = size.y / 2 / Math.tan((camera.fov * Math.PI) / 360);
+        pickHills = 3 * world.scale.y;
+        return choose(top, pickView, slotOf, pickOpts);
     };
     return {
         update(camera, moving) {
@@ -346,8 +400,9 @@ export async function streamGround(o) {
             const { draw, load: wanted } = pick(camera, 0, 0), now = performance.now(), step = Math.min(0.1, (now - last) / 1000) / FADE_IN;
             last = now;
             let fading = false;
-            const on = new Set();
-            for (const d of draw) {
+            on.clear();
+            for (let i = 0; i < draw.length; i++) {
+                const d = draw[i];
                 const t = held(d.tile);
                 on.add(t);
                 const was = t.shown;
@@ -356,56 +411,86 @@ export async function streamGround(o) {
                     changed = true;
                 if (t.shown < 1)
                     fading = true;
-                t.sunk.value.set(...d.sunk.map(Number));
+                t.sunk.value.set(+d.sunk[0], +d.sunk[1], +d.sunk[2], +d.sunk[3]);
                 const mesh = t.mesh, face = t.face;
                 face.opacity = t.shown;
-                if (d.fading.some((v) => v)) {
+                const mask = (+d.fading[0]) | (+d.fading[1] << 1) | (+d.fading[2] << 2) | (+d.fading[3] << 3);
+                if (mask) {
                     if (!t.bare)
                         (t.bare = material(t)).depthWrite = false;
                     t.bare.map = face.map;
                     t.bare.opacity = t.shown;
-                    const part = mesh.geometry.index.count / 4;
-                    mesh.geometry.clearGroups();
-                    d.fading.forEach((v, q) => mesh.geometry.addGroup(q * part, part, +v));
-                    mesh.material = [face, t.bare];
+                    if (t.fadingMask !== mask) {
+                        t.fadingMask = mask;
+                        const part = mesh.geometry.index.count / 4;
+                        mesh.geometry.clearGroups();
+                        for (let q = 0; q < 4; q++)
+                            mesh.geometry.addGroup(q * part, part, +d.fading[q]);
+                    }
+                    if (!Array.isArray(mesh.material))
+                        mesh.material = [face, t.bare];
                 }
-                else
-                    mesh.material = face;
+                else {
+                    if (t.fadingMask !== 0)
+                        t.fadingMask = 0;
+                    if (mesh.material !== face)
+                        mesh.material = face;
+                }
                 if (t.paper)
                     wanted.push({ tile: d.tile, pri: 0 });
             }
-            for (const t of [...tiles.values()]) {
+            toDrop.length = 0;
+            for (const t of tiles.values()) {
                 t.seen = on.has(t);
                 if (t.mesh)
                     t.mesh.visible = t.seen;
                 // Off screen in the chart from before, it would flash that chart when next in view. The whole map's own stay, as
                 // the old chart beats a hole; they load first.
                 if (stale(t) && !t.seen && !t.loading && t.tile.z !== top[0].z)
-                    drop(t);
+                    toDrop.push(t);
             }
-            for (const tile of top)
-                if (stale(held(tile)))
-                    wanted.push({ tile, pri: -10 });
+            for (let i = 0; i < toDrop.length; i++)
+                drop(toDrop[i]);
+            for (let i = 0; i < top.length; i++)
+                if (stale(held(top[i])))
+                    wanted.push({ tile: top[i], pri: -10 });
             // Where a drag or glide is heading, after what is on screen.
-            if (frame % 5 === 0 && Math.hypot(...moving) > eye.y * 1e-3)
-                wanted.push(...pick(camera, moving[0] * AHEAD, moving[1] * AHEAD).load.map((l) => ({ ...l, pri: l.pri + 50 })));
-            wanted.sort((a, b) => a.pri - b.pri);
+            if (frame % 5 === 0 && Math.hypot(moving[0], moving[1]) > eye.y * 1e-3) {
+                const ahead = pick(camera, moving[0] * AHEAD, moving[1] * AHEAD).load;
+                for (let i = 0; i < ahead.length; i++)
+                    wanted.push({ tile: ahead[i].tile, pri: ahead[i].pri + 50 });
+            }
+            if (wanted.length > 1)
+                wanted.sort((a, b) => a.pri - b.pri);
             let waiting = false;
-            for (const { tile } of wanted) {
-                const t = held(tile);
+            let nextRetry = Infinity;
+            for (let i = 0; i < wanted.length; i++) {
+                const t = held(wanted[i].tile);
                 if ((t.ready && !t.paper) || t.loading)
                     continue;
+                if (t.wait > now) {
+                    if (t.wait < nextRetry)
+                        nextRetry = t.wait;
+                    continue;
+                }
                 waiting = true;
                 if (downloads >= DOWNLOADS)
                     break;
-                if (t.wait <= now)
-                    void load(t);
+                void load(t);
+            }
+            if (nextRetry < Infinity && !retryTimer) {
+                retryTimer = setTimeout(() => {
+                    retryTimer = undefined;
+                    if (!gone)
+                        o.changed();
+                }, Math.max(50, nextRetry - now));
             }
             // Downloads nobody wants stop; past the limit, tiles longest unseen go.
             if (frame % 15 === 0) {
                 const idle = [];
+                toDelete.length = 0;
                 let n = 0;
-                for (const t of [...tiles.values()]) {
+                for (const t of tiles.values()) {
                     const unused = frame - t.used;
                     if (t.loading) {
                         if (unused > IDLE_LOAD)
@@ -417,11 +502,16 @@ export async function streamGround(o) {
                             idle.push(t);
                     }
                     else if (unused > 600)
-                        tiles.delete(key(t.tile));
+                        toDelete.push(tileId(t.tile));
                 }
-                idle.sort((a, b) => a.used - b.used);
-                for (const t of idle.slice(0, Math.max(0, n - HELD)))
-                    drop(t);
+                for (let i = 0; i < toDelete.length; i++)
+                    tiles.delete(toDelete[i]);
+                if (n > HELD) {
+                    idle.sort((a, b) => a.used - b.used);
+                    const excess = Math.min(idle.length, n - HELD);
+                    for (let i = 0; i < excess; i++)
+                        drop(idle[i]);
+                }
             }
             return changed || fading || waiting || downloads > 0 || arrived.length > 0;
         },
@@ -438,18 +528,32 @@ export async function streamGround(o) {
             }
             o.changed();
         },
-        levels: () => new Map([...tiles].filter(([, t]) => t.seen).map(([k, t]) => [k, t.shown])),
+        levels: () => {
+            const out = new Map();
+            for (const t of tiles.values())
+                if (t.seen)
+                    out.set(key(t.tile), t.shown);
+            return out;
+        },
         dispose() {
             gone = true;
+            if (retryTimer)
+                clearTimeout(retryTimer);
+            retryTimer = undefined;
             renderer.domElement.removeEventListener("webglcontextrestored", restored);
-            for (const t of [...tiles.values()]) {
+            toDrop.length = 0;
+            for (const t of tiles.values()) {
                 t.loading?.abort();
-                drop(t);
+                toDrop.push(t);
             }
+            for (let i = 0; i < toDrop.length; i++)
+                drop(toDrop[i]);
             for (const a of arrived)
                 a.image?.close();
             fadeMap.dispose();
             coast.dispose();
+            if (typeof ImageBitmap !== "undefined" && coast.image instanceof ImageBitmap)
+                coast.image.close();
             sheet.dispose();
             beneath.material.dispose();
             world.remove(beneath);

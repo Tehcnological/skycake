@@ -14,22 +14,22 @@ import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { groundFt } from "./airclass.js";
-import { areaCeilingHundreds, areaCeilingText, areaFloorHundreds, areaFloorText, deepest, drawn, groundOf, inPoly, inRing, isSurface, modeOf, shownIn, tappable as canTap } from "./airspace.js";
+import { areaCeilingHundreds, areaCeilingText, areaFloorHundreds, areaFloorText, deepest, drawn, groundOf, inPoly, inRing, isSurface, modeOf, resolveAreaId, shownIn, tappable as canTap } from "./airspace.js";
 import { decodeDem } from "./dem.js";
 import { drapeRing } from "./drape.js";
 import { EXTENT } from "./fade.js";
-import { farLayer, thin } from "./far.js";
+import { farFloorFt, farLayer, thin } from "./far.js";
+import { FT_PER_NM } from "./geodesic.js";
 import { streamGround } from "./ground.js";
-import { decodeObstacles } from "./obstacles.js";
+import { createObstacleIndex, decodeObstacles, obstacleBoundingSphere } from "./obstacles.js";
 import { splitPathByStatus } from "./procedure.js";
 import { projectionOf } from "./projection.js";
 import { openTerrain } from "./terrain.js";
+import { closeImageSource, createChartTexture, disposeChartTexture, isValidImageSource, loadDecodedImage, uploadTextureSafe } from "./texture.js";
 import { flick, isTap, twoFingers } from "./gesture.js";
 import { fixHit, fixTags, liftOver, placeOrder, tagOpen } from "./roam.js";
 import { FAF_SVG, FIX_SVG } from "./symbols.js";
 import { along, flightLine, flightShares } from "./fly.js";
-import { PLANE_GLB } from "./plane.js";
-const FT_PER_NM = 6076;
 const BLUE = 0x2f6bff;
 const MAGENTA = 0xd0349c;
 const GRAY = 0x7d8a96;
@@ -161,6 +161,7 @@ obstacleTip) {
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, stencil: true });
     renderer.setPixelRatio(Math.min(devicePixelRatio, country ? 3 : 2));
     host.prepend(renderer.domElement);
+    let contextLost = renderer.getContext().isContextLost();
     const controls = new OrbitControls(camera, renderer.domElement);
     // The map keeps to the mouse and stops with it; a touch drag glides on (below).
     controls.enableDamping = false;
@@ -187,8 +188,18 @@ obstacleTip) {
     // Separate conservative cell-maximum grid (when available): used only for AGL anti-poke-through clearance, never as representative ground.
     const maxDem = maxGrid && (await decodeDem(maxGrid));
     // Bilinear between the grid points, which are the ground mesh's vertices; the same sampling the quizzes use.
-    const terrain = country && (await openTerrain(new URL(".", url).href, data.projection));
-    const groundAt = (x, z) => nm(terrain ? terrain.at(...toLatLon(x, z)) : groundFt(data, dem, ...toLatLon(x, z)));
+    let onTerrainLoad;
+    const terrain = country && (await openTerrain(new URL(".", url).href, data.projection, fetch, {
+        conservativeMax: !!data.maxDem,
+        onLoad: (loaded) => onTerrainLoad?.(loaded),
+    }));
+    const groundFtAt = (x, z) => (terrain ? terrain.at(...toLatLon(x, z)) : groundFt(data, dem, ...toLatLon(x, z)));
+    const groundAt = (x, z) => nm(groundFtAt(x, z));
+    // Conservative cell-maximum terrain sampler for AGL sheet anti-poke-through clearance only (never used for ground mesh or readouts).
+    const drapeGroundAt = (x, z) => {
+        const [lat, lon] = toLatLon(x, z);
+        return nm(terrain ? (terrain.maxAt?.(lat, lon) ?? terrain.at(lat, lon)) : groundFt(data, dem, lat, lon));
+    };
     // A sheet a set height above the ground, for floors written AGL. It lies on a grid of cells twice the terrain's,
     // each corner lifted above the highest ground around it (using conservative maxDem when available) so no ridge pokes
     // through; interior cells emit direct quads and only boundary cells are clipped.
@@ -201,7 +212,7 @@ obstacleTip) {
             const [x0, z0] = [Math.min(...xs), Math.min(...zs)], c = Math.max(1.5, (Math.max(...xs) - x0) / 16, (Math.max(...zs) - z0) / 16);
             const nx = Math.ceil((Math.max(...xs) - x0) / c) || 1, nz = Math.ceil((Math.max(...zs) - z0) / c) || 1;
             // Heights every half cell, from half a cell outside.
-            const m = 2 * nx + 3, half = Float32Array.from({ length: m * (2 * nz + 3) }, (_, k) => groundAt(x0 + ((k % m) - 1) * (c / 2), z0 + (Math.floor(k / m) - 1) * (c / 2)));
+            const m = 2 * nx + 3, half = Float32Array.from({ length: m * (2 * nz + 3) }, (_, k) => drapeGroundAt(x0 + ((k % m) - 1) * (c / 2), z0 + (Math.floor(k / m) - 1) * (c / 2)));
             const t = new Float32Array((nx + 1) * (nz + 1));
             for (let j = 0; j <= nz; j++)
                 for (let i = 0; i <= nx; i++) {
@@ -249,19 +260,59 @@ obstacleTip) {
         return geo;
     };
     // A chart over the whole area (sectional or low) and, when on, a sharper one over its own map (TAC or area chart).
-    const load = async (url) => {
-        const t = await new THREE.TextureLoader().loadAsync(url);
-        // Decoded off the main thread now, not in the frame that first draws it.
-        await t.image.decode?.().catch(() => { });
-        t.colorSpace = THREE.SRGBColorSpace;
-        t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    // Decoded explicitly into a pinned ImageBitmap (or strictly decoded HTMLImageElement fallback) clamped to
+    // MAX_TEXTURE_SIZE, with retry on transient decode failures so Blink never feeds undecoded data into texSubImage2D.
+    const textureUrls = new WeakMap();
+    const load = async (url, maxTextureSize = renderer.capabilities.maxTextureSize) => {
+        const decoded = await loadDecodedImage(url, { maxTextureSize });
+        const t = createChartTexture(decoded, renderer.capabilities.getMaxAnisotropy());
+        textureUrls.set(t, url);
         return t;
+    };
+    const ensureUploaded = async (t, url) => {
+        if (disposed || contextLost || renderer.getContext().isContextLost())
+            return false;
+        const first = uploadTextureSafe(renderer, t);
+        if (first.ok || first.reason === "context-lost")
+            return first.ok;
+        const srcUrl = url ?? textureUrls.get(t);
+        if (!srcUrl)
+            return false;
+        console.warn(`skycake: chart upload failed (${first.reason}${first.glError ? ` GL ${first.glError}` : ""}), retrying decode for ${srcUrl}`);
+        const retryCap = first.glError === 1285 ? Math.min(2048, renderer.capabilities.maxTextureSize) : renderer.capabilities.maxTextureSize;
+        try {
+            const decoded = await loadDecodedImage(srcUrl, { maxTextureSize: retryCap, maxAttempts: 2 });
+            const prev = t.image;
+            t.image = decoded.source;
+            t.flipY = decoded.flipY;
+            t.colorSpace = THREE.SRGBColorSpace;
+            t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+            t.needsUpdate = true;
+            closeImageSource(prev);
+            const retry = uploadTextureSafe(renderer, t);
+            if (!retry.ok && retry.reason !== "context-lost") {
+                console.warn(`skycake: chart upload retry failed (${retry.reason}${retry.glError ? ` GL ${retry.glError}` : ""}) for ${srcUrl}`);
+            }
+            return retry.ok;
+        }
+        catch (e) {
+            console.warn(`skycake: chart re-decode failed for ${srcUrl}: ${e}`);
+            return false;
+        }
     };
     const textures = new Map();
     const texture = (url) => {
         if (!textures.has(url))
             textures.set(url, load(url).catch((e) => { textures.delete(url); throw e; }));
         return textures.get(url);
+    };
+    const releaseChartTexture = (t) => {
+        if (!t)
+            return;
+        const u = textureUrls.get(t);
+        if (u)
+            textures.delete(u);
+        disposeChartTexture(t);
     };
     const { tac, low, area } = data.charts;
     await step("chart");
@@ -273,13 +324,29 @@ obstacleTip) {
         return new Uint8Array(await r.arrayBuffer());
     };
     const coastOf = async () => {
-        const r = await fetch(new URL("world.webp", url));
-        if (!r.ok)
-            throw new Error(`skycake: ${r.status} for world.webp`);
-        return createImageBitmap(await r.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+        let lastErr;
+        for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+                const r = await fetch(new URL("world.webp", url), attempt === 2 ? { cache: "reload" } : undefined);
+                if (!r.ok)
+                    throw new Error(`skycake: ${r.status} for world.webp`);
+                const bmp = await createImageBitmap(await r.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+                if (isValidImageSource(bmp))
+                    return bmp;
+                closeImageSource(bmp);
+                throw new Error("skycake: invalid world.webp dimensions");
+            }
+            catch (e) {
+                lastErr = e;
+                if (attempt < 2)
+                    await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
+            }
+        }
+        throw lastErr;
     };
     const [fadeBytes, coast] = terrain ? await Promise.all([fadeOf(), coastOf()]) : [null, null];
-    const streamed = terrain && fadeBytes && coast && (await streamGround({ renderer, world, projection: projectionOf(data), charts: { sectional: data.charts.sectional, low: data.charts.low, tac: data.charts.tac?.url }, map: data.projection, terrain, fade: fadeBytes, coast, changed: () => (dirty = true) }));
+    let streamedBusy = true;
+    const streamed = terrain && fadeBytes && coast && (await streamGround({ renderer, world, projection: projectionOf(data), charts: { sectional: data.charts.sectional, low: data.charts.low, tac: data.charts.tac?.url }, map: data.projection, terrain, fade: fadeBytes, coast, changed: () => { dirty = true; streamedBusy = true; } }));
     await step("airspace");
     const span = (lo, hi, a, b) => [(lo - a) / (b - a), (hi - a) / (b - a)];
     const rectOf = (m) => {
@@ -287,46 +354,61 @@ obstacleTip) {
         const [v0, v1] = span(m.s, m.n, b.s, b.n);
         return new THREE.Vector4(u0, v0, u1, v1);
     };
-    const chartUniforms = { overMap: { value: tacTex }, overRect: { value: tac ? rectOf(tac.bounds) : new THREE.Vector4() }, overOn: { value: tac ? 1 : 0 } };
-    const material = new THREE.MeshLambertMaterial({ map: sectional, alphaMap: softEdge(), transparent: true });
-    // Both charts are sampled everywhere and mixed, so mipmaps stay right along the sharper chart's edge.
-    material.onBeforeCompile = (sh) => {
-        Object.assign(sh.uniforms, chartUniforms);
-        sh.fragmentShader = sh.fragmentShader
-            .replace("#include <common>", "#include <common>\nuniform sampler2D overMap;\nuniform vec4 overRect;\nuniform float overOn;")
-            .replace("#include <map_fragment>", `vec4 baseColor = texture2D( map, vMapUv );
+    let edgeAlpha = null;
+    let chartUniforms = null;
+    let material = null;
+    let chartMesh = null;
+    if (!country) {
+        edgeAlpha = softEdge();
+        chartUniforms = { overMap: { value: tacTex }, overRect: { value: tac ? rectOf(tac.bounds) : new THREE.Vector4() }, overOn: { value: tac ? 1 : 0 } };
+        material = new THREE.MeshLambertMaterial({ map: sectional, alphaMap: edgeAlpha, transparent: true });
+        // Both charts are sampled everywhere and mixed, so mipmaps stay right along the sharper chart's edge.
+        const cu = chartUniforms;
+        material.onBeforeCompile = (sh) => {
+            Object.assign(sh.uniforms, cu);
+            sh.fragmentShader = sh.fragmentShader
+                .replace("#include <common>", "#include <common>\nuniform sampler2D overMap;\nuniform vec4 overRect;\nuniform float overOn;")
+                .replace("#include <map_fragment>", `vec4 baseColor = texture2D( map, vMapUv );
         vec2 overUv = ( vMapUv - overRect.xy ) / ( overRect.zw - overRect.xy );
         vec4 overColor = texture2D( overMap, clamp( overUv, 0.0, 1.0 ) );
         float onOver = overOn * step( 0.0, overUv.x ) * step( overUv.x, 1.0 ) * step( 0.0, overUv.y ) * step( overUv.y, 1.0 );
         diffuseColor *= mix( baseColor, overColor, onOver );`);
-    };
-    if (!country) {
+        };
         const ground = new THREE.PlaneGeometry(width, depth, nx - 1, ny - 1);
         ground.rotateX(-Math.PI / 2);
         const pos = ground.attributes.position;
         for (let i = 0; i < pos.count; i++)
             pos.setY(i, nm(dem ? dem[i] : data.ground));
         ground.computeVertexNormals();
-        const chart = new THREE.Mesh(ground, material);
-        chart.renderOrder = -1;
-        world.add(chart);
+        chartMesh = new THREE.Mesh(ground, material);
+        chartMesh.renderOrder = -1;
+        world.add(chartMesh);
     }
     // The IFR charts load when first picked. The chart on screen stays until the new one is ready, and the latest pick wins.
     let chartTicket = 0;
     const showChart = async (name) => {
         if (streamed)
             return streamed.setChart(name === "area" ? "low" : name); // the maps' low has the area charts in it
+        if (!material || !chartUniforms)
+            return;
         const mine = ++chartTicket;
+        const baseUrl = (name === "area" || name === "low") && low ? low : data.charts.sectional;
         const over = name === "tac" ? tac : name === "area" ? area : undefined;
         let base, overTex;
         try {
-            [base, overTex] = await Promise.all([texture((name === "area" || name === "low") && low ? low : data.charts.sectional), over && texture(over.url)]);
+            [base, overTex] = await Promise.all([texture(baseUrl), over && texture(over.url)]);
         }
         catch (e) {
             // shortcut: the button then names a chart that is not showing, until the next pick tries again. Upgrade if it shows up in use.
             return console.warn(`skycake: ${e}`);
         }
-        if (mine !== chartTicket)
+        if (mine !== chartTicket || disposed)
+            return;
+        if (base !== material.map)
+            await ensureUploaded(base, baseUrl);
+        if (over && overTex && overTex !== chartUniforms.overMap.value)
+            await ensureUploaded(overTex, over.url);
+        if (mine !== chartTicket || disposed)
             return;
         const before = [material.map, chartUniforms.overMap.value];
         material.map = base;
@@ -335,10 +417,10 @@ obstacleTip) {
             chartUniforms.overMap.value = overTex;
             chartUniforms.overRect.value = rectOf(over.bounds);
         }
-        // Only two charts on the GPU at a time, as phones have little room; the images stay loaded, so going back is quick.
+        // Only two charts on the GPU and in decoded bitmap RAM at a time, as phones have little room.
         for (const t of before)
             if (t && t !== base && t !== chartUniforms.overMap.value)
-                t.dispose();
+                releaseChartTexture(t);
         dirty = true;
     };
     // Tags follow their spot on screen. Procedure tags first, then airspace tags, each highest priority first; one that
@@ -353,7 +435,7 @@ obstacleTip) {
     const addTag = (node, at, pri, live, list, more = {}) => {
         tagBox.append(node);
         node.style.visibility = "hidden";
-        list.push({ el: node, at, pri, live, w: 0, h: 0, ...more });
+        list.push({ el: node, at, pri, live, w: 0, h: 0, shown: false, tx: "", ...more });
         return list[list.length - 1];
     };
     const v = new THREE.Vector3();
@@ -361,31 +443,57 @@ obstacleTip) {
     // whole ones, where text is sharpest.
     let sliding = false;
     const px = (n) => (sliding ? n.toFixed(2) : Math.round(n));
+    const taken = [];
     const place = () => {
-        const { clientWidth: w, clientHeight: h } = host;
-        const taken = [], tags = [...placeOrder(approachTags), ...airportTags, ...airwayTags, ...shelfTags];
+        const w = sized[0] || host.clientWidth, h = sized[1] || host.clientHeight;
+        const lists = [approachTags.length ? placeOrder(approachTags) : approachTags, airportTags, airwayTags, shelfTags];
         // Measured together, before anything moves: a measure after a move makes the page lay itself out again.
-        if (tagsOn)
-            for (const t of tags)
-                if (!t.w && t.live())
-                    [t.w, t.h] = [t.el.offsetWidth, t.el.offsetHeight];
-        for (const t of tags) {
-            // The airplane's altitude stays with tags off: an airplane question is asked about it. Fix symbols are part of the path.
-            let show = (tagsOn || t.el.classList.contains("plane") || t.el.classList.contains("sym")) && t.live();
-            if (show) {
-                if (!t.w)
-                    [t.w, t.h] = [t.el.offsetWidth, t.el.offsetHeight];
-                v.set(t.at.x, t.at.y * world.scale.y, t.at.z).project(camera);
-                const x = (v.x * 0.5 + 0.5) * w - t.w / 2, y = (-v.y * 0.5 + 0.5) * h - (t.centered ? t.h / 2 : t.h + (t.over ? liftOver(t.over.h || 16) : 6));
-                // One that shows gives a little before it hides, so two that just touch don't take turns.
-                const m = t.el.style.visibility === "visible" ? -1 : 2, box = [x - m, y - m, x + t.w + m, y + t.h + m];
-                show = v.z < 1 && x > 0 && x + t.w < w && y > 0 && y + t.h < h && !taken.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1]);
-                if (show) {
-                    taken.push(box);
-                    t.el.style.transform = `translate(${px(x)}px, ${px(y)}px)`;
+        for (let li = 0; li < lists.length; li++) {
+            const list = lists[li];
+            for (let i = 0; i < list.length; i++) {
+                const t = list[i];
+                if (!t.w && (tagsOn || t.el.classList.contains("plane") || t.el.classList.contains("sym")) && t.live()) {
+                    t.w = t.el.offsetWidth;
+                    t.h = t.el.offsetHeight;
                 }
             }
-            t.el.style.visibility = show ? "visible" : "hidden";
+        }
+        taken.length = 0;
+        for (let li = 0; li < lists.length; li++) {
+            const list = lists[li];
+            for (let i = 0; i < list.length; i++) {
+                const t = list[i];
+                // The airplane's altitude stays with tags off: an airplane question is asked about it. Fix symbols are part of the path.
+                let show = (tagsOn || t.el.classList.contains("plane") || t.el.classList.contains("sym")) && t.live();
+                if (show) {
+                    v.set(t.at.x, t.at.y * world.scale.y, t.at.z).project(camera);
+                    const x = (v.x * 0.5 + 0.5) * w - t.w / 2, y = (-v.y * 0.5 + 0.5) * h - (t.centered ? t.h / 2 : t.h + (t.over ? liftOver(t.over.h || 16) : 6));
+                    // One that shows gives a little before it hides, so two that just touch don't take turns.
+                    const m = t.shown ? -1 : 2;
+                    const bx0 = x - m, by0 = y - m, bx1 = x + t.w + m, by1 = y + t.h + m;
+                    show = v.z < 1 && x > 0 && x + t.w < w && y > 0 && y + t.h < h;
+                    if (show) {
+                        for (let k = 0; k < taken.length; k += 4) {
+                            if (bx0 < taken[k + 2] && bx1 > taken[k] && by0 < taken[k + 3] && by1 > taken[k + 1]) {
+                                show = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (show) {
+                        taken.push(bx0, by0, bx1, by1);
+                        const tx = `translate(${px(x)}px, ${px(y)}px)`;
+                        if (tx !== t.tx) {
+                            t.tx = tx;
+                            t.el.style.transform = tx;
+                        }
+                    }
+                }
+                if (show !== t.shown) {
+                    t.shown = show;
+                    t.el.style.visibility = show ? "visible" : "hidden";
+                }
+            }
         }
     };
     const span2 = ([p, q]) => {
@@ -448,6 +556,11 @@ obstacleTip) {
             lives.push(live);
         }
     const livesOf = new Map(lives.map((l) => [l.area, l]));
+    const knownAreaIds = new Set(data.areas.map((a) => a.id));
+    const liveById = (id) => {
+        const resolved = resolveAreaId(id, knownAreaIds);
+        return lives.find((x) => x.area.id === resolved);
+    };
     // Where an area's tag goes: in its largest ring, off the smaller areas of its type lying over it (a Class B's core under a shelf).
     const spots = new Map();
     const tagSpot = (l) => {
@@ -477,12 +590,13 @@ obstacleTip) {
         world.add(group);
         live.clear = () => {
             live.clear = undefined;
+            live.draped = false;
             world.remove(group);
             group.traverse((o) => {
                 const m = o;
                 m.geometry?.dispose();
                 for (const x of [m.material ?? []].flat())
-                    if (x.userData.own)
+                    if (!country || x.userData.own)
                         x.dispose();
             });
             group.clear();
@@ -579,6 +693,7 @@ obstacleTip) {
             for (const h of rHoles)
                 shape.holes.push(new THREE.Path(h.map((p) => new THREE.Vector2(p[0], -p[1]))));
             if (!s.walls) {
+                live.draped = true;
                 const sheet = drape(r, rHoles, nm(area.floorAgl ?? (area.floor - surface)));
                 // One layer, as the fills: overlapping 700 ft areas at one height tint once and don't fight.
                 const mesh = new THREE.Mesh(sheet, paint(`${area.kind} sheet`, () => new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer })));
@@ -608,6 +723,7 @@ obstacleTip) {
             live.picks.push(fill);
             group.add(fill);
             if (aglDrapeFloor) {
+                live.draped = true;
                 const aglSheet = drape(r, rHoles, nm(area.floorAgl));
                 const aglMesh = new THREE.Mesh(aglSheet, roof);
                 aglMesh.renderOrder = s.over ? 3 : 2;
@@ -676,14 +792,29 @@ obstacleTip) {
                 airportTag(a);
     const tappable = lives.filter((l) => canTap(l.area.kind)).sort((a, c) => a.size - c.size);
     // Optional FAA Digital Obstacle File (DOF >= 500 ft AGL) visualization layer: lazy-loaded on demand and rendered in
-    // 2 InstancedMesh draw calls total (slender hazard masts + pinnacle beacons); OFF by default.
+    // 2 static InstancedMesh draw calls total (slender hazard masts + pinnacle beacons); OFF by default.
     // Visualization only: the 500 ft AGL threshold does NOT establish obstacle clearance or terrain safety.
     const obstacleGroup = new THREE.Group();
     obstacleGroup.visible = false;
     world.add(obstacleGroup);
-    let obstacleMesh = null;
-    let obstacleItems = []; // as drawn: the nth mast's obstacle
+    const obsWide = { value: 1 };
+    const OBS_PROGRAM_KEY = "skycake-obstacle-v1";
+    const withObsWidth = (m) => {
+        m.customProgramCacheKey = () => OBS_PROGRAM_KEY;
+        m.onBeforeCompile = (sh) => {
+            sh.uniforms.uObsWide = obsWide;
+            sh.vertexShader = sh.vertexShader
+                .replace("#include <common>", "#include <common>\nuniform float uObsWide;")
+                .replace("#include <begin_vertex>", "#include <begin_vertex>\ntransformed.xz *= uObsWide;");
+        };
+        return m;
+    };
+    let obstacleIndex = null;
+    let obstacleSpots = [];
+    let obstacleMasts = null;
+    let obstacleTips = null;
     let layObstacles = () => { };
+    let updateObstaclesTerrain = (_loaded) => { };
     let obstacleLoad = null;
     const ensureObstacles = () => {
         if (obstacleLoad)
@@ -699,97 +830,161 @@ obstacleTip) {
                 return;
             const cone = new THREE.ConeGeometry(0.09, 1, 6);
             cone.translate(0, 0.5, 0);
-            const masts = new THREE.InstancedMesh(cone, new THREE.MeshBasicMaterial({ color: 0xff5a26, transparent: true, opacity: 0.9 }), items.length);
+            const masts = new THREE.InstancedMesh(cone, withObsWidth(new THREE.MeshBasicMaterial({ color: 0xff5a26, transparent: true, opacity: 0.9 })), items.length);
             masts.renderOrder = 1.5;
             const tipGeo = new THREE.OctahedronGeometry(0.11, 0);
-            const tips = new THREE.InstancedMesh(tipGeo, new THREE.MeshBasicMaterial({ color: 0xffd166 }), items.length);
+            const tips = new THREE.InstancedMesh(tipGeo, withObsWidth(new THREE.MeshBasicMaterial({ color: 0xffd166 })), items.length);
             tips.renderOrder = 1.6;
-            const spots = items.map((it) => {
+            const spots = new Array(items.length);
+            const mArr = masts.instanceMatrix.array;
+            const tArr = tips.instanceMatrix.array;
+            for (let i = 0; i < items.length; i++) {
+                const it = items[i];
                 const [x, z] = toMap(it.lat, it.lon);
-                // A map's own ground is coarse until it streams in, so the FAA's figures give the base, and it runs 250 ft on
-                // down so none hangs over ground drawn a little low.
-                const baseY = country ? nm(it.amsl - it.agl - 250) : groundAt(x, z);
-                const topY = Math.max(baseY + nm(it.agl), nm(it.amsl));
-                return { it, x, z, baseY, h: Math.max(nm(100), topY - baseY) };
-            });
-            const m = new THREE.Matrix4(), q = new THREE.Quaternion(), posV = new THREE.Vector3(), sclV = new THREE.Vector3();
-            const lay = (list, wide) => {
-                obstacleItems = list.map((s) => s.it);
-                list.forEach(({ x, z, baseY, h }, i) => {
-                    masts.setMatrixAt(i, m.compose(posV.set(x, baseY, z), q, sclV.set(wide, h, wide)));
-                    tips.setMatrixAt(i, m.compose(posV.set(x, baseY + h, z), q, sclV.set(wide, 0.25, wide)));
-                });
-                masts.count = tips.count = list.length;
-                masts.instanceMatrix.needsUpdate = tips.instanceMatrix.needsUpdate = true;
-            };
-            lay(spots, 1);
-            masts.computeBoundingSphere();
-            tips.computeBoundingSphere();
-            // A map has too many to draw at once: only those in view, and wider from far off, or they would be thinner than a pixel.
-            if (country)
+                // On national maps, anchor base cleanly into streamed terrain without ever raising the top above FAA AMSL.
+                const baseY = country ? Math.min(groundAt(x, z), nm(it.amsl - it.agl - 250)) : groundAt(x, z);
+                const topY = country ? nm(it.amsl) : Math.max(baseY + nm(it.agl), nm(it.amsl));
+                const h = Math.max(nm(100), topY - baseY);
+                spots[i] = { obstacle: it, x, z, baseY, topY: baseY + h };
+                const o = i * 16;
+                mArr[o] = 1;
+                mArr[o + 1] = 0;
+                mArr[o + 2] = 0;
+                mArr[o + 3] = 0;
+                mArr[o + 4] = 0;
+                mArr[o + 5] = h;
+                mArr[o + 6] = 0;
+                mArr[o + 7] = 0;
+                mArr[o + 8] = 0;
+                mArr[o + 9] = 0;
+                mArr[o + 10] = 1;
+                mArr[o + 11] = 0;
+                mArr[o + 12] = x;
+                mArr[o + 13] = baseY;
+                mArr[o + 14] = z;
+                mArr[o + 15] = 1;
+                tArr[o] = 1;
+                tArr[o + 1] = 0;
+                tArr[o + 2] = 0;
+                tArr[o + 3] = 0;
+                tArr[o + 4] = 0;
+                tArr[o + 5] = 0.25;
+                tArr[o + 6] = 0;
+                tArr[o + 7] = 0;
+                tArr[o + 8] = 0;
+                tArr[o + 9] = 0;
+                tArr[o + 10] = 1;
+                tArr[o + 11] = 0;
+                tArr[o + 12] = x;
+                tArr[o + 13] = baseY + h;
+                tArr[o + 14] = z;
+                tArr[o + 15] = 1;
+            }
+            masts.count = tips.count = items.length;
+            masts.instanceMatrix.needsUpdate = tips.instanceMatrix.needsUpdate = true;
+            const sphere = obstacleBoundingSphere(spots);
+            masts.boundingSphere = new THREE.Sphere(new THREE.Vector3(sphere.cx, sphere.cy, sphere.cz), sphere.radius);
+            tips.boundingSphere = masts.boundingSphere.clone();
+            obstacleSpots = spots;
+            obstacleMasts = masts;
+            obstacleTips = tips;
+            obstacleIndex = createObstacleIndex(spots);
+            // Scale mast width smoothly via shader uniform so GPU instance matrices stay static during pan/drag.
+            if (country) {
+                obsWide.value = Math.max(1, camera.position.distanceTo(controls.target) / 150);
                 layObstacles = () => {
-                    const dist = camera.position.distanceTo(controls.target);
-                    lay(spots.filter((s) => inView(s.x, s.z, dist / 10)), Math.max(1, dist / 150));
+                    obsWide.value = Math.max(1, camera.position.distanceTo(controls.target) / 150);
                 };
-            obstacleMesh = masts;
+                updateObstaclesTerrain = (loaded) => {
+                    let changed = false;
+                    for (let i = 0; i < obstacleSpots.length; i++) {
+                        const s = obstacleSpots[i];
+                        const it = s.obstacle;
+                        if (loaded && (it.lat < loaded.s || it.lat > loaded.n || it.lon < loaded.w || it.lon > loaded.e))
+                            continue;
+                        const baseY = Math.min(groundAt(s.x, s.z), nm(it.amsl - it.agl - 250));
+                        if (Math.abs(baseY - s.baseY) < 1e-4)
+                            continue;
+                        const h = Math.max(nm(100), nm(it.amsl) - baseY);
+                        s.baseY = baseY;
+                        s.topY = baseY + h;
+                        const o = i * 16;
+                        mArr[o + 5] = h;
+                        mArr[o + 13] = baseY;
+                        tArr[o + 13] = baseY + h;
+                        obstacleIndex?.expandY(baseY);
+                        changed = true;
+                    }
+                    if (changed)
+                        masts.instanceMatrix.needsUpdate = tips.instanceMatrix.needsUpdate = true;
+                };
+            }
             obstacleGroup.add(masts, tips);
             dirty = true;
         })();
         return obstacleLoad;
     };
     // Airways stand at their minimum enroute altitude; a leg with none lies on the chart. A stem from the ground up to each
-    // fix shows its height and joins legs at different heights. Built once: only the mode shows or hides them.
+    // fix shows its height and joins legs at different heights. Built lazily on first IFR switch on country maps.
     const airways = new THREE.Group();
     airways.visible = false;
     world.add(airways);
-    const legs = [], stems = [];
-    /** Tags of a map's airways and fixes, made as they come near. */
-    const awyTags = [];
-    const awyTag = (node, at, pri) => {
-        const make = () => addTag(node(), at, pri, isIfr, airwayTags);
-        if (country)
-            awyTags.push({ at, make });
-        else
-            make();
-    };
     const isIfr = () => mode === "ifr";
-    const usedLegs = new Set();
-    for (const a of data.airways) {
-        const longest = [...a.legs].sort((l, m) => span2(m.pts) - span2(l.pts));
-        // Each airway's name goes on its longest leg no other airway's name is on, so names on a shared route don't stack.
-        const home = longest.find((l) => !usedLegs.has(String(l.pts))) ?? longest[0];
-        usedLegs.add(String(home.pts));
-        for (const l of a.legs) {
-            const [[x0, z0], [x1, z1]] = l.pts.map(([lat, lon]) => toMap(lat, lon));
-            const up = (x, z) => (l.ft === null ? groundAt(x, z) + nm(100) : nm(l.ft));
-            // A leg on the chart follows the ground; one at altitude is straight.
-            const steps = l.ft === null ? Math.max(1, Math.ceil(Math.hypot(x1 - x0, z1 - z0))) : 1;
-            for (let s = 0; s < steps; s++) {
-                const [xa, za, xb, zb] = [x0 + ((x1 - x0) * s) / steps, z0 + ((z1 - z0) * s) / steps, x0 + ((x1 - x0) * (s + 1)) / steps, z0 + ((z1 - z0) * (s + 1)) / steps];
-                legs.push(xa, up(xa, za), za, xb, up(xb, zb), zb);
-            }
-            if (l === home) {
-                const [x, z] = [(x0 + x1) / 2, (z0 + z1) / 2];
-                awyTag(() => el("div", "tag awy", a.name), new THREE.Vector3(x, up(x, z), z), 0);
+    /** Tags of a map's airways and fixes, made as they come near. */
+    const awySpots = [];
+    let airwaysBuilt = false;
+    const ensureAirways = () => {
+        if (airwaysBuilt)
+            return;
+        airwaysBuilt = true;
+        const legs = [], stems = [];
+        const awyTag = (node, at, pri) => {
+            const make = () => addTag(node(), at, pri, isIfr, airwayTags);
+            if (country)
+                awySpots.push({ of: at, x: at.x, z: at.z, make, rank: 0 });
+            else
+                make();
+        };
+        const usedLegs = new Set();
+        for (const a of data.airways) {
+            const longest = [...a.legs].sort((l, m) => span2(m.pts) - span2(l.pts));
+            // Each airway's name goes on its longest leg no other airway's name is on, so names on a shared route don't stack.
+            const home = longest.find((l) => !usedLegs.has(String(l.pts))) ?? longest[0];
+            usedLegs.add(String(home.pts));
+            for (const l of a.legs) {
+                const [[x0, z0], [x1, z1]] = l.pts.map(([lat, lon]) => toMap(lat, lon));
+                const up = (x, z) => (l.ft === null ? groundAt(x, z) + nm(100) : nm(l.ft));
+                // A leg on the chart follows the ground; one at altitude is straight.
+                const steps = l.ft === null ? Math.max(1, Math.ceil(Math.hypot(x1 - x0, z1 - z0))) : 1;
+                for (let s = 0; s < steps; s++) {
+                    const [xa, za, xb, zb] = [x0 + ((x1 - x0) * s) / steps, z0 + ((z1 - z0) * s) / steps, x0 + ((x1 - x0) * (s + 1)) / steps, z0 + ((z1 - z0) * (s + 1)) / steps];
+                    legs.push(xa, up(xa, za), za, xb, up(xb, zb), zb);
+                }
+                if (l === home) {
+                    const [x, z] = [(x0 + x1) / 2, (z0 + z1) / 2];
+                    awyTag(() => el("div", "tag awy", a.name), new THREE.Vector3(x, up(x, z), z), 0);
+                }
             }
         }
-    }
-    for (const w of data.waypoints) {
-        const [x, z] = toMap(w.lat, w.lon);
-        if (w.ft !== null)
-            stems.push(x, groundAt(x, z), z, x, nm(w.ft), z);
-        awyTag(() => el("div", "tag wp", w.name), new THREE.Vector3(x, w.ft === null ? groundAt(x, z) + nm(100) : nm(w.ft), z), 1);
-    }
-    if (legs.length) {
-        // As procedures: a black outline that writes no depth, under the color.
-        const under = new LineSegments2(new LineSegmentsGeometry().setPositions(legs), new LineMaterial({ color: 0x000000, linewidth: 4.2, transparent: true, depthWrite: false }));
-        under.renderOrder = 0.1;
-        const line = new LineSegments2(new LineSegmentsGeometry().setPositions(legs), new LineMaterial({ color: AIRWAY, linewidth: 3, transparent: true }));
-        line.renderOrder = 0.2;
-        airways.add(under, line);
-    }
-    if (stems.length)
-        airways.add(new LineSegments2(new LineSegmentsGeometry().setPositions(stems), fat(AIRWAY, 1.2, false, 0.8)));
+        for (const w of data.waypoints) {
+            const [x, z] = toMap(w.lat, w.lon);
+            if (w.ft !== null)
+                stems.push(x, groundAt(x, z), z, x, nm(w.ft), z);
+            awyTag(() => el("div", "tag wp", w.name), new THREE.Vector3(x, w.ft === null ? groundAt(x, z) + nm(100) : nm(w.ft), z), 1);
+        }
+        if (legs.length) {
+            // As procedures: a black outline that writes no depth, under the color.
+            const under = new LineSegments2(new LineSegmentsGeometry().setPositions(legs), new LineMaterial({ color: 0x000000, linewidth: 4.2, transparent: true, depthWrite: false }));
+            under.renderOrder = 0.1;
+            const line = new LineSegments2(new LineSegmentsGeometry().setPositions(legs), new LineMaterial({ color: AIRWAY, linewidth: 3, transparent: true }));
+            line.renderOrder = 0.2;
+            airways.add(under, line);
+        }
+        if (stems.length)
+            airways.add(new LineSegments2(new LineSegmentsGeometry().setPositions(stems), fat(AIRWAY, 1.2, false, 0.8)));
+    };
+    if (!country)
+        ensureAirways();
     // ---- A whole-country map. The raised areas nearest the view stand in full; the rest draw from one simplified mesh a type.
     const FULL = 80, KEEP = 110; // areas in full: built up to; kept while still among the nearest
     const AIRWAYS_WITHIN = 500; // past this they fade, and are gone by half again as far and a little
@@ -832,7 +1027,6 @@ obstacleTip) {
         // From far off the busiest fields keep their tags.
         return { of: a, x, z, make: () => airportTag(a), rank: Math.min(a.procedures.length, 60) / 40 };
     }) : [];
-    const awySpots = awyTags.map((t) => ({ of: t, x: t.at.x, z: t.at.z, make: t.make, rank: 0 }));
     let toStand = [], surveyed = "", surveyAt = 0;
     /** What stands in full, what is drawn from far, and whose tags show. True when anything changed. */
     const survey = (now) => {
@@ -850,6 +1044,8 @@ obstacleTip) {
                     l.clear();
             toStand = close.slice(0, FULL).filter((l) => !l.clear);
             nearTags(airportSpots, airportTags, tagsOn);
+            if (mode === "ifr")
+                ensureAirways();
             nearTags(awySpots, airwayTags, tagsOn && mode === "ifr" && dist < 1.2 * AIRWAYS_WITHIN);
             drawFar();
             if (obstacleGroup.visible)
@@ -872,13 +1068,36 @@ obstacleTip) {
         const from = (l) => !l.clear && (l.goal === 1 || l.t > 0) && inMode(l);
         for (const kind of new Set(lives.filter((l) => !far.has(l.area.kind) && from(l)).map((l) => l.area.kind))) {
             const s = STYLE[kind], flat = kind === "DC60", lines = flat || kind === "MODEC";
-            const layer = farLayer(lives.filter((l) => l.area.kind === kind).map((l) => ({ area: l.area, rings: l.rings })), { color: s.color, roof: lines ? 0 : s.roof, wall: lines ? 0 : s.wall, walls: s.walls && !lines, over: !!s.over, turn: turn(kind) }, (a) => nm(Math.max(a.floor, a.ground ?? 0)), (a, x, z) => (flat ? groundAt(x, z) + nm(100) : s.walls ? nm(a.ceiling) : groundAt(x, z) + nm(a.floor - (a.ground ?? 0))));
+            const layer = farLayer(lives.filter((l) => l.area.kind === kind).map((l) => ({ area: l.area, rings: l.rings, holes: l.holes })), { color: s.color, roof: lines ? 0 : s.roof, wall: lines ? 0 : s.wall, walls: s.walls && !lines, over: !!s.over, turn: turn(kind) }, (a, x, z) => nm(farFloorFt(a, groundOf(a, data), groundFtAt, x, z)), (a, x, z) => (flat ? groundAt(x, z) + nm(100) : s.walls ? nm(a.ceiling) : groundAt(x, z) + nm(a.floorAgl ?? (a.floor - (a.ground ?? 0)))));
             far.set(kind, layer);
             world.add(layer.group);
         }
         for (const layer of far.values())
             layer.show((a) => from(livesOf.get(a)));
     };
+    if (country) {
+        onTerrainLoad = (loaded) => {
+            let refreshed = false;
+            for (const l of lives) {
+                if (!l.clear || !l.draped)
+                    continue;
+                const [s, n, w, e] = l.box;
+                if (n >= loaded.s && s <= loaded.n && e >= loaded.w && w <= loaded.e) {
+                    l.clear();
+                    refreshed = true;
+                }
+            }
+            if (refreshed) {
+                surveyed = "";
+                surveyAt = 0;
+                dirty = true;
+            }
+            if (obstacleGroup.visible) {
+                updateObstaclesTerrain(loaded);
+                dirty = true;
+            }
+        };
+    }
     const setKind = (kind) => raised(kind, lives.some((l) => l.area.kind === kind && l.goal === 1));
     const put = (l, on) => {
         if (l.goal !== (on ? 1 : 0))
@@ -1069,8 +1288,8 @@ obstacleTip) {
     let flight = null, planeTag = null;
     const planeAt = new THREE.Vector3(), planeTagAt = new THREE.Vector3();
     let perNm = 1; // the model's scale for a 1 NM span
-    const loadCraft = () => (craftLoad ??= new GLTFLoader()
-        .parseAsync(Uint8Array.from(atob(PLANE_GLB), (c) => c.charCodeAt(0)).buffer, "")
+    const loadCraft = () => (craftLoad ??= import("./plane.js")
+        .then(({ PLANE_GLB }) => new GLTFLoader().parseAsync(Uint8Array.from(atob(PLANE_GLB), (c) => c.charCodeAt(0)).buffer, ""))
         .then((gltf) => {
         const model = gltf.scene;
         // The propeller turns about its own centre, not the model's origin.
@@ -1141,20 +1360,31 @@ obstacleTip) {
     host.append(badgeBox);
     let badges = [];
     const placeBadges = () => {
-        const { clientWidth: w, clientHeight: h } = host;
-        for (const b of badges) {
+        if (!badges.length)
+            return;
+        const w = sized[0] || host.clientWidth, h = sized[1] || host.clientHeight;
+        for (let i = 0; i < badges.length; i++) {
+            const b = badges[i];
             v.set(b.at.x, b.at.y * world.scale.y, b.at.z).project(camera);
             const x = (v.x * 0.5 + 0.5) * w, y = (-v.y * 0.5 + 0.5) * h;
             const show = v.z < 1 && x >= 0 && x <= w && y >= 0 && y <= h;
-            b.el.style.visibility = show ? "visible" : "hidden";
-            if (show)
-                b.el.style.transform = `translate(${px(x - 12)}px, ${px(y - 12)}px)`;
+            if (show !== b.shown) {
+                b.shown = show;
+                b.el.style.visibility = show ? "visible" : "hidden";
+            }
+            if (show) {
+                const tx = `translate(${px(x - 12)}px, ${px(y - 12)}px)`;
+                if (tx !== b.tx) {
+                    b.tx = tx;
+                    b.el.style.transform = tx;
+                }
+            }
         }
     };
     // Where a candidate's badge goes: an area where its chart tag goes (raised: at its ceiling), a fix at its altitude, an airport on the ground.
     const badgeAt = (c) => {
         if ("area" in c) {
-            const l = lives.find((x) => x.area.id === c.area);
+            const l = liveById(c.area);
             if (!l)
                 return null;
             const [x, z] = tagSpot(l);
@@ -1176,7 +1406,7 @@ obstacleTip) {
         if (plate) {
             world.remove(plate);
             plate.geometry.dispose();
-            plate.material.map?.dispose();
+            disposeChartTexture(plate.material.map);
             plate.material.dispose();
             plate = null;
             dirty = true;
@@ -1184,11 +1414,12 @@ obstacleTip) {
         if (!d)
             return;
         // With the heights the ground is drawn from there, or a hill would cover it.
-        const [map] = await Promise.all([new THREE.TextureLoader().loadAsync(d.url).catch(() => null), terrain?.near(d.bounds)]);
-        if (!map || ticket !== plateTicket)
-            return map?.dispose();
-        map.colorSpace = THREE.SRGBColorSpace;
-        map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+        const [map] = await Promise.all([load(d.url).catch(() => null), terrain?.near(d.bounds)]);
+        if (!map || ticket !== plateTicket || disposed)
+            return disposeChartTexture(map);
+        await ensureUploaded(map, d.url);
+        if (ticket !== plateTicket || disposed)
+            return disposeChartTexture(map);
         // The image's top is north, which leans on the USA and Alaska maps: each point goes by its own latitude and longitude.
         const { s, n, w, e } = d.bounds, geo = new THREE.PlaneGeometry(1, 1, 24, 24);
         const at = geo.attributes.position, uv = geo.attributes.uv;
@@ -1208,8 +1439,10 @@ obstacleTip) {
         return new THREE.Vector3(x, groundAt(x, z), z);
     };
     const targetSpots = (t, procs) => {
-        if ("area" in t)
-            return lives.filter((l) => l.area.id === t.area).flatMap(ringSpots);
+        if ("area" in t) {
+            const resolved = resolveAreaId(t.area, knownAreaIds);
+            return lives.filter((l) => l.area.id === resolved).flatMap(ringSpots);
+        }
         if ("fix" in t)
             return procs.flatMap((p) => p.fixes).filter((f) => f.name === t.fix).slice(0, 1).map((f) => toLocal([f.lat, f.lon, f.ft]));
         if ("procedure" in t)
@@ -1296,6 +1529,8 @@ obstacleTip) {
         label(l && l.area, e.clientX - r.left, e.clientY - r.top);
     };
     const el3d = renderer.domElement;
+    const listeners = new AbortController();
+    const { signal } = listeners;
     const usePointer = (e) => {
         const pen = e.pointerType === "pen";
         if (pen === host.hasAttribute("data-pen"))
@@ -1304,8 +1539,8 @@ obstacleTip) {
         controls.enableZoom = !pen;
         label(null, 0, 0);
     };
-    el3d.addEventListener("pointerover", usePointer);
-    el3d.addEventListener("pointerdown", usePointer, { capture: true });
+    el3d.addEventListener("pointerover", usePointer, { signal });
+    el3d.addEventListener("pointerdown", usePointer, { capture: true, signal });
     // The wheel zooms about the ground under the pointer. Taken before OrbitControls sees it.
     host.addEventListener("wheel", (e) => {
         // Over a tag too: it lies on the map.
@@ -1321,16 +1556,16 @@ obstacleTip) {
         takeOver();
         about(groundUnder(at(e)) ?? controls.target.clone(), Math.exp(by * 0.0015));
         touchMoved();
-    }, { capture: true, passive: false });
+    }, { capture: true, passive: false, signal });
     el3d.addEventListener("pointermove", (e) => {
         usePointer(e);
         if (e.pointerType === "mouse" && !e.buttons) {
-            if (obstacleMesh && obstacleGroup.visible && obstacleTip) {
+            if (obstacleIndex && obstacleGroup.visible && obstacleTip) {
                 const r = el3d.getBoundingClientRect();
                 ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
-                const hit = ray.intersectObject(obstacleMesh, false)[0];
-                if (hit?.instanceId !== undefined && obstacleItems[hit.instanceId]) {
-                    obstacleTip(obstacleItems[hit.instanceId], e.clientX - r.left, e.clientY - r.top);
+                const hit = obstacleIndex.pickRay([ray.ray.origin.x, ray.ray.origin.y, ray.ray.origin.z], [ray.ray.direction.x, ray.ray.direction.y, ray.ray.direction.z], world.scale.y, obsWide.value);
+                if (hit) {
+                    obstacleTip(hit, e.clientX - r.left, e.clientY - r.top);
                     return;
                 }
             }
@@ -1340,12 +1575,12 @@ obstacleTip) {
             if (f !== pointedFix)
                 [pointedFix, dirty] = [f, true];
         }
-    });
+    }, { signal });
     el3d.addEventListener("pointerleave", () => {
         label(null, 0, 0);
         if (pointedFix)
             [pointedFix, dirty] = [null, true];
-    });
+    }, { signal });
     // A tap (not a drag): a flat area rises; a raised one is picked, then lowers on the next tap.
     let down = [0, 0], downAt = 0, most = 0;
     let downType = "";
@@ -1379,7 +1614,7 @@ obstacleTip) {
         regrip();
         // Every finger's lift must reach the view, even over the tab bar, or it stays counted as down.
         el3d.setPointerCapture(e.pointerId);
-    });
+    }, { signal });
     /** Where the mouse or pen holding the map was last. */
     let held = null;
     const UP = new THREE.Vector3(0, 1, 0);
@@ -1480,12 +1715,12 @@ obstacleTip) {
         const shift = slide(was, now);
         drag.move(shift.x, shift.z, e.timeStamp);
         touchMoved();
-    });
+    }, { signal });
     el3d.addEventListener("pointercancel", (e) => {
         drag.clear();
         fingers.delete(e.pointerId);
         regrip();
-    });
+    }, { signal });
     const pickAt = (e, touch) => {
         if (!isTap({ fingers: most, moved: Math.hypot(e.clientX - down[0], e.clientY - down[1]), ms: touch ? performance.now() - downAt : 0 }, loose))
             return;
@@ -1526,7 +1761,7 @@ obstacleTip) {
         el3d.addEventListener(type, () => {
             held = null;
             host.removeAttribute("data-held");
-        });
+        }, { signal });
     el3d.addEventListener("pointerup", (e) => {
         const touch = fingers.delete(e.pointerId);
         regrip();
@@ -1536,14 +1771,17 @@ obstacleTip) {
         drag.clear();
         if (!fingers.size && e.pointerType !== "mouse" && (touch || e.button === 0))
             pickAt(e, touch);
-    });
+    }, { signal });
     el3d.addEventListener("click", (e) => {
         if (downType === "mouse")
             pickAt(e, false);
-    });
+    }, { signal });
     let sized = [0, 0];
     let looping = false;
+    let disposed = false;
     const size = () => {
+        if (disposed)
+            return;
         const { clientWidth: w, clientHeight: h } = host;
         const changed = sized[0] > 0 && (w !== sized[0] || h !== sized[1]);
         sized = [w, h];
@@ -1556,6 +1794,8 @@ obstacleTip) {
         // A new shape (full screen, a turned phone) would clip what was in view.
         if (changed && framed)
             frame(framed.spots, framed.tilt, true);
+        if (streamed)
+            streamedBusy = true;
         // Drawn now: setSize clears the canvas, and waiting for the next frame shows it blank (a flash while dragging the
         // plate's divider). Not before the loop starts, when the scene is still being built.
         if (looping)
@@ -1563,19 +1803,25 @@ obstacleTip) {
         else
             dirty = true;
     };
-    new ResizeObserver(size).observe(host);
+    const resizeObserver = new ResizeObserver(size);
+    resizeObserver.observe(host);
     size();
     const view = {
         dem: () => dem,
         maxDem: () => maxDem,
         obstacles: async (on) => {
             obstacleGroup.visible = on; // before the wait: turned off while the file loads, it stays off
-            if (on)
+            if (on) {
+                const had = !!obstacleLoad;
                 await ensureObstacles();
-            if (on)
-                layObstacles();
-            if (!on)
+                if (had) {
+                    updateObstaclesTerrain();
+                    layObstacles();
+                }
+            }
+            else {
                 label(null, 0, 0);
+            }
             dirty = true;
         },
         setA11y: (on) => {
@@ -1639,7 +1885,7 @@ obstacleTip) {
             dirty = true;
         },
         raiseArea: (id, on) => {
-            const l = lives.find((x) => x.area.id === id);
+            const l = liveById(id);
             if (l)
                 set(l, on);
         },
@@ -1649,6 +1895,8 @@ obstacleTip) {
             mode = modeOf(sc.chart);
             keepRaised = sc.keepRaised;
             settled = false;
+            if (mode === "ifr")
+                ensureAirways();
             airways.visible = mode === "ifr";
             for (const l of lives) {
                 put(l, sc.raised.has(l.area.id));
@@ -1762,7 +2010,8 @@ obstacleTip) {
             // The airplane, at a point or flying a procedure's route; its tag is the altitude.
             const plane = sc.airplane;
             const file = plane && "along" in plane ? [...procs, ...framing].find((p) => same(p, plane.along)) : undefined;
-            flight = !plane ? null : "at" in plane ? [plane.at] : file ? flightLine(file) : null;
+            const flownLine = file ? flightLine(file) : null;
+            flight = !plane ? null : "at" in plane ? [plane.at] : flownLine?.length ? flownLine : null;
             if (plane && !flight)
                 console.warn("skycake: the airplane's procedure was not passed to apply");
             planeTag = null;
@@ -1868,7 +2117,7 @@ obstacleTip) {
             if (!c)
                 return;
             if ("area" in c) {
-                const l = lives.find((x) => x.area.id === c.area);
+                const l = liveById(c.area);
                 focusMark = new THREE.Group().add(...(l ? [...l.rings, ...l.holes.flat()].map((r) => loop(r, 0xffffff, 3)) : []));
             }
             else {
@@ -1888,8 +2137,9 @@ obstacleTip) {
                 if (!at)
                     return [];
                 const b = el("span", "badge", String(i + 1));
+                b.style.visibility = "hidden";
                 badgeBox.append(b);
-                return [{ el: b, at }];
+                return [{ el: b, at, shown: false, tx: "" }];
             });
             placeBadges();
         },
@@ -1908,14 +2158,118 @@ obstacleTip) {
                 t.w = 0; // the altitudes change the tags' widths
             dirty = true;
         },
+        dispose: () => {
+            if (disposed)
+                return;
+            disposed = true;
+            looping = false;
+            renderer.setAnimationLoop(null);
+            resizeObserver.disconnect();
+            listeners.abort();
+            controls.dispose();
+            streamed?.dispose();
+            for (const l of lives)
+                l.clear?.();
+            widened.length = 0;
+            for (const m of shared.values())
+                m.dispose();
+            shared.clear();
+            for (const f of far.values()) {
+                dispose(f.group);
+                world.remove(f.group);
+            }
+            far.clear();
+            clearRoute();
+            dispose(airways);
+            world.remove(airways);
+            if (obstacleMasts || obstacleTips) {
+                dispose(obstacleGroup);
+                obstacleMasts = obstacleTips = null;
+            }
+            world.remove(obstacleGroup);
+            unfocus();
+            if (plate) {
+                world.remove(plate);
+                plate.geometry.dispose();
+                disposeChartTexture(plate.material.map);
+                plate.material.dispose();
+                plate = null;
+            }
+            if (craft) {
+                dispose(craft);
+                scene.remove(craft);
+                craft = null;
+            }
+            if (chartMesh) {
+                chartMesh.geometry.dispose();
+                world.remove(chartMesh);
+                chartMesh = null;
+            }
+            material?.dispose();
+            edgeAlpha?.dispose();
+            hatch.dispose();
+            disposeChartTexture(sectional);
+            disposeChartTexture(tacTex);
+            for (const p of textures.values())
+                void p.then((t) => disposeChartTexture(t)).catch(() => { });
+            textures.clear();
+            tagBox.remove();
+            badgeBox.remove();
+            el3d.remove();
+            renderer.dispose();
+            renderer.forceContextLoss?.();
+        },
     };
     frame(whole(), country ? WHOLE_TILT : 32, true);
     // The first frame's work, the chart uploads and every shader (hidden things too, for the first raise), done now,
     // under the page's loading screen, not as a stall once the map is up.
+    const draw = () => {
+        if (disposed || contextLost || renderer.getContext().isContextLost())
+            return;
+        dirty = false;
+        renderer.render(scene, camera);
+        place();
+        placeBadges();
+    };
+    el3d.addEventListener("webglcontextlost", (e) => {
+        e.preventDefault();
+        contextLost = true;
+    }, { signal });
+    el3d.addEventListener("webglcontextrestored", () => {
+        contextLost = false;
+        if (disposed)
+            return;
+        hatch.needsUpdate = true;
+        if (edgeAlpha)
+            edgeAlpha.needsUpdate = true;
+        const tasks = [];
+        if (!country && material && chartUniforms) {
+            if (material.map && isValidImageSource(material.map.image)) {
+                tasks.push(ensureUploaded(material.map));
+            }
+            if (chartUniforms.overOn.value > 0 && chartUniforms.overMap.value && isValidImageSource(chartUniforms.overMap.value.image)) {
+                tasks.push(ensureUploaded(chartUniforms.overMap.value));
+            }
+        }
+        const plateMap = plate?.material?.map;
+        if (plateMap && isValidImageSource(plateMap.image)) {
+            tasks.push(ensureUploaded(plateMap, plateUrl ?? undefined));
+        }
+        dirty = true;
+        void Promise.all(tasks).then(() => {
+            if (disposed || contextLost)
+                return;
+            dirty = true;
+            if (looping)
+                draw();
+        });
+    }, { signal });
     await step("prepare");
-    if (!country)
-        for (const t of [sectional, tacTex])
-            renderer.initTexture(t);
+    if (!country && !contextLost && !renderer.getContext().isContextLost()) {
+        await ensureUploaded(sectional, data.charts.sectional);
+        if (tac)
+            await ensureUploaded(tacTex, tac.url);
+    }
     const hidden = [];
     scene.traverse((o) => {
         if (o.visible)
@@ -1923,20 +2277,17 @@ obstacleTip) {
         hidden.push(o);
         o.visible = true;
     });
-    await renderer.compileAsync(scene, camera);
+    if (!contextLost && !renderer.getContext().isContextLost()) {
+        await renderer.compileAsync(scene, camera);
+    }
     for (const o of hidden)
         o.visible = false;
-    const draw = () => {
-        dirty = false;
-        renderer.render(scene, camera);
-        place();
-        placeBadges();
-    };
     draw();
     looping = true;
     const seenFrom = new THREE.Matrix4();
     const heights = new Map(); // how far up each type's highest area is, 0 to 1
-    let last = performance.now(), lastAt = [controls.target.x, controls.target.z];
+    const activeFrameMs = [];
+    let last = performance.now(), lastDrawAt = 0, lastAt = [controls.target.x, controls.target.z];
     renderer.setAnimationLoop((now) => {
         const dt = Math.min((now - last) / 1000, 0.1);
         last = now;
@@ -2008,6 +2359,7 @@ obstacleTip) {
         }
         controls.update();
         camera.updateMatrixWorld();
+        const moving = !camera.matrixWorld.equals(seenFrom);
         if (streamed) {
             const d = camera.position.distanceTo(controls.target);
             if (Math.abs(camera.near / (d * 0.02) - 1) > 0.05) {
@@ -2015,31 +2367,57 @@ obstacleTip) {
                 camera.updateProjectionMatrix();
             }
             camera.updateMatrixWorld();
-            if (streamed.update(camera, [controls.target.x - lastAt[0], controls.target.z - lastAt[1]]))
-                dirty = true;
+            if (streamedBusy || dirty || moving) {
+                streamedBusy = streamed.update(camera, [controls.target.x - lastAt[0], controls.target.z - lastAt[1]]);
+                if (streamedBusy)
+                    dirty = true;
+            }
             lastAt = [controls.target.x, controls.target.z];
             if (survey(now))
                 dirty = true;
             // From far off the airways would hide the chart under them.
-            const thin = 1 - THREE.MathUtils.smoothstep(d, AIRWAYS_WITHIN, 1.6 * AIRWAYS_WITHIN);
-            if (thin !== airwaysAt) {
-                airwaysAt = thin;
-                fade(airways, thin);
-                dirty = true;
+            if (mode === "ifr") {
+                ensureAirways();
+                const thin = 1 - THREE.MathUtils.smoothstep(d, AIRWAYS_WITHIN, 1.6 * AIRWAYS_WITHIN);
+                if (thin !== airwaysAt) {
+                    airwaysAt = thin;
+                    fade(airways, thin);
+                    dirty = true;
+                }
+                airways.visible = thin > 0;
             }
-            airways.visible = mode === "ifr" && thin > 0;
+            else {
+                airways.visible = false;
+            }
             for (const [kind, f] of far) {
                 const t = heights.get(kind) ?? 0;
                 f.group.scale.y = Math.max(t * (2 - t), 0.001);
             }
         }
-        const moving = !camera.matrixWorld.equals(seenFrom);
         seenFrom.copy(camera.matrixWorld);
         // Once more when it stops, for the whole pixels.
         if (moving !== sliding)
             [sliding, dirty] = [moving, true];
-        if (dirty)
+        if (dirty) {
+            if (renderer.getPixelRatio() > 2) {
+                if (lastDrawAt > 0) {
+                    const gap = now - lastDrawAt;
+                    if (gap < 100) {
+                        activeFrameMs.push(gap);
+                        if (activeFrameMs.length >= 60) {
+                            const sorted = [...activeFrameMs].sort((a, b) => a - b);
+                            if (sorted[30] > 24) {
+                                renderer.setPixelRatio(2);
+                                renderer.setSize(sized[0], sized[1], false);
+                            }
+                            activeFrameMs.length = 0;
+                        }
+                    }
+                }
+                lastDrawAt = now;
+            }
             draw();
+        }
     });
     return view;
 }

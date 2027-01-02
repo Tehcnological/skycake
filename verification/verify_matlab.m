@@ -92,11 +92,29 @@ for i = 1:size(pts, 1)
     fprintf('  %-5s: %+6.2f m (%+6.1f ft)\n', pts{i,1}, n_m, n_m * FT_PER_M);
 end
 
-% 6. Verify reckon() reference points for WP-3 geodesic unit tests
+% 6. Verify national maps (maps/usa, maps/alaska) far.bin vs max-far.bin max >= dem and metadata
+mapsDir = fullfile(repoRoot, 'maps');
+for mname = {'usa', 'alaska'}
+    mjpath = fullfile(mapsDir, mname{1}, 'area.json');
+    if ~isfile(mjpath), continue; end
+    md = jsondecode(fileread(mjpath));
+    assert(isfield(md, 'maxDem'), sprintf('maps/%s missing maxDem metadata', mname{1}));
+    farGrid = decode_scd1_matlab(fileread_bytes(fullfile(mapsDir, mname{1}, md.dem.url)));
+    maxFarGrid = decode_scd1_matlab(fileread_bytes(fullfile(mapsDir, mname{1}, md.maxDem.url)));
+    assert(isequal(size(farGrid), size(maxFarGrid)), sprintf('maps/%s far/max-far size mismatch', mname{1}));
+    viol = sum(maxFarGrid(:) < farGrid(:));
+    assert(viol == 0, sprintf('maps/%s has %d max-far < far violations', mname{1}, viol));
+    fprintf('National map maps/%s: %dx%d far/max-far verified (0 max<dem violations, %d areas)\n', ...
+        mname{1}, size(farGrid, 2), size(farGrid, 1), numel(md.areas));
+end
+
+% 7. Verify reckon() reference points for WGS84 & antimeridian geodesic unit tests
 [r_la, r_lo] = reckon(dca_lat, dca_lon, 60*NM_M, 45, ell);
 fprintf('MATLAB reckon(DCA, 60NM, 45deg) = [%.8f, %.8f]\n', r_la, r_lo);
 [ak_la, ak_lo] = reckon(65.0, -148.0, 60*NM_M, 45, ell);
 fprintf('MATLAB reckon(65N -148W, 60NM, 45deg) = [%.8f, %.8f]\n', ak_la, ak_lo);
+[sh_la, sh_lo] = reckon(52.71222, 174.11361, 5*NM_M, 100, ell);
+fprintf('MATLAB reckon(Shemya, 5NM, 100deg) = [%.8f, %.8f] (west-ext %.8f)\n', sh_la, sh_lo, sh_lo - 360);
 
 assert(max(errs_ft) < 15.0, 'DCA 60 NM radial error exceeded 15 ft!');
 assert(max(derrs_ft) < 15.0, 'Disneyland 3 NM radial error exceeded 15 ft!');
@@ -124,23 +142,8 @@ function grid = decode_scd1_matlab(raw)
         rmdir(tmpDir, 's');
         zz = double(reshape(typecast(u8, 'uint16'), [nx, ny])');
         diff = (1 - 2 * mod(zz, 2)) .* floor((zz + 1) / 2);
-        out = zeros(ny, nx);
-        for j = 1:ny
-            for i = 1:nx
-                if i == 1 && j == 1
-                    pred = 0;
-                elseif j == 1
-                    pred = out(1, i - 1);
-                elseif i == 1
-                    pred = out(j - 1, 1);
-                else
-                    pred = out(j, i - 1) + out(j - 1, i) - out(j - 1, i - 1);
-                end
-                v = mod(pred + diff(j, i), 65536);
-                if v >= 32768, v = v - 65536; end
-                out(j, i) = v;
-            end
-        end
+        out = mod(cumsum(cumsum(diff, 2), 1), 65536);
+        out(out >= 32768) = out(out >= 32768) - 65536;
         grid = int16(out);
     else
         grid = typecast(raw, 'int16');

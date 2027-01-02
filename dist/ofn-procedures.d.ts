@@ -33,8 +33,12 @@ export type OpenFlightNavFeatureProperties = {
     is_approximation: boolean;
     parameters?: Record<string, unknown>;
     assumptions?: Record<string, unknown>;
+    approximation_assumptions?: Record<string, unknown>;
     approximation_kind?: string;
     approximation_disclaimer?: string;
+    arinc_wp_desc_role?: string;
+    is_nominal?: boolean;
+    nominal_assumptions?: Record<string, unknown>;
 };
 export type OpenFlightNavFeature = {
     type: "Feature";
@@ -55,9 +59,13 @@ export type OpenFlightNavProcedureCollection = {
     type: "FeatureCollection";
     metadata: {
         contract: string;
+        contract_minor?: number;
         schema_version: string;
         airac_cycle: string;
+        effective_start_utc?: string;
+        effective_end_utc?: string;
         airport_id: string;
+        airport_mag_var_deg?: number | null;
         include_display_approximations?: boolean;
         disclaimer?: string;
     };

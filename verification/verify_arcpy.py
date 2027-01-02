@@ -1,7 +1,8 @@
 """
 Layer 3 Independent Esri ArcGIS Pro / ArcPy Oracle (local QA only; never required for production builds or CI).
 Uses arcpy.FromWKT (preserving exact vertices without implicit XY auto-repair) + CheckGeometry(OGC and ESRI)
-across all 17 SkyCake regions, plus PairwiseBuffer(GEODESIC) cross-check for DCA 60 NM and Disneyland 3 NM.
+across all 17 SkyCake regions (`data/*`) and both national maps (`maps/usa`, `maps/alaska`),
+plus PairwiseBuffer(GEODESIC) cross-check for DCA 60 NM and Disneyland 3 NM.
 Fails on ANY OGC or ESRI geometry issue or geodesic radial error >= 15 ft.
 """
 import json, sys
@@ -9,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
+MAPS = ROOT / "maps"
 
 
 def ring_wkt(ring):
@@ -32,10 +34,12 @@ def main():
     total_polys = 0
     total_holes = 0
 
-    for rdir in sorted(DATA.iterdir()):
-        if not rdir.is_dir() or not (rdir / "area.json").exists():
-            continue
-        rname = rdir.name
+    targets = [("data", d) for d in sorted(DATA.iterdir()) if d.is_dir() and (d / "area.json").exists()]
+    if MAPS.exists():
+        targets += [("maps", d) for d in sorted(MAPS.iterdir()) if d.is_dir() and (d / "area.json").exists()]
+
+    for scope, rdir in targets:
+        rname = f"{scope}_{rdir.name}"
         ad = json.loads((rdir / "area.json").read_text(encoding="utf-8"))
         fc_name = f"sc_{rname.replace('-', '_')}"
         fc = f"memory/{fc_name}"
@@ -59,7 +63,7 @@ def main():
             arcpy.management.CheckGeometry(fc, chk, mode)
             rows = [{"fid": fid, "problem": prob} for fid, prob in arcpy.da.SearchCursor(chk, ["FEATURE_ID", "PROBLEM"])]
             if rows:
-                store[rname] = rows
+                store[f"{scope}/{rdir.name}"] = rows
             arcpy.management.Delete(chk)
         arcpy.management.Delete(fc)
 

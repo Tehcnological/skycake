@@ -28,6 +28,8 @@ export type Context = {
     };
     /** Free roam entered from a quiz: a button that leaves free roam and goes back to it. */
     back?: () => void;
+    /** Mount lifecycle abort signal: tears down external listeners and observers on unmount/remount. */
+    signal?: AbortSignal;
 };
 export declare function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string | boolean | undefined>, ...kids: (Node | string)[]): HTMLElementTagNameMap[K];
 /** An inline stroke icon built as elements, so strict CSPs allow it. */
@@ -48,6 +50,8 @@ export declare const ICONS: {
     map: string[];
     a11y: string[];
 };
+/** Validates that an external airport diagram PDF URL uses https: only. */
+export declare function safeDiagramPdfUrl(raw: unknown): string | undefined;
 /** Resolves once the first scene is showing. */
 export declare function freeRoam(c: Context): Promise<void>;
 /**

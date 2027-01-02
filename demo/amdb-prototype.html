@@ -96,7 +96,9 @@
   for (const h of data.hotspots) {
     const div = document.createElement("div");
     div.className = "hs-item";
-    div.innerHTML = `<b>${h.id}</b>${h.text}`;
+    const b = document.createElement("b");
+    b.textContent = String(h.id ?? "");
+    div.append(b, document.createTextNode(String(h.text ?? "")));
     hsList.append(div);
   }
 

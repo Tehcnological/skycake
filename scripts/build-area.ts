@@ -42,6 +42,7 @@ import type { Streamed } from "../src/fade.js";
 import { airportsOffMap, parseProcedures, type Airport } from "../src/procedure.js";
 import { BLOCK, FAR, FAR_PER_DEGREE, blockShape } from "../src/terrain.js";
 import { airportBlock, chartGroups, chartPages, chartRecords, diagramLink, noChart, pageFile, pageTurn, proceduresOn, type ChartEntry } from "../src/tpp.js";
+import { safeAirportJsonPath, writeAirportProcedures } from "./procedure-files.js";
 
 const ROOT = join(import.meta.dirname, "..");
 const DAY = 86_400_000;
@@ -525,9 +526,11 @@ async function airspace(ground: Int16Array): Promise<Area[]> {
       const lo = classifyVertical(Number(p.LOWER_VAL), p.LOWER_UOM as string, p.LOWER_CODE as string, gRange, 0, base(shape));
       const isTni = p.UPPER_DESC === "TNI";
       const hiRaw = classifyVertical(Number(p.UPPER_VAL), p.UPPER_UOM as string, p.UPPER_CODE as string, gRange, 1, base(shape));
-      const hi = { ...hiRaw, ft: hiRaw.ref === "UNLTD" ? TOP : applyTni(Math.min(TOP, hiRaw.ft), isTni) };
-      // Some records carry a placeholder SFC-to-SFC shape; nothing to draw.
-      if (hi.ft <= lo.ft) continue;
+      const hi = kind === "E700"
+        ? { ft: lo.ft, ref: lo.ref, ...(lo.agl !== undefined ? { agl: lo.agl } : {}) }
+        : { ...hiRaw, ft: hiRaw.ref === "UNLTD" ? TOP : applyTni(Math.min(TOP, hiRaw.ft), isTni) };
+      // Some records carry a placeholder SFC-to-SFC shape; nothing to draw (except E700 sheets where ceiling === floor).
+      if (kind !== "E700" && hi.ft <= lo.ft) continue;
       areas.push({
         kind,
         name: named(p),
@@ -546,7 +549,7 @@ async function airspace(ground: Int16Array): Promise<Area[]> {
   await special("Special_Use_Airspace", "COUNTRY = 'UNITED STATES'", (p) => suaKind(p.TYPE_CODE as string), (p) => String(p.NAME));
   // TRSAs, SFRAs (DC's, with its flight restricted zone) and special air traffic rule areas (Luke's sectors, DCA's).
   // Offshore Class E, permanent national defense TFRs, national security areas are there too (the ADIZ as well, which is not drawn).
-  await special("Boundary_Airspace", "COUNTRY IS NULL OR COUNTRY IN ('', 'United States')", (p) => boundaryKind(p.TYPE_CODE as string, p.LOCAL_TYPE as string, Number(p.LOWER_VAL)), (p) => (p.TYPE_CODE === "SATA" && p.SECTOR ? `${p.NAME} (${p.SECTOR})` : String(p.NAME)));
+  await special("Boundary_Airspace", "COUNTRY IS NULL OR COUNTRY IN ('', 'United States')", (p) => boundaryKind(p.TYPE_CODE as string, p.LOCAL_TYPE as string, Number(p.LOWER_VAL), p.LOWER_CODE as string), (p) => (p.TYPE_CODE === "SATA" && p.SECTOR ? `${p.NAME} (${p.SECTOR})` : String(p.NAME)));
   // VFR pilots within 60 NM of the DCA VOR/DME need the FAA's special awareness training (14 CFR 91.161). The sectional
   // prints the ring; it is in no airspace layer, so it comes from the VOR's position in the CIFP.
   const dca = cifpPositions((await cifp()).split("\n")).get("D |DCA|K6");
@@ -606,8 +609,9 @@ function loadDof(): Promise<{ date: string; items: Obstacle[] }> {
       const agl = Number(cols[11]);
       if (!Number.isFinite(agl) || agl < 500) continue;
       const amsl = Number(cols[12]);
-      const lat = Number(cols[5]), lon = Number(cols[6]);
-      if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(amsl)) continue;
+      const lat = Number(cols[5]), rawLon = Number(cols[6]);
+      if (!Number.isFinite(lat) || !Number.isFinite(rawLon) || !Number.isFinite(amsl)) continue;
+      const lon = rawLon > 0 ? rawLon - 360 : rawLon;
       items.push({ lat, lon, agl: Math.round(agl), amsl: Math.round(amsl) });
       const jd = Number(cols[18].trim());
       if (Number.isFinite(jd) && jd > maxJdate) maxJdate = jd;
@@ -741,14 +745,10 @@ async function procedures() {
   if (off.size) console.log(`left out, an approach runs off the map: ${[...off].join(" ")}`);
   const { airports, procedures } = parseProcedures(text, BOUNDS);
   const kept = airports.filter((a) => !off.has(a.id));
-  const dir = join(OUT, "procedures");
-  await rm(dir, { recursive: true, force: true });
-  await mkdir(dir, { recursive: true });
-  for (const a of kept) await writeFile(join(dir, `${a.id}.json`), JSON.stringify(procedures.filter((p) => p.airport === a.id)));
-  // Ids become file names (procedures/<id>.json, charts/<id>.json).
-  const odd = kept.filter((a) => !/^[A-Z0-9]{3,4}$/.test(a.id));
+  // Ids become file names (procedures/<id>.json, charts/<id>.json); validate and enforce containment BEFORE writing.
+  const { valid, rejected: odd } = await writeAirportProcedures(join(OUT, "procedures"), kept, procedures);
   if (odd.length) console.log(`left out, an id that cannot be a file name: ${odd.map((a) => JSON.stringify(a.id)).join(" ")}`);
-  return { airports: kept.filter((a) => !odd.includes(a)), ...parseAirways(text, BOUNDS) };
+  return { airports: valid, ...parseAirways(text, BOUNDS) };
 }
 
 type Dtpp = { base: string; dir: string; meta: string };
@@ -900,7 +900,7 @@ async function plates(airports: Airport[], { base, dir, meta }: Dtpp): Promise<b
       for (const pdf of g.pdfs.slice(1)) await page(pdf);
       entries.push({ name: g.name, kind: g.kind, pages: g.pdfs.map(pageFile), procedures: proceduresOn(g.kind, g.name, text, a.procedures) });
     }
-    if (entries.length) await writeFile(join(out, `${a.id}.json`), JSON.stringify(entries));
+    if (entries.length) await writeFile(safeAirportJsonPath(out, a.id), JSON.stringify(entries));
     const none = entries.filter((e) => !e.procedures.length).map((e) => e.name), missing = noChart(entries, a.procedures);
     if (none.length) console.log(`charts with no procedure: ${a.id} ${none.join(", ")}`);
     if (missing.length) console.log(`procedures with no chart: ${a.id} ${missing.join(", ")}`);
@@ -934,7 +934,7 @@ async function mapPlates(airports: Airport[], { base, meta }: Dtpp) {
       entries = chartPages(block, `${PLATES_SITE}/${cycle}`, a.procedures);
       hosted++;
     }
-    if (entries.length) await writeFile(join(out, `${a.id}.json`), JSON.stringify(entries));
+    if (entries.length) await writeFile(safeAirportJsonPath(out, a.id), JSON.stringify(entries));
     lost.push(...noChart(entries, a.procedures).map((p) => `${a.id} ${p}`));
     const pdf = block && diagramLink(block, base);
     if (r?.airport.diagram) a.diagram = { ...r.airport.diagram, url: `../../data/${r.name}/${r.airport.diagram.url}` };
@@ -963,7 +963,8 @@ async function buildMap(map: Streamed) {
   MAP = false;
   const obsMeta = await obstacles();
   const dem = { url: "far.bin", nx: (BOUNDS.e - BOUNDS.w) * FAR_PER_DEGREE + 1, ny: (BOUNDS.n - BOUNDS.s) * FAR_PER_DEGREE + 1 };
-  const file: AirspaceFile = { edition: `${y}-${m}-${d}`, cycle: cycleDate.toISOString().slice(0, 10), bounds: BOUNDS, projection: map, ground: 0, charts: { sectional: `https://skycake-${map === "alaska" ? "alaska" : "charts"}.pages.dev/${map}/`, tac: { url: `https://skycake-tac.pages.dev/${map}/`, bounds: BOUNDS }, low: `https://skycake-ifr.pages.dev/${map}/` }, dem, areas, airports, airways, waypoints, ...(obsMeta ? { obstacles: obsMeta } : {}), plates: true };
+  const maxDem = existsSync(join(OUT, "max-far.bin")) ? { url: "max-far.bin", nx: dem.nx, ny: dem.ny } : undefined;
+  const file: AirspaceFile = { edition: `${y}-${m}-${d}`, cycle: cycleDate.toISOString().slice(0, 10), bounds: BOUNDS, projection: map, ground: 0, charts: { sectional: `https://skycake-${map === "alaska" ? "alaska" : "charts"}.pages.dev/${map}/`, tac: { url: `https://skycake-tac.pages.dev/${map}/`, bounds: BOUNDS }, low: `https://skycake-ifr.pages.dev/${map}/` }, dem, ...(maxDem ? { maxDem } : {}), areas, airports, airways, waypoints, ...(obsMeta ? { obstacles: obsMeta } : {}), plates: true };
   await writeFile(join(OUT, "area.json"), JSON.stringify(file));
   console.log([...new Set(areas.map((a) => a.kind))].map((k) => `${k} ${areas.filter((a) => a.kind === k).length}`).join(", "));
   console.log(`${airports.length} airports, ${airports.reduce((n, a) => n + a.procedures.length, 0)} procedures, ${airways.length} airways, ${waypoints.length} waypoints, ${obsMeta?.count ?? 0} obstacles`);

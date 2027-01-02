@@ -54,12 +54,27 @@ export const ICONS = {
 };
 // Counts mounts, for ids unique to each viewer on a page.
 let mounts = 0;
+/** Validates that an external airport diagram PDF URL uses https: only. */
+export function safeDiagramPdfUrl(raw) {
+    if (typeof raw !== "string")
+        return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed)
+        return undefined;
+    try {
+        const parsed = new URL(trimmed);
+        return parsed.protocol === "https:" ? parsed.href : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
 /** Resolves once the first scene is showing. */
 export function freeRoam(c) {
     const { fig, view: v, data, labels: L } = c;
     const has = (a) => !!data.airports.find((x) => x.id === a)?.diagram;
-    const pdfOf = (a) => data.airports.find((x) => x.id === a)?.diagramPdf;
-    const anyDiagram = data.airports.some((a) => !!a.diagram || !!a.diagramPdf);
+    const pdfOf = (a) => safeDiagramPdfUrl(data.airports.find((x) => x.id === a)?.diagramPdf);
+    const anyDiagram = data.airports.some((a) => !!a.diagram || !!safeDiagramPdfUrl(a.diagramPdf));
     let r = start(c.first, c.airport ?? undefined);
     // Once the first scene is showing, every change keeps what is raised on screen.
     let shown = false;
@@ -353,7 +368,7 @@ export function freeRoam(c) {
         const wanted = sceneOf(r);
         const load = (refs) => Promise.all(refs.map(async (p) => (await c.procedures(p.airport)).find((x) => x.name === p.name)));
         const [loaded, framing] = await Promise.all([load(wanted.procedures ?? []), load(framedOnly(wanted))]);
-        if (mine !== ticket)
+        if (mine !== ticket || signal.aborted)
             return;
         // The toggles are read now, after the files arrived, so one pressed during the load is not undone.
         const scene = { ...wanted, raise: raiseNow(c.first, shown ? v.raisedAreas() : null), tags: tagsOn, height: scale, chart };
@@ -524,7 +539,7 @@ export function freeRoam(c) {
     const toggleDiagramNow = () => {
         const pdf = pdfOf(r.airport);
         if (pdf)
-            return void window.open(pdf, "_blank", "noopener");
+            return void window.open(pdf, "_blank", "noopener,noreferrer");
         if (r.airport === null || !has(r.airport)) {
             browse = null;
             input.value = "";
@@ -702,6 +717,22 @@ export function freeRoam(c) {
             back();
         });
     }
+    // Mount lifecycle cleanup: tears down document/media listeners, plate observers, and picker on remount/unmount.
+    const onUnmount = () => {
+        ticket++;
+        inView?.stop();
+        inView = null;
+        off.abort();
+        plates.destroy();
+        document.documentElement.classList.remove("skycake-full");
+    };
+    if (c.signal) {
+        if (c.signal.aborted) {
+            onUnmount();
+            return Promise.resolve();
+        }
+        c.signal.addEventListener("abort", onUnmount, { once: true, signal });
+    }
     sheet(null);
     return refresh(true);
 }
@@ -721,10 +752,22 @@ export function wakeOnTap(c) {
     const change = () => asleep(true);
     phone.addEventListener("change", change);
     asleep(true);
-    return () => {
+    let undone = false;
+    const undo = () => {
+        if (undone)
+            return;
+        undone = true;
         seen.disconnect();
         phone.removeEventListener("change", change);
         button.remove();
         fig.classList.remove("sc-asleep");
+        c.signal?.removeEventListener("abort", undo);
     };
+    if (c.signal) {
+        if (c.signal.aborted)
+            undo();
+        else
+            c.signal.addEventListener("abort", undo, { once: true });
+    }
+    return undo;
 }

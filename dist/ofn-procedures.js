@@ -1,4 +1,5 @@
 import { approachName, nm } from "./cifp.js";
+import { geodesicInverse, unwrapLonNear } from "./geodesic.js";
 import { clipPath, } from "./procedure.js";
 const SID_COMMON = "25M";
 const STAR_COMMON = "258M";
@@ -29,6 +30,8 @@ function formatSpeed(kt, desc) {
     return `${Math.round(kt)}K${desc === "+" || desc === "-" ? desc : ""}`;
 }
 function toRole(raw) {
+    if (raw === "FACF")
+        return "IF";
     return raw === "IAF" || raw === "IF" || raw === "FAF" || raw === "MAP" ? raw : null;
 }
 function toFixKind(p) {
@@ -40,14 +43,22 @@ function toFixKind(p) {
         return "flyover";
     return "flyby";
 }
-function extractLineParts(geom, startFt, endFt, flatHold = false) {
+function extractLineParts(geom, startFt, endFt, flatHold = false, bounds) {
     if (!geom)
         return [];
     // Distance runs on over the parts of a MultiLineString, so the leg climbs or descends once.
     const total = lengthNm(geom) || 1;
     let along = 0;
+    let prevLon = null;
+    const normLon = (rawLon) => {
+        let lon = bounds && bounds.w < -180 && rawLon > bounds.e ? rawLon - 360 : rawLon;
+        if (prevLon !== null)
+            lon = unwrapLonNear(lon, prevLon);
+        prevLon = lon;
+        return lon;
+    };
     const interpLine = (coords) => {
-        const ll = coords.map((c) => [Math.round(c[1] * 1e5) / 1e5, Math.round(c[0] * 1e5) / 1e5]);
+        const ll = coords.map((c) => [Math.round(c[1] * 1e5) / 1e5, Math.round(normLon(c[0]) * 1e5) / 1e5]);
         if (ll.length < 2)
             return [];
         if (flatHold || Math.abs(endFt - startFt) < 1e-6) {
@@ -64,6 +75,8 @@ function extractLineParts(geom, startFt, endFt, flatHold = false) {
 }
 /** Holds and procedure turns: flown level. */
 const FLAT_PATTERN = new Set(["HM", "HF", "HA", "PI"]);
+/** ARINC 424 path terminators where fix_ident is the starting/anchor fix rather than the terminating endpoint. */
+const START_ANCHORED_TERM = new Set(["FC", "FD", "FA", "FM", "PI", "HA", "HF", "HM"]);
 function lengthNm(geom) {
     const lines = geom?.type === "LineString" ? [geom.coordinates] : geom?.type === "MultiLineString" ? geom.coordinates : [];
     return lines.reduce((sum, l) => sum + l.slice(1).reduce((t, c, i) => t + nm(l[i][1], l[i][0], c[1], c[0]), 0), 0);
@@ -87,6 +100,7 @@ export function importOpenFlightNavProcedures(fc, options = {}) {
     }
     const includeApprox = options.includeApproximations ?? true;
     const bounds = options.bounds;
+    const unwrapLon = (lon) => (bounds && bounds.w < -180 && lon > bounds.e ? lon - 360 : lon);
     const inside = (lat, lon) => !bounds || (lat >= bounds.s && lat <= bounds.n && lon >= bounds.w && lon <= bounds.e);
     const elevFt = options.airportElevFt ?? 0;
     const grouped = new Map();
@@ -123,6 +137,7 @@ export function importOpenFlightNavProcedures(fc, options = {}) {
         let fafFix = null;
         let mapFix = null;
         let mapCourseDeg = null;
+        let hadResolvedLine = false;
         // Each transition's legs in order: published altitude, and how far along the transition each ends, NM. Legs with no
         // altitude climb or descend evenly by distance between the ones that have one.
         const transLegs = new Map();
@@ -190,7 +205,7 @@ export function importOpenFlightNavProcedures(fc, options = {}) {
                 if (!includeApprox)
                     continue;
                 // Strict non-confusion guard: approximations must always be marked conditional & approx=true
-                const parts = extractLineParts(feat.geometry, startFt, endFt, isFlatPattern);
+                const parts = extractLineParts(feat.geometry, startFt, endFt, isFlatPattern, bounds);
                 for (const rawPts of parts) {
                     const clipped = bounds ? clipPath(rawPts, bounds) : [rawPts];
                     for (const pts of clipped) {
@@ -204,7 +219,8 @@ export function importOpenFlightNavProcedures(fc, options = {}) {
                 continue;
             const status = p.geom_status === "RESOLVED_NOMINAL" ? "nominal" : "resolved";
             if (feat.geometry?.type === "Point") {
-                const [lon, lat] = feat.geometry.coordinates;
+                const [rawLon, lat] = feat.geometry.coordinates;
+                const lon = unwrapLon(rawLon);
                 if (p.fix_ident && inside(lat, lon)) {
                     const role = seg === "missed" ? null : toRole(p.fix_role);
                     const cand = {
@@ -226,30 +242,35 @@ export function importOpenFlightNavProcedures(fc, options = {}) {
                         fafFix = cand;
                     if (role === "MAP") {
                         mapFix = cand;
-                        if (p.true_course_deg !== null && p.mag_var_used_deg !== null) {
-                            mapCourseDeg = Math.round(((p.true_course_deg - p.mag_var_used_deg) % 360 + 360) % 360);
+                        const magVar = p.mag_var_used_deg ?? fc.metadata.airport_mag_var_deg ?? null;
+                        if (p.true_course_deg !== null && magVar !== null) {
+                            mapCourseDeg = Math.round(((p.true_course_deg - magVar) % 360 + 360) % 360);
                         }
                     }
                 }
                 continue;
             }
-            const parts = extractLineParts(feat.geometry, startFt, endFt, isFlatPattern);
+            const parts = extractLineParts(feat.geometry, startFt, endFt, isFlatPattern, bounds);
+            if (parts.length)
+                hadResolvedLine = true;
             for (const rawPts of parts) {
                 const clipped = bounds ? clipPath(rawPts, bounds) : [rawPts];
                 for (const pts of clipped) {
                     paths.push({ seg, pts, status, approx: false, pathTerm: p.path_term });
                 }
             }
-            // Register terminating fix from endpoint of resolved LineString/MultiLineString
+            // Register anchor fix: start point for start-anchored terminators (FC/FD/FA/FM/PI/HA/HF/HM), endpoint for fix-terminating legs.
             const lastPart = parts[parts.length - 1];
-            const endPt = lastPart?.[lastPart.length - 1];
-            if (p.fix_ident && endPt && inside(endPt[0], endPt[1])) {
+            const anchorPt = START_ANCHORED_TERM.has(p.path_term)
+                ? parts[0]?.[0]
+                : lastPart?.[lastPart.length - 1];
+            if (p.fix_ident && anchorPt && inside(anchorPt[0], anchorPt[1])) {
                 const role = seg === "missed" ? null : toRole(p.fix_role);
                 const cand = {
                     name: p.fix_ident,
-                    lat: endPt[0],
-                    lon: endPt[1],
-                    ft: endPt[2],
+                    lat: anchorPt[0],
+                    lon: anchorPt[1],
+                    ft: anchorPt[2],
                     alt,
                     role,
                     seg,
@@ -264,13 +285,18 @@ export function importOpenFlightNavProcedures(fc, options = {}) {
                     fafFix = cand;
                 if (role === "MAP") {
                     mapFix = cand;
-                    if (p.true_course_deg !== null && p.mag_var_used_deg !== null) {
-                        mapCourseDeg = Math.round(((p.true_course_deg - p.mag_var_used_deg) % 360 + 360) % 360);
+                    const magVar = p.mag_var_used_deg ?? fc.metadata.airport_mag_var_deg ?? null;
+                    const trueCrs = p.true_course_deg ??
+                        (lastPart && lastPart.length >= 2
+                            ? geodesicInverse(lastPart[lastPart.length - 2][0], lastPart[lastPart.length - 2][1], lastPart[lastPart.length - 1][0], lastPart[lastPart.length - 1][1]).azimuth
+                            : null);
+                    if (trueCrs !== null && magVar !== null) {
+                        mapCourseDeg = Math.round(((trueCrs - magVar) % 360 + 360) % 360);
                     }
                 }
             }
         }
-        if (!paths.length)
+        if (!paths.length && (!conditionalLegs.length || hadResolvedLine))
             continue;
         const fafToMap = fafFix && mapFix ? Math.round(nm(fafFix.lat, fafFix.lon, mapFix.lat, mapFix.lon) * 10) / 10 : null;
         const glidepath = vpas.length ? Math.max(...vpas) : null;

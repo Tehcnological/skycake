@@ -179,3 +179,19 @@ test("built data: only US airspace, no park outlines, and the DCA 60 NM ring aro
   const ring = f("washington").areas.filter((a) => a.kind === "DC60");
   assert.equal(ring.length, 1);
 });
+
+test("H-4 & H-2: boundaryKind classifies Alaska CLASS_E7 SFC/AGL/MSL cleanly and national maps wire maxDem", () => {
+  assert.equal(boundaryKind("CLASS", "CLASS_E7", 0, "SFC"), "E");
+  assert.equal(boundaryKind("CLASS", "CLASS_E7", 700, "SFC"), "E700");
+  assert.equal(boundaryKind("CLASS", "CLASS_E7", 700, "MSL"), "EFLOOR");
+  assert.equal(boundaryKind("CLASS", "CLASS_E7", 700), "E700");
+  assert.equal(boundaryKind("CLASS", "CLASS_E7", 1200, "SFC"), "EFLOOR");
+
+  const ak: AirspaceFile = JSON.parse(readFileSync(new URL("../maps/alaska/area.json", import.meta.url), "utf8"));
+  const usa: AirspaceFile = JSON.parse(readFileSync(new URL("../maps/usa/area.json", import.meta.url), "utf8"));
+  assert.deepEqual(ak.maxDem, { url: "max-far.bin", nx: ak.dem.nx, ny: ak.dem.ny });
+  assert.deepEqual(usa.maxDem, { url: "max-far.bin", nx: usa.dem.nx, ny: usa.dem.ny });
+  assert.ok(ak.areas.some((a) => a.id === "e-control-1234l" && a.kind === "E" && a.floorRef === "SFC"));
+  assert.equal(ak.areas.filter((a) => a.kind === "EFLOOR" && a.floorRef === "SFC").length, 0);
+  assert.equal(ak.areas.filter((a) => a.kind === "E700" && a.ceiling !== a.floor).length, 0);
+});

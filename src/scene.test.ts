@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { chartsOf, drawn, type AirspaceFile } from "./airspace.js";
+import { chartsOf, drawn, LEGACY_AREA_IDS, resolveAreaId, type AirspaceFile } from "./airspace.js";
 import { SceneError, firstScene, framedOnly, freeRoamScene, inheritedPlate, resolve, shorthand, stripPlayback, usable } from "./scene.js";
 
 const data: AirspaceFile = JSON.parse(readFileSync(new URL("../data/phoenix/area.json", import.meta.url), "utf8"));
@@ -162,5 +162,44 @@ test("a malformed scene from a link falls back to free roam with a warning, neve
     const said: string[] = [];
     assert.deepEqual(firstScene({ scene: scene as never }, data, (m) => said.push(m)), freeRoamScene(data), JSON.stringify(scene));
     assert.equal(said.length, 1, JSON.stringify(scene));
+  }
+});
+
+test("all 15 legacy Alaska offshore airspace IDs resolve cleanly to their canonical 1.4.0 IDs", () => {
+  const alaska: AirspaceFile = JSON.parse(readFileSync(new URL("../maps/alaska/area.json", import.meta.url), "utf8"));
+  const known = new Set(alaska.areas.map((a) => a.id));
+  const entries = Object.entries(LEGACY_AREA_IDS);
+  assert.equal(entries.length, 15, "expected exactly 15 migrated Alaska offshore IDs");
+
+  for (const [oldId, newId] of entries) {
+    assert.equal(known.has(oldId), false, `legacy ID ${oldId} should no longer be a primary ID in maps/alaska/area.json`);
+    assert.equal(known.has(newId), true, `canonical ID ${newId} must exist in maps/alaska/area.json`);
+    assert.equal(resolveAreaId(oldId, known), newId);
+    // Unrelated datasets (like Phoenix) do not alias when the canonical ID is absent.
+    const phxKnown = new Set(data.areas.map((a) => a.id));
+    assert.equal(resolveAreaId(oldId, phxKnown), oldId);
+
+    // Scene resolve(), raise, highlight, camera.frame, and usable() all accept the legacy ID seamlessly.
+    const resolved = resolve(
+      {
+        raise: [{ area: oldId }],
+        highlight: [{ area: oldId }],
+        camera: { frame: [{ area: oldId }] },
+      },
+      alaska,
+    );
+    assert.ok(resolved.raised.has(newId), `raise should resolve ${oldId} -> ${newId}`);
+    assert.deepEqual(resolved.highlight, [{ area: newId }]);
+    assert.deepEqual(resolved.camera, { frame: [{ area: newId }] });
+
+    const warnings: string[] = [];
+    const cleaned = usable(
+      { raise: [{ area: oldId }], highlight: [{ area: oldId }], camera: { frame: [{ area: oldId }] } },
+      alaska,
+      () => false,
+      (m) => warnings.push(m),
+    );
+    assert.deepEqual(warnings, [], `usable() should not warn for migrated legacy ID ${oldId}`);
+    assert.deepEqual(cleaned.raise, [{ area: oldId }]);
   }
 });

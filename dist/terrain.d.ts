@@ -22,4 +22,5 @@ export type Terrain = {
 };
 export declare function openTerrain(base: string, map: Streamed, get?: typeof fetch, opts?: {
     conservativeMax?: boolean;
+    onLoad?: (bounds: Bounds) => void;
 }): Promise<Terrain>;

@@ -59,3 +59,38 @@ test("Review C2: drapeRing emits zero stray triangles inside DFW E700 hole or ou
     }
   }
 });
+
+test("H-1: drapeRing emits zero stray triangles on national USA Missoula and Grand Marais E700 polygons", () => {
+  const data = JSON.parse(readFileSync(new URL("../maps/usa/area.json", import.meta.url), "utf8")) as AirspaceFile;
+  const proj = projectionOf(data);
+  for (const id of ["e700-missoula-class-e5-37-37", "e700-grand-marais-class-e5"]) {
+    const area = data.areas.find((a) => a.id === id);
+    assert.ok(area, `missing ${id} in maps/usa/area.json`);
+    for (let rIdx = 0; rIdx < area.rings.length; rIdx++) {
+      const outerM = area.rings[rIdx].map(([lat, lon]) => proj.toMap(lat, lon));
+      const holesM = (area.holes?.[rIdx] ?? []).map((h) => h.map(([lat, lon]) => proj.toMap(lat, lon)));
+      // Ring-local grid matching src/viewer.ts drape() on national maps.
+      const xs = outerM.map((p) => p[0]), zs = outerM.map((p) => p[1]);
+      const x0 = Math.min(...xs), z0 = Math.min(...zs);
+      const c = Math.max(1.5, (Math.max(...xs) - x0) / 16, (Math.max(...zs) - z0) / 16);
+      const nx = Math.ceil((Math.max(...xs) - x0) / c) || 1;
+      const nz = Math.ceil((Math.max(...zs) - z0) / c) || 1;
+      const ox = x0 + (nx * c) / 2, oz = z0 + (nz * c) / 2;
+      const shift = (r: number[][]) => r.map(([x, z]) => [x - ox, z - oz]);
+      const outer = shift(outerM), holes = holesM.map(shift);
+      const res = drapeRing(outer, holes, { width: nx * c, depth: nz * c, cx: nx, cz: nz, cw: c, cd: c, lift: () => 1 });
+      assert.ok(res.verts.length > 0, `${id}[${rIdx}] emitted 0 vertices`);
+      let stray = 0;
+      for (let i = 0; i < res.verts.length; i += 9) {
+        const ax = res.verts[i], az = res.verts[i + 2];
+        const bx = res.verts[i + 3], bz = res.verts[i + 5];
+        const cx = res.verts[i + 6], cz = res.verts[i + 8];
+        const area2 = Math.abs((bx - ax) * (cz - az) - (cx - ax) * (bz - az));
+        if (area2 < 1e-8) continue;
+        const mx = (ax + bx + cx) / 3, mz = (az + bz + cz) / 3;
+        if (!inPoly([mx, mz], outer, holes)) stray++;
+      }
+      assert.equal(stray, 0, `${id}[${rIdx}] emitted ${stray} stray triangles`);
+    }
+  }
+});

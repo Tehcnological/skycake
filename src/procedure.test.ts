@@ -446,3 +446,34 @@ test("ILS 25L fixes carry their kind and speed", () => {
   assert.equal(zerlo.kind, "int");
   assert.equal(zerlo.speed, null);
 });
+
+test("C-1: procedure walkDetailed stays continuous across -180 and west of -180 (Shemya holds, arcs, rays)", async () => {
+  const { walkDetailed } = await import("./procedure.js");
+  const baseRow = (r: object) => ({
+    fix: "", pos: undefined, course: null, courseIsTrue: true, ft: null, alt: null,
+    turn: "", dist: "", nav: undefined, navDecl: null, dme: undefined, theta: null, rho: null,
+    center: undefined, role: null, kind: null, speed: null, angle: null, ...r,
+  });
+  // Shemya (52.71222, -185.88639): FC outbound, HM hold, RF arc around center west of -180.
+  const shRows = [
+    baseRow({ pt: "IF", fix: "PASY", pos: [52.71222, -185.88639], ft: 3000 }),
+    baseRow({ pt: "FC", fix: "PASY", pos: [52.71222, -185.88639], course: 100, dist: "050", ft: 4000 }),
+    baseRow({ pt: "HM", fix: "SHM01", pos: [52.69769, -185.75150], course: 280, turn: "R", dist: "040", ft: 4000 }),
+  ] as unknown as Parameters<typeof walkDetailed>[0];
+  const shWalk = walkDetailed(shRows, 0);
+  assert.ok(shWalk.pts.length > 15);
+  for (let i = 0; i < shWalk.pts.length; i++) {
+    assert.ok(shWalk.pts[i][1] < -184 && shWalk.pts[i][1] > -188, `Shemya pt[${i}] lon ${shWalk.pts[i][1]}`);
+    if (i > 0) assert.ok(Math.abs(shWalk.pts[i][1] - shWalk.pts[i - 1][1]) < 1, `Shemya jump at ${i}`);
+  }
+
+  // Leg starting east of -180 (-179.9) and flying westward across -180 to -180.3.
+  const crossRows = [
+    baseRow({ pt: "IF", fix: "EAST1", pos: [52.0, -179.9], ft: 2000 }),
+    baseRow({ pt: "FC", fix: "EAST1", pos: [52.0, -179.9], course: 270, dist: "150", ft: 3000 }),
+  ] as unknown as Parameters<typeof walkDetailed>[0];
+  const crossWalk = walkDetailed(crossRows, 0);
+  assert.equal(crossWalk.pts.length, 2);
+  assert.ok(crossWalk.pts[0][1] > -180 && crossWalk.pts[0][1] < -179.8);
+  assert.ok(crossWalk.pts[1][1] < -180.2 && crossWalk.pts[1][1] > -180.4, `crossWalk end lon ${crossWalk.pts[1][1]}`);
+});

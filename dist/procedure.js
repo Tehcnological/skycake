@@ -1,5 +1,5 @@
 import { approachName, cifpDmePositions, cifpFixKey, cifpNavaidDeclinations, cifpPositions, cifpRole, cifpWaypointTypes, nm, } from "./cifp.js";
-import { geodesicArcPoints, geodesicDirect, geodesicInverse, geodesicRayCircleIntersection, geodesicRayIntersection, } from "./geodesic.js";
+import { FT_PER_NM, geodesicArcPoints, geodesicDirect, geodesicInverse, geodesicRayCircleIntersection, geodesicRayIntersection, } from "./geodesic.js";
 /** True when a Path (or any span within it) represents a conditional/aircraft-dependent display approximation. */
 export function isConditionalPath(p) {
     if (p.approx === true || p.status === "conditional" || p.seg === "vectors")
@@ -44,7 +44,6 @@ export function splitPathByStatus(p) {
 }
 // Display-approximation assumptions for conditional legs (explicitly tagged status="conditional", approx=true).
 const CLIMB_FT_PER_NM = 300;
-const FT_PER_NM = 6076.12;
 const HOLD_NM_PER_MIN = 2.5;
 const HOLD_RADIUS_NM = 1;
 /** Legs that end in radar vectors (VM, FM) are drawn this far as conditional approximations. */
@@ -201,11 +200,11 @@ export function walkDetailed(rows, airportVar, start, seed) {
     const azOf = (r, crs = r.course) => trueAzimuth(crs, r.courseIsTrue, r.navDecl, airportVar);
     const climb = (az, target) => {
         const distNm = Math.max((target - (known ?? target)) / CLIMB_FT_PER_NM, 0.5);
-        const [la, lo] = geodesicDirect(curLat, curLon, az, distNm);
+        const [la, lo] = geodesicDirect(curLat, curLon, az, distNm, true);
         go(la, lo, target);
     };
     const run = (az, distNm) => {
-        const [la, lo] = geodesicDirect(curLat, curLon, az, distNm);
+        const [la, lo] = geodesicDirect(curLat, curLon, az, distNm, true);
         go(la, lo, null);
     };
     // WGS84 ellipsoidal racetrack hold from current fix (curLat, curLon)
@@ -219,22 +218,22 @@ export function walkDetailed(rows, airportVar, start, seed) {
         const legNm = r.dist[0] === "T" ? (Number(r.dist.slice(1)) / 10) * HOLD_NM_PER_MIN : Number(r.dist) / 10 || HOLD_NM_PER_MIN;
         const R = HOLD_RADIUS_NM;
         // Outbound semicircle centered at 1 R perpendicular to inbound course from fix
-        const [c1Lat, c1Lon] = geodesicDirect(fixLat, fixLon, perpAz, R);
+        const [c1Lat, c1Lon] = geodesicDirect(fixLat, fixLon, perpAz, R, true);
         const startBearing1 = (perpAz + 180) % 360;
         const dirSign = r.turn === "L" ? -1 : 1;
         for (let i = 1; i <= 8; i++) {
             const b = (startBearing1 + dirSign * (i / 8) * 180 + 360) % 360;
-            const [la, lo] = geodesicDirect(c1Lat, c1Lon, b, R);
+            const [la, lo] = geodesicDirect(c1Lat, c1Lon, b, R, true);
             go(la, lo, ft);
         }
         // Straight outbound leg
-        const [abeamLat, abeamLon] = geodesicDirect(curLat, curLon, outAz, legNm);
+        const [abeamLat, abeamLon] = geodesicDirect(curLat, curLon, outAz, legNm, true);
         go(abeamLat, abeamLon, ft);
         // Inbound semicircle back to inbound course
-        const [c2Lat, c2Lon] = geodesicDirect(abeamLat, abeamLon, (perpAz + 180) % 360, R);
+        const [c2Lat, c2Lon] = geodesicDirect(abeamLat, abeamLon, (perpAz + 180) % 360, R, true);
         for (let i = 1; i <= 8; i++) {
             const b = (perpAz + dirSign * (i / 8) * 180 + 360) % 360;
-            const [la, lo] = geodesicDirect(c2Lat, c2Lon, b, R);
+            const [la, lo] = geodesicDirect(c2Lat, c2Lon, b, R, true);
             go(la, lo, ft);
         }
         go(fixLat, fixLon, ft);
@@ -242,7 +241,7 @@ export function walkDetailed(rows, airportVar, start, seed) {
     // WGS84 ellipsoidal constant-radius arc (RF around r.center, or AF around r.dme/r.nav)
     const arcAround = (center, end, turn, ft) => {
         const dir = turn === "L" ? "L" : "R";
-        const arcPts = geodesicArcPoints(center[0], center[1], curLat, curLon, end[0], end[1], dir, 5);
+        const arcPts = geodesicArcPoints(center[0], center[1], curLat, curLon, end[0], end[1], dir, 5, true);
         for (let i = 1; i < arcPts.length - 1; i++)
             go(arcPts[i][0], arcPts[i][1], null);
         go(end[0], end[1], ft);
@@ -256,15 +255,15 @@ export function walkDetailed(rows, airportVar, start, seed) {
         const crsAz = azOf(r);
         const inAz = ((r.turn === "L" ? crsAz - 45 : crsAz + 45) + 180 + 360) % 360;
         const outAz = (inAz + 180) % 360;
-        const [aLat, aLon] = geodesicDirect(fixLat, fixLon, outAz, 2);
+        const [aLat, aLon] = geodesicDirect(fixLat, fixLon, outAz, 2, true);
         go(aLat, aLon, ft);
-        const [bLat, bLon] = geodesicDirect(aLat, aLon, crsAz, 2);
+        const [bLat, bLon] = geodesicDirect(aLat, aLon, crsAz, 2, true);
         go(bLat, bLon, ft);
         const sideAz = (crsAz + (r.turn === "R" ? 90 : -90) + 360) % 360;
-        const [oLat, oLon] = geodesicDirect(bLat, bLon, sideAz, 1);
+        const [oLat, oLon] = geodesicDirect(bLat, bLon, sideAz, 1, true);
         go(oLat, oLon, ft);
         const recipAz = (crsAz + 180) % 360;
-        const hit = geodesicRayIntersection(oLat, oLon, recipAz, fixLat, fixLon, outAz);
+        const hit = geodesicRayIntersection(oLat, oLon, recipAz, fixLat, fixLon, outAz, "forward", 200, true);
         if (hit)
             go(hit[0], hit[1], ft);
     };
@@ -318,12 +317,12 @@ export function walkDetailed(rows, airportVar, start, seed) {
                     break;
                 const az = azOf(r);
                 const dmeCenter = r.dme ?? r.nav;
-                const hit = dmeCenter ? geodesicRayCircleIntersection(curLat, curLon, az, dmeCenter[0], dmeCenter[1], d) : null;
+                const hit = dmeCenter ? geodesicRayCircleIntersection(curLat, curLon, az, dmeCenter[0], dmeCenter[1], d, 150, true) : null;
                 if (hit) {
                     go(hit[0], hit[1], r.ft);
                 }
                 else {
-                    const [la, lo] = geodesicDirect(curLat, curLon, az, dmeCenter ? 1 : d);
+                    const [la, lo] = geodesicDirect(curLat, curLon, az, dmeCenter ? 1 : d, true);
                     go(la, lo, r.ft);
                 }
                 break;
@@ -334,7 +333,7 @@ export function walkDetailed(rows, airportVar, start, seed) {
                     break;
                 const az = azOf(r);
                 const radAz = trueAzimuth(r.theta, false, r.navDecl, airportVar);
-                const hit = geodesicRayIntersection(curLat, curLon, az, r.nav[0], r.nav[1], radAz);
+                const hit = geodesicRayIntersection(curLat, curLon, az, r.nav[0], r.nav[1], radAz, "forward", 200, true);
                 if (hit)
                     go(hit[0], hit[1], r.ft);
                 break;
@@ -347,7 +346,7 @@ export function walkDetailed(rows, airportVar, start, seed) {
                 const az1 = azOf(r);
                 const az2 = azOf(next);
                 // A course to the next fix is met before it, or the line would overshoot and double back; one from it (FA, FM), either side.
-                const hit = geodesicRayIntersection(curLat, curLon, az1, next.pos[0], next.pos[1], az2, next.pt.startsWith("F") ? "either" : "inbound");
+                const hit = geodesicRayIntersection(curLat, curLon, az1, next.pos[0], next.pos[1], az2, next.pt.startsWith("F") ? "either" : "inbound", 200, true);
                 if (hit)
                     go(hit[0], hit[1], null);
                 else if (started && ep.status === "conditional")
@@ -595,7 +594,7 @@ function departureEnd(rw, runways) {
     if (!other)
         return own.at;
     const [lat, lon] = other.displaced
-        ? geodesicDirect(other.at[0], other.at[1], geodesicInverse(other.at[0], other.at[1], own.at[0], own.at[1]).azimuth + 180, other.displaced / FT_PER_NM)
+        ? geodesicDirect(other.at[0], other.at[1], geodesicInverse(other.at[0], other.at[1], own.at[0], own.at[1]).azimuth + 180, other.displaced / FT_PER_NM, true)
         : other.at;
     return [lat, lon, own.at[2]];
 }

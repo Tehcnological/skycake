@@ -63,6 +63,8 @@ export type View = {
     obstacles(on: boolean): Promise<void>;
     /** Accessibility mode: no motion, forgiving taps, wider area rims and walls, airport tags out of the tab order. */
     setA11y(on: boolean): void;
+    /** Stops the animation loop, disconnects observers and listeners, and releases GPU and DOM resources. */
+    dispose(): void;
 };
 /** floor, ceiling: as the answer card says them (SFC, 5,000), so a list of same-named pieces can be told apart. */
 export type Candidate = {
