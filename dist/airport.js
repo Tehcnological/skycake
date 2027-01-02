@@ -249,6 +249,21 @@ function insideBounds(lat, lon, bounds) {
     return lat >= bounds.s && lat <= bounds.n && nLon >= bounds.w && nLon <= bounds.e;
 }
 /**
+ * Filter parsed NASR facilities to `bounds`, persisting western-extended longitude
+ * (`lon - 360` when `bounds.w < -180 && lon > bounds.e`, e.g. Alaska Aleutian islands)
+ * onto the returned Airport objects so map placement and coordinate queries stay continuous.
+ */
+export function filterNasrFacilitiesInBounds(facilities, bounds) {
+    const out = [];
+    for (const f of facilities) {
+        const lon = normalizeLonForBounds(f.lon, bounds);
+        if (f.lat >= bounds.s && f.lat <= bounds.n && lon >= bounds.w && lon <= bounds.e) {
+            out.push(lon === f.lon ? f : { ...f, lon: round5(lon) });
+        }
+    }
+    return out;
+}
+/**
  * Build a compact, backward-compatible Airport record from NASR fields.
  * Omits default `facility: "airport"`, `use: "public"`, and `ppr: false` on disk.
  * Supports 3-4 character FAA LIDs when ICAO_ID is absent or NULL.

@@ -365,6 +365,7 @@ async function builtArea(name: string) {
   const fade = 5 / 256;
   const solid = ([la, lo]: Point) => la >= s + fade * (n - s) && la <= n - fade * (n - s) && lo >= w + fade * (e - w) && lo <= e - fade * (e - w);
   for (const a of f.airports) {
+    if (!a.procedures.length) continue;
     const url = new URL(`../data/${name}/procedures/${a.id}.json`, import.meta.url);
     assert.ok(existsSync(url), a.id);
     const procs: Procedure[] = JSON.parse(readFileSync(url, "utf8"));
@@ -402,7 +403,7 @@ test("built Phoenix data: procedures for every airport on the chart, with terrai
 
 test("built Miami data: the Keys up to Palm Beach, the sea at sea level, Fort Myers left out for its long approaches", async () => {
   const { f, lo, hi } = await builtArea("miami");
-  const ids = f.airports.map((a) => a.id);
+  const ids = f.airports.filter((a) => a.procedures.length > 0).map((a) => a.id);
   for (const id of ["KEYW", "KMTH", "KMIA", "KOPF", "KTMB", "KFLL", "KFXE", "KBCT", "KLNA", "KDJT", "F45"]) assert.ok(ids.includes(id), id);
   assert.ok(!ids.includes("KRSW"));
   assert.ok(f.airports.find((a) => a.id === "KMIA")!.procedures.filter((p) => p.type === "IAP").length >= 20);

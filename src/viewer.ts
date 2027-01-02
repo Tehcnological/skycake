@@ -1087,6 +1087,7 @@ export async function build(
         (a, x, z) => nm(farFloorFt(a, groundOf(a, data), groundFtAt, x, z)),
         (a, x, z) => (flat ? groundAt(x, z) + nm(100) : s.walls ? nm(a.ceiling) : groundAt(x, z) + nm(a.floorAgl ?? (a.floor - (a.ground ?? 0)))),
       );
+      if (emphasis.isActive()) fade(layer.group, emphasis.currentDimFactor());
       far.set(kind, layer);
       world.add(layer.group);
     }
@@ -1519,14 +1520,16 @@ export async function build(
   const open = (f: Fix | null) => {
     if (f !== openedFix) [openedFix, dirty] = [f, true];
   };
-  const pick = (e: MouseEvent): Live | null => {
-    for (const t of shelfTags) {
-      if (t.el.style.visibility !== "visible") continue;
-      const b = t.el.getBoundingClientRect();
-      if (e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom) return tagged.get(t.el) ?? null;
-    }
+  const pick = (e: MouseEvent, bypassShelfTags = false): Live | null => {
     const r = renderer.domElement.getBoundingClientRect();
     ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
+    if (!bypassShelfTags) {
+      for (const t of shelfTags) {
+        if (t.el.style.visibility !== "visible") continue;
+        const b = t.el.getBoundingClientRect();
+        if (e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom) return tagged.get(t.el) ?? null;
+      }
+    }
     const up = lives.filter((l) => l.goal === 1 && inMode(l));
     let sfra: Live | undefined;
     for (const hit of ray.intersectObjects(up.flatMap((l) => l.picks))) {
@@ -1738,7 +1741,8 @@ export async function build(
       return t.el.style.visibility === "visible" && e.clientX > r.left - 6 && e.clientX < r.right + 6 && e.clientY > r.top - 6 && e.clientY < r.bottom + 6;
     });
     if (tag && !quizzing) return tapAirport(tag.el.textContent!);
-    const l = pick(e);
+    const addPointPicking = host.closest(".sc-route-picking") !== null || (tapFn !== null && !quizzing);
+    const l = pick(e, addPointPicking);
     if (tapFn) {
       const fix = fixAt(e), p = fix ? null : groundHit();
       if (fix || p) tapFn({ area: l?.area.id ?? null, at: fix ?? toLatLon(p!.x, p!.z) });

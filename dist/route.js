@@ -148,16 +148,16 @@ function airportToRoutePoint(a) {
  * Supports 3-4 character FAA LIDs (`id` or `faaId`, e.g. `2W6`, `0AZ0`, `PHX`) alongside 4-letter ICAO codes.
  * Applies `filter` (default: public-use airports only per D-3 Modified B).
  * Lookup order:
- * 1. Exact airport ID or FAA LID passing `filter`.
- * 2. Exact waypoint name (e.g. PDZ, VNY, DARTS), preferring nearest to `prev` when repeated.
- * 3. US 3-letter airport shorthand ("K" + 3 chars, e.g. CHD -> KCHD) passing `filter`.
+ * 1. Exact primary airport ID (`a.id`, including ICAO codes and standalone FAA LIDs like `2W6`, `0AZ0`) passing `filter`.
+ * 2. Exact waypoint / navaid name (e.g. `PDZ`, `VNY`, `TUS`, `DARTS`), preferring nearest to `prev` when repeated,
+ *    so airway VOR tokens (e.g. `PDZ V186 VNY`, `TUS V105 PXR`) resolve to the navaid rather than a co-coded airport's `faaId`.
+ * 3. Airport `faaId` or US 3-letter shorthand ("K" + 3 chars, e.g. `PHX -> KPHX`, `CHD -> KCHD`) passing `filter`.
  */
 export function resolvePoint(token, data, prev, filter) {
     const raw = token.trim().toUpperCase();
     if (!raw)
         return null;
-    const exactAirport = data.airports.find((a) => matchesFacilityFilter(a, filter) &&
-        (a.id.toUpperCase() === raw || (a.faaId !== undefined && a.faaId.toUpperCase() === raw)));
+    const exactAirport = data.airports.find((a) => matchesFacilityFilter(a, filter) && a.id.toUpperCase() === raw);
     if (exactAirport) {
         return airportToRoutePoint(exactAirport);
     }
@@ -181,6 +181,12 @@ export function resolvePoint(token, data, prev, filter) {
             lon: best.lon,
             kind: "waypoint",
         };
+    }
+    const faaMatch = data.airports.find((a) => matchesFacilityFilter(a, filter) &&
+        a.faaId !== undefined &&
+        a.faaId.toUpperCase() === raw);
+    if (faaMatch) {
+        return airportToRoutePoint(faaMatch);
     }
     if (/^[A-Z0-9]{3}$/.test(raw)) {
         const kId = `K${raw}`;
@@ -2104,6 +2110,7 @@ export function buildRouteWalkthroughSteps(plan, data, grid, maxGrid, options = 
         maxGroundByLeg: profile.maxGroundByLeg,
         airwayMeaByLeg: options.airwayMeaByLeg,
         airwayNameByLeg: options.airwayNameByLeg,
+        ...(options.performance !== undefined ? { performance: options.performance } : {}),
     });
     const samplesByLeg = planned.legs.map(() => []);
     for (const smp of profile.samples) {
@@ -2410,18 +2417,24 @@ export function buildRouteProfileGeometry(profile, crossings, viewport, options 
             ceilingText: c.ceilingText,
         };
     });
-    // Deterministic X (distance NM) ticks.
+    // Deterministic X (distance NM) ticks with pixel-based final-tick collision suppression.
     const xTicksNm = [];
     if (totalNm > 0) {
         const xStep = niceStep(totalNm, 6, [1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000]);
+        const endPos = xOf(totalNm);
+        const endVal = Math.round(totalNm * 10) / 10;
+        const minEndGapPx = Math.min(56, plotW * 0.45);
         for (let v = 0; v <= totalNm + 1e-6; v += xStep) {
             const val = Math.round(v * 10) / 10;
-            xTicksNm.push({ value: val, pos: xOf(val), label: `${val} NM` });
+            const pos = xOf(val);
+            if (val > 0 && Math.abs(totalNm - val) > 1e-6 && endPos - pos < minEndGapPx) {
+                continue;
+            }
+            xTicksNm.push({ value: val, pos, label: `${val} NM` });
         }
         const lastTick = xTicksNm[xTicksNm.length - 1];
-        if (!lastTick || totalNm - lastTick.value > xStep * 0.25) {
-            const endVal = Math.round(totalNm * 10) / 10;
-            xTicksNm.push({ value: endVal, pos: xOf(totalNm), label: `${endVal} NM` });
+        if (!lastTick || Math.abs(endVal - lastTick.value) > 1e-6) {
+            xTicksNm.push({ value: endVal, pos: endPos, label: `${endVal} NM` });
         }
     }
     else {

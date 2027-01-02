@@ -32,7 +32,7 @@ import { fromUrl } from "geotiff";
 import polygonClipping, { type MultiPolygon as PcMultiPoly, type Polygon as PcPoly, type Ring as PcRing } from "polygon-clipping";
 import sharp from "sharp";
 import simplify from "simplify-js";
-import { mergeNasrFacilities, parseNasrAptBaseCsv, parseNasrAptTxt, type Airport } from "../src/airport.js";
+import { filterNasrFacilitiesInBounds, mergeNasrFacilities, parseNasrAptBaseCsv, parseNasrAptTxt, type Airport } from "../src/airport.js";
 import { TOP, areaIds, boundaryKind, circle, classKind, feet, inArea, suaKind, type AirspaceFile, type AltRef, type Area, type Bounds, type Kind, type Obstacles, type Ring } from "../src/airspace.js";
 import { decodeDem, encodeDem } from "../src/dem.js";
 import { encodeObstacles, type Obstacle } from "../src/obstacles.js";
@@ -760,7 +760,9 @@ function loadNasrFacilities(): Promise<Airport[]> {
     if (existsSync(txtFile)) {
       return parseNasrAptTxt(await readFile(txtFile, "utf8"));
     }
-    const csvZipUrl = `https://nfdc.faa.gov/webContent/28DaySub/extra/${cycleIso}_APT_CSV.zip`;
+    const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const ddMonYyyy = `${String(cycleDate.getUTCDate()).padStart(2, "0")}_${MONTHS[cycleDate.getUTCMonth()]}_${cycleDate.getUTCFullYear()}`;
+    const csvZipUrl = `https://nfdc.faa.gov/webContent/28DaySub/extra/${ddMonYyyy}_APT_CSV.zip`;
     try {
       const zip = unzipSync(await download(csvZipUrl, dir), {
         filter: (f) => /(?:^|\/)APT_BASE\.csv$/i.test(f.name),
@@ -795,10 +797,7 @@ async function procedures() {
   const { valid, rejected: odd } = await writeAirportProcedures(join(OUT, "procedures"), kept, procedures);
   if (odd.length) console.log(`left out, an id that cannot be a file name: ${odd.map((a) => JSON.stringify(a.id)).join(" ")}`);
   const nasrAll = await loadNasrFacilities();
-  const nasrInBounds = nasrAll.filter((f) => {
-    const lon = BOUNDS.w < -180 && f.lon > BOUNDS.e ? f.lon - 360 : f.lon;
-    return f.lat >= BOUNDS.s && f.lat <= BOUNDS.n && lon >= BOUNDS.w && lon <= BOUNDS.e;
-  });
+  const nasrInBounds = filterNasrFacilitiesInBounds(nasrAll, BOUNDS);
   const mergedAirports = nasrInBounds.length ? mergeNasrFacilities(valid, nasrInBounds) : valid;
   return { airports: mergedAirports, ...parseAirways(text, BOUNDS) };
 }

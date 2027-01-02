@@ -15,7 +15,7 @@ import {
 } from "./route.js";
 import { listSavedRoutes, type StorageLike } from "./route-store.js";
 import type { RouteSceneInput } from "./route-scene.js";
-import { buildProfileSvg, createRoutePlanner, facilityBadgesOf, snapMapPoint } from "./route-ui.js";
+import { buildProfileSvg, createRoutePlanner, facilityBadgesOf, routePlaceholderExample, snapMapPoint } from "./route-ui.js";
 import { LABELS } from "./ui.js";
 import type { View } from "./viewer.js";
 
@@ -837,5 +837,307 @@ test("D-6 B: Procedure join in Route Planner surfaces unconstrained SID illustra
     assert.match(panelEl.textContent, /Illustrative climb profile \(not a published constraint\)/);
     assert.match(panelEl.textContent, /EAGUL/);
     planner.destroy();
+  });
+});
+
+test("M-1: Route walkthrough synchronizes open/sc-open-route/aria-pressed, prevents overlapping sheets, and exits cleanly on Escape", async () => {
+  await withFakeDomAsync(async () => {
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCancel = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = () => 1;
+    globalThis.cancelAnimationFrame = () => {};
+    const fig = new FakeElement("figure");
+    const viewEl = new FakeElement("div");
+    viewEl.className = "view";
+    fig.append(viewEl);
+    const mock = makeMockView();
+    const ac = new AbortController();
+
+    const plan: RoutePlan = {
+      points: [
+        { id: "KPHX", name: "Phoenix Sky Harbor", lat: 33.434, lon: -112.012, kind: "airport", elevFt: 1135 },
+        { id: "KPRC", name: "Prescott Regional", lat: 34.654, lon: -112.419, kind: "airport", elevFt: 5045 },
+      ],
+      rules: "vfr",
+      cruiseFt: 7500,
+      tasKt: 115,
+      windDirDeg: 0,
+      windKt: 0,
+      gph: 8.5,
+    };
+
+    try {
+      await freeRoam({
+        fig: fig as unknown as HTMLElement,
+        view: mock.view,
+        data: sampleAreaData(),
+        first: {},
+        airport: null,
+        labels: LABELS,
+        url: (p) => p,
+        procedures: async () => [],
+        startScale: 1,
+        a11y: false,
+        signal: ac.signal,
+        initialRoute: plan,
+      });
+
+      const routeTab = fig.querySelectorAll(".sc-tab").find((b) => b.textContent.includes(LABELS.routeTab))!;
+      const airspaceTab = fig.querySelectorAll(".sc-tab").find((b) => b.textContent.includes(LABELS.airspace))!;
+      const routeRail = fig.querySelectorAll(".sc-tool").find((b) => b.textContent.includes(LABELS.routeTab))!;
+      const flyBtn = fig.querySelectorAll(".sc-rp-btn").find((b) => b.textContent === "Fly route")!;
+      assert.equal(fig.classList.contains("sc-open-route"), true);
+      assert.equal(routeTab.getAttribute("aria-pressed"), "true");
+      assert.equal(routeRail.getAttribute("aria-pressed"), "true");
+
+      // Enter walkthrough: Route panel hides AND sc-open-route + aria-pressed synchronize to false.
+      flyBtn.click();
+      assert.equal(fig.classList.contains("sc-route-wt"), true);
+      assert.equal(fig.classList.contains("sc-open-route"), false);
+      assert.equal(routeTab.getAttribute("aria-pressed"), "false");
+      assert.equal(routeRail.getAttribute("aria-pressed"), "false");
+
+      // Open Airspace sheet during walkthrough, then press Escape: exits walkthrough, restores Route panel, closes Airspace sheet (zero overlap!).
+      airspaceTab.click();
+      assert.equal(fig.classList.contains("sc-open-kinds"), true);
+      fig.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} } as unknown as Event);
+      assert.equal(fig.classList.contains("sc-route-wt"), false);
+      assert.equal(fig.classList.contains("sc-open-route"), true);
+      assert.equal(fig.classList.contains("sc-open-kinds"), false, "exiting walkthrough must not leave Airspace sheet overlapping Route panel");
+      assert.equal(routeTab.getAttribute("aria-pressed"), "true");
+      assert.equal(routeRail.getAttribute("aria-pressed"), "true");
+      assert.equal(airspaceTab.getAttribute("aria-pressed"), "false");
+
+      // Second Escape closes the restored Route panel cleanly.
+      fig.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} } as unknown as Event);
+      assert.equal(fig.classList.contains("sc-open-route"), false);
+      assert.equal(routeTab.getAttribute("aria-pressed"), "false");
+    } finally {
+      ac.abort();
+      globalThis.requestAnimationFrame = prevRaf;
+      globalThis.cancelAnimationFrame = prevCancel;
+    }
+  });
+});
+
+test("M-2: Stale async refreshProcedureJoins cannot resurrect a cleared, replaced, or destroyed route", async () => {
+  const sid: Procedure = {
+    airport: "KPHX",
+    type: "SID",
+    name: "EAGUL6",
+    course: null,
+    glidepath: null,
+    fafToMap: null,
+    paths: [{ seg: "common", pts: [[33.434, -112.012, 1135], [33.6, -112.08, 1135]] }],
+    fixes: [{ name: "EAGUL", lat: 33.6, lon: -112.08, ft: 1135, alt: null, role: null, seg: "common" }],
+  };
+
+  await withFakeDomAsync(async () => {
+    const resolvers: ((procs: Procedure[]) => void)[] = [];
+    const fig = new FakeElement("figure");
+    const mock = makeMockView();
+    const store = memoryStorage();
+    const plan: RoutePlan = {
+      points: [
+        { id: "KPHX", name: "Phoenix Sky Harbor", lat: 33.434, lon: -112.012, kind: "airport", elevFt: 1135 },
+        { id: "KPRC", name: "Prescott Regional", lat: 34.654, lon: -112.419, kind: "airport", elevFt: 5045 },
+      ],
+      rules: "ifr",
+      cruiseFt: 9000,
+      tasKt: 115,
+      windDirDeg: 0,
+      windKt: 0,
+      gph: 8.5,
+    };
+
+    const planner = createRoutePlanner(
+      {
+        fig: fig as unknown as HTMLElement,
+        view: mock.view,
+        data: sampleAreaData(),
+        first: {},
+        airport: null,
+        labels: LABELS,
+        url: (p) => p,
+        procedures: () => new Promise<Procedure[]>((resolve) => resolvers.push(resolve)),
+        startScale: 1,
+        a11y: false,
+      },
+      { storage: store, initialRoute: plan },
+    );
+
+    planner.setOpen(true);
+    const panelEl = planner.panel as unknown as FakeElement;
+    const sidSelect = panelEl.querySelectorAll("select").find((s) => s.getAttribute("aria-label") === "Departure procedure (SID)")!;
+    sidSelect.value = "EAGUL6";
+    sidSelect.dispatchEvent({ type: "change" });
+    assert.equal(resolvers.length, 1);
+
+    // Clear route while SID fetch is still in flight.
+    planner.clearRoute();
+    const overlaysAfterClear = mock.overlays.length;
+    assert.equal(mock.overlays[mock.overlays.length - 1], null);
+
+    // Late resolution must be ignored (no route resurrection).
+    resolvers.shift()!([sid]);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(mock.overlays.length, overlaysAfterClear, "stale SID load after clearRoute must not update 3D overlay");
+    assert.equal(planner.getPlan().points.length, 0);
+
+    // Start another SID load, then destroy() (e.g. Back to quiz) before it resolves.
+    planner.setPlan(plan);
+    sidSelect.value = "EAGUL6";
+    sidSelect.dispatchEvent({ type: "change" });
+    assert.equal(resolvers.length, 1);
+    planner.destroy();
+    const overlaysAfterDestroy = mock.overlays.length;
+    assert.equal(mock.overlays[mock.overlays.length - 1], null);
+
+    resolvers.shift()!([sid]);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(mock.overlays.length, overlaysAfterDestroy, "stale SID load after destroy() must never resurrect route");
+  });
+});
+
+test("L-3: Route subTabBar sets aria-controls, roving tabindex, and supports Left/Right/Home/End keyboard navigation", async () => {
+  await withFakeDomAsync(async () => {
+    const fig = new FakeElement("figure");
+    const mock = makeMockView();
+    const planner = createRoutePlanner(
+      {
+        fig: fig as unknown as HTMLElement,
+        view: mock.view,
+        data: sampleAreaData(),
+        first: {},
+        airport: null,
+        labels: LABELS,
+        url: (p) => p,
+        procedures: async () => [],
+        startScale: 1,
+        a11y: false,
+      },
+      { storage: memoryStorage() },
+    );
+
+    const panelEl = planner.panel as unknown as FakeElement;
+    const tabBar = panelEl.querySelector(".sc-rp-tabs")!;
+    const tabs = panelEl.querySelectorAll(".sc-rp-tab");
+    const panels = panelEl.querySelectorAll(".sc-rp-body");
+    assert.equal(tabs.length, 4);
+    assert.equal(panels.length, 4);
+
+    for (let i = 0; i < 4; i++) {
+      assert.equal(tabs[i].getAttribute("aria-controls"), panels[i].id, `tab ${i} aria-controls must match panel id`);
+      assert.equal(panels[i].getAttribute("aria-labelledby"), tabs[i].id);
+      assert.equal(tabs[i].getAttribute("tabindex"), i === 0 ? "0" : "-1");
+    }
+
+    let focused: FakeElement | null = null;
+    for (const t of tabs) t.focus = () => { focused = t; };
+
+    tabBar.dispatchEvent({ type: "keydown", key: "ArrowRight", preventDefault() {} } as unknown as Event);
+    assert.equal(tabs[1].getAttribute("aria-selected"), "true");
+    assert.equal(tabs[1].getAttribute("tabindex"), "0");
+    assert.equal(tabs[0].getAttribute("tabindex"), "-1");
+    assert.equal(panels[1].hidden, false);
+    assert.equal(focused, tabs[1]);
+
+    tabBar.dispatchEvent({ type: "keydown", key: "ArrowLeft", preventDefault() {} } as unknown as Event);
+    assert.equal(tabs[0].getAttribute("aria-selected"), "true");
+    assert.equal(focused, tabs[0]);
+
+    tabBar.dispatchEvent({ type: "keydown", key: "ArrowLeft", preventDefault() {} } as unknown as Event);
+    assert.equal(tabs[3].getAttribute("aria-selected"), "true", "ArrowLeft wraps from first tab to last");
+    assert.equal(focused, tabs[3]);
+
+    tabBar.dispatchEvent({ type: "keydown", key: "Home", preventDefault() {} } as unknown as Event);
+    assert.equal(tabs[0].getAttribute("aria-selected"), "true");
+    assert.equal(focused, tabs[0]);
+
+    tabBar.dispatchEvent({ type: "keydown", key: "End", preventDefault() {} } as unknown as Event);
+    assert.equal(tabs[3].getAttribute("aria-selected"), "true");
+    assert.equal(focused, tabs[3]);
+
+    planner.destroy();
+  });
+});
+
+test("RP3a-01 & RP3a-04: SVG X-axis edge anchors prevent right-edge clipping and route placeholder adapts to loaded region", async () => {
+  await withFakeDomAsync(async () => {
+    // RP3a-04: Region-valid placeholders for Denver, Alaska, and Phoenix
+    const denverData: Pick<AirspaceFile, "airports"> = {
+      airports: [
+        { id: "KDEN", name: "Denver Intl", lat: 39.8617, lon: -104.6732, elev: 5434, procedures: [{ type: "IAP", name: "ILS 16R" }, { type: "SID", name: "DEN1" }] },
+        { id: "KAPA", name: "Centennial", lat: 39.5701, lon: -104.8493, elev: 5885, procedures: [{ type: "IAP", name: "ILS 35R" }] },
+        { id: "KBKF", name: "Buckley SFB", lat: 39.7017, lon: -104.7517, elev: 5663, use: "military", procedures: [{ type: "IAP", name: "ILS 32" }] },
+      ],
+    };
+    assert.equal(routePlaceholderExample(denverData), "e.g. KDEN KAPA");
+
+    const alaskaData: Pick<AirspaceFile, "airports"> = {
+      airports: [
+        { id: "PANC", name: "Ted Stevens Anchorage", lat: 61.1743, lon: -149.9964, elev: 152, procedures: [{ type: "IAP", name: "ILS 7R" }, { type: "SID", name: "ANC1" }] },
+        { id: "PAFA", name: "Fairbanks Intl", lat: 64.8151, lon: -147.8563, elev: 439, procedures: [{ type: "IAP", name: "ILS 2L" }] },
+      ],
+    };
+    assert.equal(routePlaceholderExample(alaskaData), "e.g. PANC PAFA");
+    assert.equal(routePlaceholderExample({ airports: [] }), "e.g. DEP DEST");
+
+    // Verify mounted Route Planner in Denver uses Denver placeholder (never hardcoded KPHX).
+    const fig = new FakeElement("figure");
+    const mock = makeMockView();
+    const denverArea: AirspaceFile = {
+      ...sampleAreaData(),
+      airports: denverData.airports,
+    };
+    const planner = createRoutePlanner(
+      {
+        fig: fig as unknown as HTMLElement,
+        view: mock.view,
+        data: denverArea,
+        first: {},
+        airport: null,
+        labels: LABELS,
+        url: (p) => p,
+        procedures: async () => [],
+        startScale: 1,
+        a11y: false,
+      },
+      { storage: memoryStorage() },
+    );
+    const panelEl = planner.panel as unknown as FakeElement;
+    const typedInput = panelEl.querySelectorAll("input").find((i) => i.getAttribute("aria-label") === "Typed route string")!;
+    assert.equal(typedInput.getAttribute("placeholder"), "e.g. KDEN KAPA");
+    assert.doesNotMatch(panelEl.textContent, /KPHX/, "Denver panel must not hardcode KPHX in placeholder or empty hint");
+    planner.destroy();
+
+    // RP3a-01: SVG X-axis first tick uses start anchor and final tick uses end anchor.
+    const data = sampleAreaData();
+    const plan: RoutePlan = {
+      points: [
+        { id: "KPHX", name: "KPHX", lat: 33.434, lon: -112.012, kind: "airport", elevFt: 1135 },
+        { id: "KPRC", name: "KPRC", lat: 34.654, lon: -112.419, kind: "airport", elevFt: 5045 },
+      ],
+      rules: "vfr",
+      cruiseFt: 7500,
+      tasKt: 115,
+      windDirDeg: 0,
+      windKt: 0,
+      gph: 8.5,
+    };
+    const { crossings, profile } = sampleRouteCrossings(plan, data, null);
+    const geom = buildRouteProfileGeometry(profile, crossings, {
+      width: 380,
+      height: 196,
+      padLeft: 52,
+      padRight: 20,
+      padTop: 14,
+      padBottom: 24,
+    });
+    const svg = buildProfileSvg(geom, profile.samples) as unknown as FakeElement;
+    const xLabels = svg.querySelectorAll(".sc-rp-axis-x");
+    assert.ok(xLabels.length >= 2);
+    assert.equal(xLabels[0].getAttribute("text-anchor"), "start");
+    assert.equal(xLabels[xLabels.length - 1].getAttribute("text-anchor"), "end");
   });
 });

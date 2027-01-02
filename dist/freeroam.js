@@ -264,6 +264,22 @@ export function freeRoam(c) {
     writeSummary();
     viewEl.addEventListener("focus", writeSummary, { signal });
     // Route Planner 1.5.0 panel, D-2 map-picking banner, and 3D route walkthrough bar.
+    let inView = null;
+    const closeOtherSheets = () => {
+        fig.classList.remove("sc-open-kinds", "sc-open-view", "sc-open-inview", "sc-open-find");
+        findButton.setAttribute("aria-expanded", "false");
+        results.hidden = true;
+        kindButton.setAttribute("aria-expanded", "false");
+        inViewButton.setAttribute("aria-expanded", "false");
+        tabs.airspace.setAttribute("aria-pressed", "false");
+        tabs.inView.setAttribute("aria-pressed", "false");
+        tabs.view.setAttribute("aria-pressed", "false");
+        if (inView) {
+            inView.stop();
+            inView = null;
+            inViewList.replaceChildren();
+        }
+    };
     const syncRouteToolState = (isOpen) => {
         routeTool.button.setAttribute("aria-pressed", String(isOpen));
         tabs.route.setAttribute("aria-pressed", String(isOpen));
@@ -274,7 +290,11 @@ export function freeRoam(c) {
     const routePlanner = createRoutePlanner(c, {
         areaId: c.areaId,
         initialRoute: c.initialRoute,
-        onOpenChange: (isOpen) => syncRouteToolState(isOpen),
+        onOpenChange: (isOpen) => {
+            if (isOpen)
+                closeOtherSheets();
+            syncRouteToolState(isOpen);
+        },
     });
     syncRouteToolState(false);
     // On a phone the map in the page is a preview the page scrolls past; a tap opens it, and only then does it take touches.
@@ -283,7 +303,6 @@ export function freeRoam(c) {
     const padEl = pad(c);
     fig.querySelector(".view").append(padEl);
     fig.append(tabBar);
-    let inView = null;
     const sheet = (name) => {
         fig.classList.toggle("sc-open-kinds", name === "kinds");
         fig.classList.toggle("sc-open-view", name === "view");
@@ -333,6 +352,10 @@ export function freeRoam(c) {
     fig.addEventListener("keydown", (e) => {
         if (e.key !== "Escape")
             return;
+        if (routePlanner.isWalkthroughActive()) {
+            routePlanner.stopWalkthrough();
+            return;
+        }
         if (routePlanner.isAddPointMode()) {
             routePlanner.setAddPointMode(false);
             return;
@@ -515,13 +538,14 @@ export function freeRoam(c) {
         showResults();
         refresh();
     };
-    /** On a country's map, the airports nearest the middle of the view first; in a region, as they are. */
+    /** On a country's map, the procedure airports nearest the middle of the view first; in a region, as they are. */
+    const procAirports = data.airports.filter((a) => a.procedures.length > 0);
     const nearest = () => {
         const now = v.camera();
         if (!data.projection || typeof now !== "object" || !("target" in now))
-            return data.airports;
+            return procAirports;
         const [lat, lon] = now.target, k = Math.cos((lat * Math.PI) / 180);
-        return data.airports.map((a) => ({ a, d: Math.hypot(a.lat - lat, (a.lon - lon) * k) })).sort((p, q) => p.d - q.d).map((x) => x.a);
+        return procAirports.map((a) => ({ a, d: Math.hypot(a.lat - lat, (a.lon - lon) * k) })).sort((p, q) => p.d - q.d).map((x) => x.a);
     };
     const showResults = (notice) => {
         warmIfr();

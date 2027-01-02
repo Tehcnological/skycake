@@ -276,7 +276,7 @@ html.skycake-full, html.skycake-full body { overflow: hidden; overscroll-behavio
 .skycake.sc-asleep:not(.full) .sc-wake { display: flex; }
 .skycake .sc-wake .sc-pill { align-self: flex-end; }
 .skycake .sc-open .sc-pill { align-self: center; }
-.skycake.sc-preview .sc-tl, .skycake.sc-preview .sc-tr, .skycake.sc-preview .sc-br, .skycake.sc-preview .sc-tabs, .skycake.sc-preview .sc-head, .skycake.sc-preview .sc-plate { display: none; }
+.skycake.sc-preview .sc-tl, .skycake.sc-preview .sc-tr, .skycake.sc-preview .sc-br, .skycake.sc-preview .sc-tabs, .skycake.sc-preview .sc-head, .skycake.sc-preview .sc-plate, .skycake.sc-preview .sc-route-panel, .skycake.sc-preview .sc-rp-pick-banner, .skycake.sc-preview .sc-rp-walkthrough { display: none; }
 
 @media (max-width: 860px) {
   .skycake { --sc-gap: 8px; }
@@ -663,7 +663,7 @@ html.skycake-full, html.skycake-full body { overflow: hidden; overscroll-behavio
 .skycake .sc-rp-row-form { display: flex; gap: 6px; align-items: center; }
 .skycake .sc-rp-input, .skycake .sc-rp-select { box-sizing: border-box; width: 100%; min-width: 0; height: 34px; padding: 0 8px; border: 1px solid var(--sc-frame); border-radius: var(--sc-r-ctl); background: var(--sc-side); color: var(--sc-ink); font: 400 13px var(--sc-sans); }
 .skycake .sc-rp-input-sm { height: 30px; font-size: 12.5px; }
-.skycake .sc-rp-input:focus, .skycake .sc-rp-select:focus { border-color: var(--sc-mark); outline: none; }
+.skycake .sc-rp-input:focus, .skycake .sc-rp-select:focus { border-color: var(--sc-mark); outline: 2px solid transparent; outline-offset: 1px; }
 .skycake .sc-rp-select option { background: var(--sc-panel); color: var(--sc-ink); }
 .skycake .sc-rp-btn { flex: none; min-height: 34px; padding: 0 10px; border: 1px solid var(--sc-frame); border-radius: var(--sc-r-ctl); background: var(--sc-side); color: var(--sc-ink); font: 500 13px/1 var(--sc-head); cursor: pointer; transition: background-color 0.14s, border-color 0.14s, color 0.14s; }
 .skycake .sc-rp-btn:hover:not(:disabled) { background: var(--sc-hover); border-color: var(--sc-mark); }
@@ -728,7 +728,7 @@ html.skycake-full, html.skycake-full body { overflow: hidden; overscroll-behavio
 
 /* Vertical profile SVG */
 .skycake .sc-rp-profile-readout { padding: 6px 8px; border: 1px solid var(--sc-hairline); background: var(--sc-side); font: 500 11.5px/16px var(--sc-mono); color: var(--sc-soft); }
-.skycake .sc-rp-svg { width: 100%; height: auto; display: block; border: 1px solid var(--sc-hairline); background: var(--sc-side); cursor: crosshair; }
+.skycake .sc-rp-svg { box-sizing: border-box; width: 100%; height: auto; display: block; border: 1px solid var(--sc-hairline); background: var(--sc-side); cursor: crosshair; }
 .skycake .sc-rp-plot-bg { fill: #0d1117; stroke: var(--sc-hairline); stroke-width: 1; }
 .skycake .sc-rp-grid { stroke: rgb(255 255 255 / 0.08); stroke-width: 1; }
 .skycake .sc-rp-axis-x, .skycake .sc-rp-axis-y { fill: var(--sc-muted); font: 500 9.5px var(--sc-mono); }

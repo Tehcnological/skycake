@@ -3,6 +3,11 @@ import type { AirspaceFile } from "./airspace.js";
 import { type RoutePlan, type RoutePoint, type RouteProfileGeometry, type RouteProfileSample } from "./route.js";
 import { type StorageLike } from "./route-store.js";
 import type { Context } from "./freeroam.js";
+/**
+ * Build a concise, region-valid typed-route placeholder from the loaded area's public-use airports
+ * (e.g. "e.g. KPHX KTUS" in Phoenix, "e.g. KDEN KAPA" in Denver, "e.g. PANC PAFA" in Alaska).
+ */
+export declare function routePlaceholderExample(data: Pick<AirspaceFile, "airports">): string;
 /** Human-readable restriction badges for non-standard facilities (D-3 Modified B). */
 export declare function facilityBadgesOf(pt: Pick<RoutePoint, "facility" | "use" | "ppr">): string[];
 /**
@@ -40,6 +45,7 @@ export type RoutePlannerHandle = {
     setOpen(open: boolean): void;
     isAddPointMode(): boolean;
     setAddPointMode(on: boolean): void;
+    isWalkthroughActive(): boolean;
     getPlan(): RoutePlan;
     setPlan(next: RoutePlan): void;
     clearRoute(): void;

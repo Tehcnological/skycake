@@ -414,9 +414,10 @@ export declare function norm360(deg: number): number;
  * Supports 3-4 character FAA LIDs (`id` or `faaId`, e.g. `2W6`, `0AZ0`, `PHX`) alongside 4-letter ICAO codes.
  * Applies `filter` (default: public-use airports only per D-3 Modified B).
  * Lookup order:
- * 1. Exact airport ID or FAA LID passing `filter`.
- * 2. Exact waypoint name (e.g. PDZ, VNY, DARTS), preferring nearest to `prev` when repeated.
- * 3. US 3-letter airport shorthand ("K" + 3 chars, e.g. CHD -> KCHD) passing `filter`.
+ * 1. Exact primary airport ID (`a.id`, including ICAO codes and standalone FAA LIDs like `2W6`, `0AZ0`) passing `filter`.
+ * 2. Exact waypoint / navaid name (e.g. `PDZ`, `VNY`, `TUS`, `DARTS`), preferring nearest to `prev` when repeated,
+ *    so airway VOR tokens (e.g. `PDZ V186 VNY`, `TUS V105 PXR`) resolve to the navaid rather than a co-coded airport's `faaId`.
+ * 3. Airport `faaId` or US 3-letter shorthand ("K" + 3 chars, e.g. `PHX -> KPHX`, `CHD -> KCHD`) passing `filter`.
  */
 export declare function resolvePoint(token: string, data: RouteLookupData, prev?: Pick<RoutePoint, "lat" | "lon"> | null, filter?: FacilityFilter): RoutePoint | null;
 export type SearchRoutePointsOptions = {

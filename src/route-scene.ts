@@ -92,6 +92,10 @@ export class RouteEmphasisController {
     return { restored: true, raised };
   }
 
+  currentDimFactor(): number {
+    return this.active ? this.dimFactor : 1;
+  }
+
   dimFor(areaId: string, baseDim = 1): number {
     if (!this.active) return baseDim;
     if (this.emphasized.has(areaId)) return 1;

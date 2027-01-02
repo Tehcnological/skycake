@@ -1070,6 +1070,8 @@ obstacleTip) {
         for (const kind of new Set(lives.filter((l) => !far.has(l.area.kind) && from(l)).map((l) => l.area.kind))) {
             const s = STYLE[kind], flat = kind === "DC60", lines = flat || kind === "MODEC";
             const layer = farLayer(lives.filter((l) => l.area.kind === kind).map((l) => ({ area: l.area, rings: l.rings, holes: l.holes })), { color: s.color, roof: lines ? 0 : s.roof, wall: lines ? 0 : s.wall, walls: s.walls && !lines, over: !!s.over, turn: turn(kind) }, (a, x, z) => nm(farFloorFt(a, groundOf(a, data), groundFtAt, x, z)), (a, x, z) => (flat ? groundAt(x, z) + nm(100) : s.walls ? nm(a.ceiling) : groundAt(x, z) + nm(a.floorAgl ?? (a.floor - (a.ground ?? 0)))));
+            if (emphasis.isActive())
+                fade(layer.group, emphasis.currentDimFactor());
             far.set(kind, layer);
             world.add(layer.group);
         }
@@ -1515,16 +1517,18 @@ obstacleTip) {
         if (f !== openedFix)
             [openedFix, dirty] = [f, true];
     };
-    const pick = (e) => {
-        for (const t of shelfTags) {
-            if (t.el.style.visibility !== "visible")
-                continue;
-            const b = t.el.getBoundingClientRect();
-            if (e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom)
-                return tagged.get(t.el) ?? null;
-        }
+    const pick = (e, bypassShelfTags = false) => {
         const r = renderer.domElement.getBoundingClientRect();
         ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), camera);
+        if (!bypassShelfTags) {
+            for (const t of shelfTags) {
+                if (t.el.style.visibility !== "visible")
+                    continue;
+                const b = t.el.getBoundingClientRect();
+                if (e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom)
+                    return tagged.get(t.el) ?? null;
+            }
+        }
         const up = lives.filter((l) => l.goal === 1 && inMode(l));
         let sfra;
         for (const hit of ray.intersectObjects(up.flatMap((l) => l.picks))) {
@@ -1749,7 +1753,8 @@ obstacleTip) {
         });
         if (tag && !quizzing)
             return tapAirport(tag.el.textContent);
-        const l = pick(e);
+        const addPointPicking = host.closest(".sc-route-picking") !== null || (tapFn !== null && !quizzing);
+        const l = pick(e, addPointPicking);
         if (tapFn) {
             const fix = fixAt(e), p = fix ? null : groundHit();
             if (fix || p)

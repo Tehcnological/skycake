@@ -12,6 +12,8 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const PROFILE_DISCLAIMER = "Not for navigation. Terrain profile is not an obstacle check.";
 const PRESET_NOTE = "Educational preset, verify POH.";
 const WALKTHROUGH_SEC_PER_STEP = 7;
+let routeUiMounts = 0;
+const ROUTE_TABS = ["plan", "navlog", "profile", "saved"];
 function el(tag, attrs = {}, ...kids) {
     const node = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) {
@@ -59,6 +61,29 @@ function clampNum(raw, fallback, min, max) {
     if (!Number.isFinite(n))
         return fallback;
     return Math.max(min, Math.min(max, n));
+}
+/**
+ * Build a concise, region-valid typed-route placeholder from the loaded area's public-use airports
+ * (e.g. "e.g. KPHX KTUS" in Phoenix, "e.g. KDEN KAPA" in Denver, "e.g. PANC PAFA" in Alaska).
+ */
+export function routePlaceholderExample(data) {
+    const pub = data.airports.filter((a) => matchesFacilityFilter(a, DEFAULT_FACILITY_FILTER));
+    const pool = pub.length > 0 ? pub : data.airports;
+    if (pool.length === 0)
+        return "e.g. DEP DEST";
+    const ranked = [...pool].sort((a, b) => b.procedures.length - a.procedures.length || a.id.localeCompare(b.id));
+    const dep = ranked[0];
+    if (ranked.length === 1)
+        return `e.g. ${dep.id}`;
+    const dest = ranked.find((a) => {
+        if (a.id === dep.id)
+            return false;
+        const d = geodesicNm(dep.lat, dep.lon, a.lat, a.lon);
+        return d >= 8 && d <= 400;
+    }) ??
+        ranked.find((a) => a.id !== dep.id) ??
+        dep;
+    return `e.g. ${dep.id} ${dest.id}`;
 }
 /** Human-readable restriction badges for non-standard facilities (D-3 Modified B). */
 export function facilityBadgesOf(pt) {
@@ -205,7 +230,10 @@ export function buildProfileSvg(geom, samples, handlers = {}) {
         }, tick.label));
     }
     // Vertical distance grid lines & X axis labels.
-    for (const tick of geom.xTicksNm) {
+    geom.xTicksNm.forEach((tick, idx) => {
+        const isFirst = idx === 0 && tick.pos - plotX < 18;
+        const isLast = idx === geom.xTicksNm.length - 1 && geom.xTicksNm.length > 1;
+        const anchor = isLast ? "end" : isFirst ? "start" : "middle";
         svg.append(svgEl("line", {
             class: "sc-rp-grid",
             x1: tick.pos,
@@ -216,9 +244,9 @@ export function buildProfileSvg(geom, samples, handlers = {}) {
             class: "sc-rp-axis-x",
             x: tick.pos,
             y: plotBottom + 14,
-            "text-anchor": "middle",
+            "text-anchor": anchor,
         }, tick.label));
-    }
+    });
     // Airspace crossing slabs.
     for (const slab of geom.airspaceSlabs) {
         const rect = svgEl("rect", {
@@ -414,7 +442,10 @@ export function createRoutePlanner(c, callbacks = {}) {
     const storage = callbacks.storage;
     const areaId = callbacks.areaId;
     let open = false;
+    let destroyed = false;
     let addPointMode = false;
+    const uid = String(++routeUiMounts);
+    const routeExample = routePlaceholderExample(data);
     let activeTab = "plan";
     let plan = defaultRoutePlan();
     let airwayMeaByLeg = [];
@@ -515,24 +546,28 @@ export function createRoutePlanner(c, callbacks = {}) {
     const closeBtn = el("button", { type: "button", class: "sc-x", "aria-label": "Close route planner" }, "×");
     const panelHeader = el("div", { class: "sc-rp-head" }, el("h2", { class: "sc-rp-title" }, "Route planner"), addPointBtn, closeBtn);
     // Sub-tabs inside Route panel: Plan / Navlog / Profile / Saved.
+    const tabId = (k) => `sc-rp-tab-${k}-${uid}`;
+    const panelId = (k) => `sc-rp-panel-${k}-${uid}`;
     const tabBtns = {
-        plan: el("button", { type: "button", role: "tab", "aria-selected": "true", class: "sc-rp-tab" }, "Plan"),
-        navlog: el("button", { type: "button", role: "tab", "aria-selected": "false", class: "sc-rp-tab" }, "Navlog"),
-        profile: el("button", { type: "button", role: "tab", "aria-selected": "false", class: "sc-rp-tab" }, "Profile"),
-        saved: el("button", { type: "button", role: "tab", "aria-selected": "false", class: "sc-rp-tab" }, "Saved"),
+        plan: el("button", { type: "button", id: tabId("plan"), role: "tab", "aria-selected": "true", "aria-controls": panelId("plan"), tabindex: "0", class: "sc-rp-tab" }, "Plan"),
+        navlog: el("button", { type: "button", id: tabId("navlog"), role: "tab", "aria-selected": "false", "aria-controls": panelId("navlog"), tabindex: "-1", class: "sc-rp-tab" }, "Navlog"),
+        profile: el("button", { type: "button", id: tabId("profile"), role: "tab", "aria-selected": "false", "aria-controls": panelId("profile"), tabindex: "-1", class: "sc-rp-tab" }, "Profile"),
+        saved: el("button", { type: "button", id: tabId("saved"), role: "tab", "aria-selected": "false", "aria-controls": panelId("saved"), tabindex: "-1", class: "sc-rp-tab" }, "Saved"),
     };
     const subTabBar = el("div", { class: "sc-rp-tabs", role: "tablist", "aria-label": "Route planner sections" }, tabBtns.plan, tabBtns.navlog, tabBtns.profile, tabBtns.saved);
-    const planView = el("div", { class: "sc-rp-body", role: "tabpanel" });
-    const navlogView = el("div", { class: "sc-rp-body", role: "tabpanel", hidden: true });
-    const profileView = el("div", { class: "sc-rp-body", role: "tabpanel", hidden: true });
-    const savedView = el("div", { class: "sc-rp-body", role: "tabpanel", hidden: true });
+    const planView = el("div", { class: "sc-rp-body", id: panelId("plan"), role: "tabpanel", "aria-labelledby": tabId("plan") });
+    const navlogView = el("div", { class: "sc-rp-body", id: panelId("navlog"), role: "tabpanel", "aria-labelledby": tabId("navlog"), hidden: true });
+    const profileView = el("div", { class: "sc-rp-body", id: panelId("profile"), role: "tabpanel", "aria-labelledby": tabId("profile"), hidden: true });
+    const savedView = el("div", { class: "sc-rp-body", id: panelId("saved"), role: "tabpanel", "aria-labelledby": tabId("saved"), hidden: true });
     const statusLine = el("p", { class: "sc-rp-status", hidden: true });
     const panel = el("aside", { class: "sc-panel sc-route-panel", "aria-label": "Route planner", hidden: true }, panelHeader, subTabBar, statusLine, planView, navlogView, profileView, savedView, liveStatus);
     const setActiveTab = (tab) => {
         activeTab = tab;
-        Object.keys(tabBtns).forEach((k) => {
-            tabBtns[k].setAttribute("aria-selected", String(k === tab));
-        });
+        for (const k of ROUTE_TABS) {
+            const active = k === tab;
+            tabBtns[k].setAttribute("aria-selected", String(active));
+            tabBtns[k].setAttribute("tabindex", active ? "0" : "-1");
+        }
         planView.hidden = tab !== "plan";
         navlogView.hidden = tab !== "navlog";
         profileView.hidden = tab !== "profile";
@@ -544,15 +579,33 @@ export function createRoutePlanner(c, callbacks = {}) {
         else if (tab === "saved")
             renderSaved();
     };
-    Object.keys(tabBtns).forEach((k) => {
+    for (const k of ROUTE_TABS) {
         tabBtns[k].addEventListener("click", () => setActiveTab(k));
+    }
+    subTabBar.addEventListener("keydown", (e) => {
+        const idx = ROUTE_TABS.indexOf(activeTab);
+        let nextIdx = -1;
+        if (e.key === "ArrowRight")
+            nextIdx = (idx + 1) % ROUTE_TABS.length;
+        else if (e.key === "ArrowLeft")
+            nextIdx = (idx - 1 + ROUTE_TABS.length) % ROUTE_TABS.length;
+        else if (e.key === "Home")
+            nextIdx = 0;
+        else if (e.key === "End")
+            nextIdx = ROUTE_TABS.length - 1;
+        if (nextIdx < 0)
+            return;
+        e.preventDefault();
+        const nextTab = ROUTE_TABS[nextIdx];
+        setActiveTab(nextTab);
+        tabBtns[nextTab].focus();
     });
     // --- PLAN TAB CONTROLS ---
-    // 1. Typed route string input (e.g. KPHX V16 KPRC KFLG)
+    // 1. Typed route string input (dynamic region-valid placeholder)
     const routeStringInput = el("input", {
         type: "text",
         class: "sc-rp-input",
-        placeholder: "e.g. KPHX V16 KPRC KFLG",
+        placeholder: routeExample,
         "aria-label": "Typed route string",
         autocomplete: "off",
         spellcheck: "false",
@@ -868,11 +921,13 @@ export function createRoutePlanner(c, callbacks = {}) {
         iapName = iapSelect.value;
     }
     async function refreshProcedureJoins() {
+        if (destroyed)
+            return false;
         const mine = ++joinTicket;
         if (!sidName && !starName && !iapName) {
             joinedResult = null;
             recomputeCore();
-            return;
+            return true;
         }
         const depId = plan.points[0]?.kind === "airport" ? (plan.points[0].id ?? plan.points[0].name) : null;
         const destPt = plan.points.length >= 2 ? plan.points[plan.points.length - 1] : null;
@@ -881,8 +936,8 @@ export function createRoutePlanner(c, callbacks = {}) {
             depId && sidName ? c.procedures(depId) : Promise.resolve([]),
             destId && (starName || iapName) ? c.procedures(destId) : Promise.resolve([]),
         ]);
-        if (mine !== joinTicket || c.signal?.aborted)
-            return;
+        if (destroyed || mine !== joinTicket || c.signal?.aborted)
+            return false;
         const sid = sidName ? depProcs.find((p) => p.name === sidName && p.type === "SID") ?? null : null;
         const star = starName ? destProcs.find((p) => p.name === starName && p.type === "STAR") ?? null : null;
         const iap = iapName ? destProcs.find((p) => p.name === iapName && p.type === "IAP") ?? null : null;
@@ -899,6 +954,7 @@ export function createRoutePlanner(c, callbacks = {}) {
             });
         }
         recomputeCore();
+        return true;
     }
     function renderProcedureAlerts() {
         procAlertBox.replaceChildren();
@@ -930,7 +986,7 @@ export function createRoutePlanner(c, callbacks = {}) {
     function renderWaypoints() {
         waypointList.replaceChildren();
         if (plan.points.length === 0) {
-            waypointList.append(el("li", { class: "sc-rp-empty" }, "Type a route (e.g. KPHX KPRC), search above, or press Add point to tap the map."));
+            waypointList.append(el("li", { class: "sc-rp-empty" }, `Type a route (${routeExample}), search above, or press Add point to tap the map.`));
             return;
         }
         plan.points.forEach((pt, idx) => {
@@ -1038,7 +1094,7 @@ export function createRoutePlanner(c, callbacks = {}) {
             return;
         }
         const readout = el("div", { class: "sc-rp-profile-readout", "aria-live": "polite" }, "Hover or tap profile to inspect clearance and focus 3D view.");
-        const geom = buildRouteProfileGeometry(latestProfile, latestCrossings, { width: 380, height: 196, padLeft: 52, padRight: 12, padTop: 14, padBottom: 24 }, { illustrativeClimb: latestIllustrative });
+        const geom = buildRouteProfileGeometry(latestProfile, latestCrossings, { width: 380, height: 196, padLeft: 52, padRight: 20, padTop: 14, padBottom: 24 }, { illustrativeClimb: latestIllustrative });
         const svg = buildProfileSvg(geom, latestProfile.samples, {
             onHover: (smp) => {
                 if (!smp) {
@@ -1174,6 +1230,8 @@ export function createRoutePlanner(c, callbacks = {}) {
         try {
             if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
                 await navigator.clipboard.writeText(text);
+                if (destroyed)
+                    return;
                 showStatus("Route link copied to clipboard.");
                 return;
             }
@@ -1181,6 +1239,8 @@ export function createRoutePlanner(c, callbacks = {}) {
         catch {
             // Fall through to URL bar update.
         }
+        if (destroyed)
+            return;
         try {
             history.replaceState(null, "", shareUrl.search);
             showStatus("Route link updated in address bar.");
@@ -1229,15 +1289,18 @@ export function createRoutePlanner(c, callbacks = {}) {
             announce(`Removed ${removed.id || removed.name}.`);
     }
     function recompute(opts = {}) {
+        if (destroyed)
+            return;
         persistDraft();
         populateProcedureSelectors();
         if (sidName || starName || iapName) {
-            void refreshProcedureJoins().then(() => {
-                if (opts.frameCamera)
+            void refreshProcedureJoins().then((applied) => {
+                if (applied && opts.frameCamera && !destroyed && !c.signal?.aborted)
                     frameActiveRoute();
             });
         }
         else {
+            joinTicket++;
             joinedResult = null;
             recomputeCore();
             if (opts.frameCamera)
@@ -1254,6 +1317,8 @@ export function createRoutePlanner(c, callbacks = {}) {
             view.frameRoute(pts, 36);
     }
     function recomputeCore() {
+        if (destroyed)
+            return;
         effectivePlan = joinedResult ? joinedResult.plan : plan;
         latestIllustrative = joinedResult?.illustrativeClimb ?? null;
         if (effectivePlan.points.length >= 2) {
@@ -1418,7 +1483,7 @@ export function createRoutePlanner(c, callbacks = {}) {
         wtRaf = requestAnimationFrame(tickWalkthrough);
     }
     function startWalkthrough() {
-        if (effectivePlan.points.length < 2)
+        if (destroyed || effectivePlan.points.length < 2)
             return;
         setAddPointMode(false);
         wtSteps = buildRouteWalkthroughSteps(effectivePlan, data, view.dem(), view.maxDem(), {
@@ -1433,8 +1498,16 @@ export function createRoutePlanner(c, callbacks = {}) {
         wtPlaying = !c.a11y;
         wtPlayBtn.textContent = wtPlaying ? "Pause" : "Play";
         wtPlayBtn.setAttribute("aria-label", wtPlaying ? "Pause walkthrough" : "Play walkthrough");
-        panel.hidden = true;
-        fig.classList.remove("sc-open-route");
+        if (open) {
+            open = false;
+            panel.hidden = true;
+            fig.classList.remove("sc-open-route");
+            callbacks.onOpenChange?.(false);
+        }
+        else {
+            panel.hidden = true;
+            fig.classList.remove("sc-open-route");
+        }
         fig.classList.add("sc-route-wt");
         walkthroughBar.hidden = false;
         callbacks.onWalkthroughChange?.(true);
@@ -1459,14 +1532,21 @@ export function createRoutePlanner(c, callbacks = {}) {
         walkthroughBar.hidden = true;
         fig.classList.remove("sc-route-wt");
         callbacks.onWalkthroughChange?.(false);
-        if (wtReturnToPanel) {
+        if (wtReturnToPanel && !destroyed) {
             setOpen(true);
         }
-        else {
+        else if (!destroyed) {
             sync3DScene();
         }
         announce("Exited route walkthrough.");
     }
+    walkthroughBar.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && wtActive) {
+            e.preventDefault();
+            e.stopPropagation?.();
+            stopWalkthrough();
+        }
+    });
     wtPrevBtn.addEventListener("click", () => renderWalkthroughStep(wtStepIdx - 1));
     wtNextBtn.addEventListener("click", () => renderWalkthroughStep(wtStepIdx + 1));
     wtPlayBtn.addEventListener("click", () => {
@@ -1485,8 +1565,12 @@ export function createRoutePlanner(c, callbacks = {}) {
     wtExitBtn.addEventListener("click", () => stopWalkthrough());
     // --- Open / Close / Public API ---
     function setOpen(next) {
-        if (wtActive && next)
+        if (destroyed)
+            return;
+        if (wtActive && next) {
+            wtReturnToPanel = false;
             stopWalkthrough();
+        }
         if (open === next && panel.hidden === !next)
             return;
         open = next;
@@ -1506,6 +1590,7 @@ export function createRoutePlanner(c, callbacks = {}) {
     }
     closeBtn.addEventListener("click", () => setOpen(false));
     function clearRoute() {
+        joinTicket++;
         setAddPointMode(false);
         if (wtActive)
             stopWalkthrough();
@@ -1528,6 +1613,9 @@ export function createRoutePlanner(c, callbacks = {}) {
         announce("Route cleared. Normal airspace restored.");
     }
     function setPlan(next) {
+        if (destroyed)
+            return;
+        joinTicket++;
         plan = normalizeIncomingPlan(next);
         airwayMeaByLeg = [];
         airwayNameByLeg = [];
@@ -1540,6 +1628,8 @@ export function createRoutePlanner(c, callbacks = {}) {
         recompute({ frameCamera: true });
     }
     function destroy() {
+        destroyed = true;
+        joinTicket++;
         if (statusTimer)
             clearTimeout(statusTimer);
         if (wtRaf !== null)
@@ -1549,6 +1639,8 @@ export function createRoutePlanner(c, callbacks = {}) {
             view.tap(null);
         if (wtActive)
             view.flyLine(null);
+        wtActive = false;
+        open = false;
         view.setRouteOverlay(null);
         fig.classList.remove("sc-open-route", "sc-route-picking", "sc-route-wt");
         panel.remove();
@@ -1571,6 +1663,7 @@ export function createRoutePlanner(c, callbacks = {}) {
         setOpen,
         isAddPointMode: () => addPointMode,
         setAddPointMode,
+        isWalkthroughActive: () => wtActive,
         getPlan: () => ({ ...plan, points: plan.points.map((p) => ({ ...p })) }),
         setPlan,
         clearRoute,

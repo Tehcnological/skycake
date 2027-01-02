@@ -68,3 +68,16 @@ test("quiz answer choices use an equal-width grid and embedded loading overlay i
   assert.match(outside(".skycake .sc-loading") ?? "", /position: absolute; inset: 0;/);
   assert.match(outside(".skycake .sc-head-full") ?? "", /display: none/);
 });
+
+test("L-2, L-3, RP3a-03: preview hides route UI, focus rings preserve forced-colors visibility, and profile SVG uses border-box", () => {
+  assert.match(css, /\.skycake\.sc-preview[^{]*\.sc-route-panel[^{]*\{[^}]*display:\s*none/);
+  assert.match(css, /\.skycake\.sc-preview[^{]*\.sc-rp-pick-banner[^{]*\{[^}]*display:\s*none/);
+  assert.match(css, /\.skycake\.sc-preview[^{]*\.sc-rp-walkthrough[^{]*\{[^}]*display:\s*none/);
+
+  const rpFocus = outside(".skycake .sc-rp-input:focus, .skycake .sc-rp-select:focus") ?? "";
+  assert.doesNotMatch(rpFocus, /outline:\s*none/);
+  assert.match(rpFocus, /outline:\s*2px solid transparent;\s*outline-offset:\s*1px/);
+
+  const rpSvg = outside(".skycake .sc-rp-svg") ?? "";
+  assert.match(rpSvg, /box-sizing:\s*border-box/);
+});

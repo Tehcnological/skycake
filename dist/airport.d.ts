@@ -73,6 +73,12 @@ export declare function mapNasrFacilityKind(code: string | null | undefined): Fa
  */
 export declare function mapNasrFacilityUse(useCode: string | null | undefined, ownershipCode?: string | null | undefined): FacilityUse;
 /**
+ * Filter parsed NASR facilities to `bounds`, persisting western-extended longitude
+ * (`lon - 360` when `bounds.w < -180 && lon > bounds.e`, e.g. Alaska Aleutian islands)
+ * onto the returned Airport objects so map placement and coordinate queries stay continuous.
+ */
+export declare function filterNasrFacilitiesInBounds(facilities: readonly Airport[], bounds: Bounds): Airport[];
+/**
  * Parse FAA NASR 28-day `APT_BASE.csv` into compact, backward-compatible Airport records.
  * Ingests all FAA landing facilities (airports, heliports, seaplane bases, gliderports,
  * ultralight parks, balloonports) across public, private, and military ownership, while

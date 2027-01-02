@@ -147,7 +147,7 @@ test("Phoenix real data: KCHD -> KCGZ -> KTUS at 5,500 ft (84.3 NM, Chandler D &
 
   const planned = planRoute(plan, { data: phx });
   assert.equal(planned.valid, true);
-  assert.equal(planned.headingRef, "true");
+  assert.equal(planned.headingRef, "magnetic");
   assert.equal(planned.legs.length, 2);
   assert.ok(
     Math.abs(planned.totalNm - 84.3) <= 0.2,
@@ -743,7 +743,7 @@ test("buildRouteWalkthroughSteps produces per-leg descriptors, fly.ts-compatible
   assert.equal(steps[0].index, 0);
   assert.equal(steps[0].fromName, parsed.points[0].name);
   assert.equal(steps[0].toName, parsed.points[1].name);
-  assert.equal(steps[0].headingRef, "true");
+  assert.equal(steps[0].headingRef, "magnetic");
   assert.ok(steps[0].headingDeg !== null && steps[0].headingDeg > 150 && steps[0].headingDeg < 190);
   assert.ok(steps[0].distNm > 15 && steps[0].distNm < 25, `KCHD->KCGZ distNm=${steps[0].distNm}`);
   assert.ok(Math.abs(steps[0].distNm + steps[1].distNm - 84.3) <= 0.2);
@@ -1643,4 +1643,96 @@ test("P2 & OFN NG regression: joinRouteProcedures selects a single connected tra
     ifJoin.points.filter((p) => p.source === "iap").map((p) => p.name),
     ["IF01", "FAF01", "MAP01"],
   );
+});
+
+test("L-1: buildRouteWalkthroughSteps forwards options.performance to planRoute()", () => {
+  const phx = loadArea("phoenix");
+  const kphx = phx.airports.find((a) => a.id === "KPHX")!;
+  const ktus = phx.airports.find((a) => a.id === "KTUS")!;
+  const plan: RoutePlan = {
+    points: [
+      { id: kphx.id, name: kphx.name, lat: kphx.lat, lon: kphx.lon, kind: "airport", elevFt: kphx.elev, variationDeg: kphx.variation },
+      { id: ktus.id, name: ktus.name, lat: ktus.lat, lon: ktus.lon, kind: "airport", elevFt: ktus.elev, variationDeg: ktus.variation },
+    ],
+    rules: "vfr",
+    cruiseFt: 7500,
+    tasKt: 115,
+    windDirDeg: 0,
+    windKt: 0,
+    gph: 8.5,
+  };
+
+  const fastPerf = {
+    climbRateFpm: 1200,
+    climbTasKt: 120,
+    climbGph: 26,
+    cruiseTasKt: 185,
+    cruiseGph: 22,
+    descentRateFpm: 800,
+    descentTasKt: 190,
+    descentGph: 14,
+    reserveMin: 45,
+  };
+
+  const slowSteps = buildRouteWalkthroughSteps(plan, phx, null);
+  const fastSteps = buildRouteWalkthroughSteps(plan, phx, null, null, { performance: fastPerf });
+  const plannedFast = planRoute(plan, { data: phx, performance: fastPerf });
+
+  assert.equal(slowSteps.length, 1);
+  assert.equal(fastSteps.length, 1);
+  assert.ok(fastSteps[0].timeMin! < slowSteps[0].timeMin! - 10, "forwarded higher TAS must reduce walkthrough timeMin");
+  assert.ok(fastSteps[0].fuelGal! > slowSteps[0].fuelGal! + 3, "forwarded higher GPH must increase walkthrough fuelGal");
+  assert.ok(Math.abs(fastSteps[0].timeMin! - plannedFast.legs[0].minutes!) < 1e-6);
+  assert.ok(Math.abs(fastSteps[0].fuelGal! - plannedFast.legs[0].fuelGal!) < 1e-6);
+});
+
+test("RP3a-01: buildRouteProfileGeometry suppresses colliding penultimate X ticks for 79.1 NM, 168.9 NM, and 15 NM routes", () => {
+  const makeProfile = (totalNm: number) => ({
+    samples: [
+      { distNm: 0, legIndex: 0, lat: 33.4, lon: -112.0, groundFt: 1100, maxGroundFt: 1200, plannedFt: 1100, cruiseFt: 7500, phase: "climb" as const, meaFt: null, clearanceFt: 0, terrainWarning: false },
+      { distNm: totalNm / 2, legIndex: 0, lat: 34.0, lon: -112.0, groundFt: 2500, maxGroundFt: 2600, plannedFt: 7500, cruiseFt: 7500, phase: "cruise" as const, meaFt: null, clearanceFt: 4900, terrainWarning: false },
+      { distNm: totalNm, legIndex: 0, lat: 34.6, lon: -112.0, groundFt: 3000, maxGroundFt: 3100, plannedFt: 3000, cruiseFt: 7500, phase: "descent" as const, meaFt: null, clearanceFt: 0, terrainWarning: false },
+    ],
+    tuples: [] as [number, number, number, number, number | null][],
+    maxGroundFt: 3100,
+    maxGroundByLeg: [3100],
+    minClearanceFt: 4900,
+    terrainWarnings: [],
+    hasTerrainWarning: false,
+    notObstacleCheck: true as const,
+    disclaimer: "Not an obstacle check.",
+    climbFtPerNm: 400,
+    descentFtPerNm: 300,
+    toc: null,
+    tod: null,
+    cruiseReached: true,
+    peakAltFt: 7500,
+    noSolution: false,
+    sampleStepNm: 0.5,
+    stepWidened: false,
+  });
+
+  const vp = { width: 380, height: 196, padLeft: 52, padRight: 20, padTop: 14, padBottom: 24 };
+  for (const totalNm of [79.1, 168.9, 15]) {
+    const geom = buildRouteProfileGeometry(makeProfile(totalNm), [], vp);
+    const ticks = geom.xTicksNm;
+    assert.ok(ticks.length >= 2, `${totalNm} NM must emit at least 2 X ticks`);
+    assert.equal(ticks[0].label, "0 NM");
+    assert.equal(ticks[ticks.length - 1].label, `${totalNm} NM`);
+    assert.ok(ticks[ticks.length - 1].pos <= vp.width - vp.padRight + 0.1);
+    for (let i = 1; i < ticks.length; i++) {
+      const gapPx = ticks[i].pos - ticks[i - 1].pos;
+      assert.ok(
+        gapPx >= 55,
+        `${totalNm} NM tick "${ticks[i - 1].label}" (${ticks[i - 1].pos}) and "${ticks[i].label}" (${ticks[i].pos}) too close: ${gapPx}px`,
+      );
+    }
+    if (totalNm === 168.9) {
+      assert.equal(
+        ticks.some((t) => t.label === "150 NM"),
+        false,
+        "168.9 NM must omit colliding 150 NM tick",
+      );
+    }
+  }
 });

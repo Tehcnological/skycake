@@ -22,14 +22,20 @@ for (const [name, f] of maps) {
       }
     }
   });
-  test(`${name}: every airport has its procedures, as area.json names them`, () => {
-    for (const a of f.airports) assert.deepEqual(read(`${name}/procedures/${a.id}.json`).map((p: { name: string }) => p.name).sort(), a.procedures.map((p) => p.name).sort(), a.id);
+  test(`${name}: every procedure airport has its procedures, as area.json names them`, () => {
+    for (const a of f.airports) {
+      if (!a.procedures.length) continue;
+      assert.deepEqual(read(`${name}/procedures/${a.id}.json`).map((p: { name: string }) => p.name).sort(), a.procedures.map((p) => p.name).sort(), a.id);
+    }
   });
 }
 
 test("the USA has what a region has, and Alaska reaches past the date line", () => {
   const [usa, alaska] = maps.map(([, f]) => f), phoenix = JSON.parse(readFileSync(new URL("../data/phoenix/area.json", import.meta.url), "utf8")) as AirspaceFile;
-  for (const a of phoenix.airports) assert.deepEqual(usa.airports.find((x) => x.id === a.id)?.procedures, a.procedures, a.id);
+  for (const a of phoenix.airports) {
+    if (!a.procedures.length) continue;
+    assert.deepEqual(usa.airports.find((x) => x.id === a.id)?.procedures, a.procedures, a.id);
+  }
   for (const id of ["KSDL", "KJFK", "KEYW", "KSEA"]) assert.ok(existsSync(new URL(`../maps/usa/procedures/${id}.json`, import.meta.url)), id);
   const x = (id: string) => { const a = alaska.airports.find((q) => q.id === id)!; return projectionOf(alaska).toMap(a.lat, a.lon)[0]; };
   assert.ok(x("PADK") < x("PAAK") && x("PAAK") < x("PANC"));

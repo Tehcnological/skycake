@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync, statSync } from "node:fs";
 import { test } from "node:test";
+import type { AirspaceFile } from "./airspace.js";
+import { airportList, findAirports } from "./search.js";
+import { selectQuizAirports } from "./quizui.js";
 import {
   DEFAULT_FACILITY_FILTER,
   facilityAccessLabel,
@@ -8,6 +12,7 @@ import {
   facilityKindLabel,
   facilityUse,
   filterFacilities,
+  filterNasrFacilitiesInBounds,
   mapNasrFacilityKind,
   mapNasrFacilityUse,
   matchesFacilityFilter,
@@ -331,4 +336,85 @@ test("mergeNasrFacilities enriches CIFP airports and appends non-IAP facilities 
   assert.equal(ranch.use, "private");
   assert.equal(ranch.ppr, true);
   assert.deepEqual(ranch.procedures, []);
+});
+
+test("L-4: filterNasrFacilitiesInBounds persists western-extended -18x longitude for Alaska Aleutian facilities", () => {
+  const akBounds = { s: 50, w: -190, n: 72, e: -130 };
+  const pasyRaw: Airport = {
+    id: "PASY",
+    faaId: "SYA",
+    name: "EARECKSON AS",
+    lat: 52.71222,
+    lon: 174.11361,
+    elev: 98,
+    use: "military",
+    ppr: true,
+    procedures: [],
+  };
+  const pancRaw: Airport = {
+    id: "PANC",
+    faaId: "ANC",
+    name: "TED STEVENS ANCHORAGE INTL",
+    lat: 61.17432,
+    lon: -149.99636,
+    elev: 152,
+    procedures: [],
+  };
+  const kphxRaw: Airport = {
+    id: "KPHX",
+    faaId: "PHX",
+    name: "PHOENIX SKY HARBOR INTL",
+    lat: 33.43428,
+    lon: -112.01158,
+    elev: 1135,
+    procedures: [],
+  };
+
+  const filtered = filterNasrFacilitiesInBounds([pasyRaw, pancRaw, kphxRaw], akBounds);
+  assert.equal(filtered.length, 2);
+
+  const pasy = filtered.find((a) => a.id === "PASY")!;
+  assert.ok(pasy.lon < -185 && pasy.lon > -186, `expected persisted -185.88639 lon, got ${pasy.lon}`);
+  assert.equal(pasy.lon, -185.88639);
+  assert.equal(pasyRaw.lon, 174.11361, "must not mutate original input Airport object");
+
+  const panc = filtered.find((a) => a.id === "PANC")!;
+  assert.equal(panc.lon, -149.99636);
+});
+
+test("RP3a-02: live FAA NASR enrichment across regional and national area.json preserves anti-clutter defaults and compact schema", () => {
+  const readArea = (rel: string) =>
+    JSON.parse(readFileSync(new URL(`../${rel}`, import.meta.url), "utf8")) as AirspaceFile;
+
+  const phx = readArea("data/phoenix/area.json");
+  const den = readArea("data/denver/area.json");
+  const wdc = readArea("data/washington/area.json");
+  const ak = readArea("maps/alaska/area.json");
+  const usa = readArea("maps/usa/area.json");
+
+  assert.equal(phx.airports.find((a) => a.id === "KLUF")?.use, "military");
+  assert.equal(den.airports.find((a) => a.id === "KBKF")?.use, "military");
+  assert.equal(wdc.airports.find((a) => a.id === "KADW")?.use, "military");
+
+  const pasy = ak.airports.find((a) => a.id === "PASY");
+  assert.ok(pasy, "PASY must be present in maps/alaska/area.json");
+  assert.equal(pasy.use, "military");
+  assert.ok(pasy.lon < -185 && pasy.lon > -186, `PASY must persist western-extended Alaska lon, got ${pasy.lon}`);
+
+  assert.ok(usa.airports.length > 18000, `expected > 18,000 US NASR facilities, got ${usa.airports.length}`);
+  assert.ok(ak.airports.length > 700, `expected > 700 Alaska NASR facilities, got ${ak.airports.length}`);
+  const usaBytes = statSync(new URL("../maps/usa/area.json", import.meta.url)).size;
+  assert.ok(usaBytes < 25 * 1024 * 1024, `maps/usa/area.json must stay < 25 MiB, got ${usaBytes} bytes`);
+
+  // Compact backward-compatible schema: default facility="airport" and use="public" omitted on disk.
+  for (const a of usa.airports) {
+    assert.notEqual(a.facility, "airport", `${a.id} must omit default facility="airport"`);
+    assert.notEqual(a.use, "public", `${a.id} must omit default use="public"`);
+  }
+
+  // Anti-clutter invariant: non-IAP facilities do not pollute default general search, airport list, or quiz selection.
+  assert.equal(airportList(phx.airports).length, phx.airports.filter((a) => a.procedures.length > 0).length);
+  assert.equal(findAirports("hel", phx.airports).every((a) => a.procedures.length > 0), true);
+  const quizIds = selectQuizAirports(phx);
+  assert.equal(quizIds.every((id) => (phx.airports.find((a) => a.id === id)?.procedures.length ?? 0) > 0), true);
 });

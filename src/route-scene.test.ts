@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import * as THREE from "three";
 import {
@@ -276,4 +277,36 @@ test("createRouteSceneLayer creates 3D meshes/tags and disposes all GPU geometri
   } finally {
     (globalThis as Record<string, unknown>).document = prevDoc;
   }
+});
+
+test("M-3 & M-4: viewer.ts raycasts before shelf tags in Add Point mode and dims lazy national far layers under active Route emphasis", () => {
+  // M-4: RouteEmphasisController exposes currentDimFactor() for newly created lazy far layers.
+  const ctrl = new RouteEmphasisController();
+  assert.equal(ctrl.currentDimFactor(), 1);
+  ctrl.activate(["b-core"], ["b-shelf-1"]);
+  assert.equal(ctrl.currentDimFactor(), ROUTE_DIM_OPACITY);
+  ctrl.activate(["b-core"], []);
+  assert.equal(ctrl.currentDimFactor(), ROUTE_DIM_NO_CROSSINGS_OPACITY);
+  ctrl.restore();
+  assert.equal(ctrl.currentDimFactor(), 1);
+
+  const viewerSrc = readFileSync(new URL("./viewer.ts", import.meta.url), "utf8");
+
+  // M-4: Inside drawFar(), newly created far layers immediately receive emphasis dim opacity when active.
+  const drawFarMatch = viewerSrc.match(/const drawFar = \(\) => \{[\s\S]*?\n  \};/);
+  assert.ok(drawFarMatch, "drawFar() must exist in src/viewer.ts");
+  assert.match(
+    drawFarMatch[0],
+    /if \(emphasis\.isActive\(\)\) fade\(layer\.group, emphasis\.currentDimFactor\(\)\);/,
+    "drawFar() must apply RouteEmphasisController dim opacity immediately to newly created lazy far layers",
+  );
+
+  // M-3: Inside pick(), ray.setFromCamera(...) executes BEFORE checking shelfTags, and Add Point mode bypasses shelf-tag early return.
+  const pickMatch = viewerSrc.match(/const pick = \(e: MouseEvent, bypassShelfTags = false\): Live \| null => \{[\s\S]*?\n  \};/);
+  assert.ok(pickMatch, "pick() must accept bypassShelfTags in src/viewer.ts");
+  const rayIdx = pickMatch[0].indexOf("ray.setFromCamera(");
+  const shelfIdx = pickMatch[0].indexOf("for (const t of shelfTags)");
+  assert.ok(rayIdx > 0 && shelfIdx > rayIdx, "ray.setFromCamera() must run BEFORE shelfTags check");
+  assert.match(pickMatch[0], /if \(!bypassShelfTags\) \{[\s\S]*for \(const t of shelfTags\)/);
+  assert.match(viewerSrc, /const addPointPicking = host\.closest\("\.sc-route-picking"\) !== null \|\| \(tapFn !== null && !quizzing\);\s*\n\s*const l = pick\(e, addPointPicking\);/);
 });

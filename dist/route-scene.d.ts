@@ -28,6 +28,7 @@ export declare class RouteEmphasisController {
         restored: boolean;
         raised: Set<string> | null;
     };
+    currentDimFactor(): number;
     dimFor(areaId: string, baseDim?: number): number;
 }
 export type RouteSceneInput = {

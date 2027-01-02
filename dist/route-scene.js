@@ -69,6 +69,9 @@ export class RouteEmphasisController {
         this.dimFactor = ROUTE_DIM_OPACITY;
         return { restored: true, raised };
     }
+    currentDimFactor() {
+        return this.active ? this.dimFactor : 1;
+    }
     dimFor(areaId, baseDim = 1) {
         if (!this.active)
             return baseDim;

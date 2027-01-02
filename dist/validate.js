@@ -109,7 +109,7 @@ export function questionProblems(q, data, hasFix, loaded) {
 }
 /** Every procedure of the area's airports, and whether a fix name is in any of them or the area's waypoints. */
 async function load(data, procedures) {
-    const loaded = (await Promise.all(data.airports.map((a) => procedures(a.id)))).flat();
+    const loaded = (await Promise.all(data.airports.filter((a) => a.procedures.length > 0).map((a) => procedures(a.id)))).flat();
     const names = new Set([...data.waypoints.map((w) => w.name), ...loaded.flatMap((p) => p.fixes.map((f) => f.name))]);
     return { loaded, hasFix: (name) => names.has(name) };
 }
