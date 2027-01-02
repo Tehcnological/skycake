@@ -2,6 +2,7 @@
 // data is current through; ?area=phoenix opens one full screen (and ?scene={...} a first scene, as in the demo).
 // Every on-screen word here is a placeholder for Chris's copy.
 import { browserStorage, mount, store, stored } from "../src/index.js";
+import { pruneOrphanCaches, SAVED_MARK } from "../src/offline.js";
 import { startTour } from "./tour.js";
 
 /** www/data/manifest.json, written by scripts/app.mjs. */
@@ -78,7 +79,8 @@ declare const DATA_FORMAT: number;
 // only once it holds the marker, written after every file arrived (another tab, or a closed page, can see it half done).
 const cacheOf = (id: string, a: AreaInfo) => `data:${id}:${a.rev}`;
 const isArea = (key: string, id: string) => key.startsWith(`data:${id}:`);
-const MARK = "saved";
+const MARK = SAVED_MARK;
+const saving = new Set<string>();
 const complete = async (keys: string[], name: string) => keys.includes(name) && !!(await (await caches.open(name)).match(MARK));
 /**
  * The date a saved copy of the area is current through, when a saved copy of another revision is what the service
@@ -102,6 +104,7 @@ async function savedThrough(id: string, a: AreaInfo): Promise<string | null | un
 /** progress: the share of the area's files saved so far, 0 to 1. */
 async function save(id: string, a: AreaInfo, progress: (share: number) => void) {
   const name = cacheOf(id, a);
+  saving.add(name);
   try {
     const cache = await caches.open(name);
     // Six at a time, each counted as it lands. cache: "reload" tells the service worker to fetch, not to answer from
@@ -125,6 +128,8 @@ async function save(id: string, a: AreaInfo, progress: (share: number) => void) 
   } catch (e) {
     await caches.delete(name);
     throw e;
+  } finally {
+    saving.delete(name);
   }
   for (const k of await caches.keys()) if (isArea(k, id) && k !== name) await caches.delete(k);
   await navigator.storage?.persist?.();
@@ -143,6 +148,7 @@ const note = (a: Pick<AreaInfo, "through">, today: string, saved?: string | null
 async function startScreen(manifest: Manifest) {
   setA11y(stored(storage));
   const today = new Date().toISOString().slice(0, 10);
+  if ("caches" in window) await pruneOrphanCaches(caches, saving).catch(() => {});
   const keys = "caches" in window ? await caches.keys() : null;
   const svgEl = (cls: string, vb: string, inner: string) => {
     const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");

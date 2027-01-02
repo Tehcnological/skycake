@@ -1,5 +1,5 @@
 // Class of airspace at a point, and what that class requires of an ordinary airplane (14 CFR 91.129, 91.130, 91.131, 91.215). Pure: no DOM.
-import { ceilingFtAt, floorFtAt, groundOf, inArea, isSurface } from "./airspace.js";
+import { areasAt, areasNear, ceilingFtAt, floorFtAt, groundOf, isSurface } from "./airspace.js";
 import { geodesicNm } from "./geodesic.js";
 const normLon = (data, lon) => data.bounds.w < -180 && lon > data.bounds.e ? lon - 360 : lon;
 /** Ground height in feet: bilinear over the representative DEM (row 0 north, column 0 west, over the bounds), a terrain
@@ -18,7 +18,6 @@ export function groundFt(data, grid, lat, lon) {
     const h = (di, dj) => grid[(j + dj) * nx + i + di];
     return (h(0, 0) * (1 - a) + h(1, 0) * a) * (1 - c) + (h(0, 1) * (1 - a) + h(1, 1) * a) * c;
 }
-const within = (a, lat, lon) => inArea(a, lat, lon);
 /** Class E floor in feet MSL at a point (14 CFR 71.71): surface inside surface Class E, else lowest of E700 (700 AGL,
  * or published MSL when floorRef === "MSL") and any published EFLOOR floor when present, else default 1,200 AGL; capped at 14,500 MSL. */
 function classEFloorMsl(ins, localGround, data) {
@@ -42,7 +41,7 @@ export function classAt(data, grid, lat, lon, ft) {
     const nLon = normLon(data, lon);
     const g = groundFt(data, grid, lat, nLon);
     const agl = ft - g;
-    const ins = data.areas.filter((a) => within(a, lat, nLon));
+    const ins = areasAt(data, lat, nLon);
     const slab = (a) => floorFtAt(a, g, groundOf(a, data)) <= ft && ft < ceilingFtAt(a, g);
     // 91.215(b)(4): above the ceiling and within the lateral boundaries of a B or C area, outer shelves included.
     const overBC = ins.some((a) => (a.kind === "B" || a.kind === "C") && ft >= ceilingFtAt(a, g));
@@ -86,11 +85,11 @@ function edgeNm(lat, lon, r) {
 export function nearBoundary(data, grid, lat, lon, ft) {
     const nLon = normLon(data, lon);
     const KINDS = ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC"];
-    const outlines = data.areas.filter((a) => KINDS.includes(a.kind));
+    const outlines = areasNear(data, lat, nLon, 0.5).filter((a) => KINDS.includes(a.kind));
     if (outlines.some((a) => a.rings.some((r) => edgeNm(lat, nLon, r) <= 0.5) || a.holes?.some((hs) => hs.some((h) => edgeNm(lat, nLon, h) <= 0.5))))
         return true;
     const g = groundFt(data, grid, lat, nLon);
-    const ins = data.areas.filter((a) => within(a, lat, nLon));
+    const ins = areasAt(data, lat, nLon);
     const levels = [14500, 10000];
     for (const a of ins) {
         if (["B", "C", "D", "E"].includes(a.kind))

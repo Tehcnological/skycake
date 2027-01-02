@@ -35,6 +35,9 @@ self.addEventListener("activate", (e) => {
   );
 });
 
+// Immutable esbuild content-hashed shell chunks: served cache-first immediately without the 2 s network timeout.
+const HASHED_CHUNK = /\/(?:chunk|viewer|freeroam|pad|player|quizui|plane)-[A-Z0-9]+\.js$/;
+
 self.addEventListener("fetch", (e) => {
   // A save asks for fresh copies with cache: "reload"; those go to the network.
   if (e.request.method !== "GET" || e.request.cache === "reload") return;
@@ -47,7 +50,12 @@ self.addEventListener("fetch", (e) => {
     e.respondWith(saved(origin + path).then((hit) => hit ?? fetch(e.request)));
     return;
   }
-  // Shell (pages, JS, CSS): network first (revalidating HTTP cache), the cached copy after 2 s or offline.
+  // Immutable content-hashed JS chunks: cache-first immediately (no 2,000 ms network wait offline or on slow links).
+  if (HASHED_CHUNK.test(path)) {
+    e.respondWith(caches.match(e.request).then((hit) => hit ?? fetch(e.request)));
+    return;
+  }
+  // Shell (HTML pages, manifest, unhashed JS/CSS): network first (revalidating HTTP cache), cached copy after 2 s or offline.
   e.respondWith((async () => {
     const cached = await caches.match(e.request, { ignoreSearch: e.request.mode === "navigate" });
     const net = fetch(e.request, { cache: "no-cache" }).then((r) => (r.ok ? r : cached ?? r));

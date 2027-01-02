@@ -140,6 +140,19 @@ export declare function inRing(p: number[], ring: number[][]): boolean;
 export declare function inPoly(p: number[], outer: number[][], holes?: number[][][]): boolean;
 /** Point-in-area across all outer rings, excluding any interior cutout holes. */
 export declare function inArea(a: Pick<Area, "rings" | "holes">, lat: number, lon: number): boolean;
+/** Lazy 1-degree uniform grid + per-area AABB spatial index for fast airspace containment and proximity queries. */
+export type SpatialIndex = {
+    /** All areas containing (lat, lon), respecting holes and antimeridian bounds, in original data.areas order. */
+    areasAt(lat: number, lon: number): Area[];
+    /** Candidate areas whose AABB lies within padNm of (lat, lon), in original data.areas order. */
+    areasNear(lat: number, lon: number, padNm: number): Area[];
+};
+/** Lazily builds and caches the 1-degree spatial grid + AABB index for an AirspaceFile. */
+export declare function spatialIndex(data: AirspaceFile): SpatialIndex;
+/** Indexed lookup of all areas containing (lat, lon), respecting holes and antimeridian bounds. */
+export declare function areasAt(data: AirspaceFile, lat: number, lon: number): Area[];
+/** Indexed lookup of candidate areas whose AABB lies within padNm of (lat, lon). */
+export declare function areasNear(data: AirspaceFile, lat: number, lon: number, padNm: number): Area[];
 /**
  * Where a ring's tag goes: well inside it, clear of its edges and holes, and of those spots the one nearest its middle.
  * avoid: smaller areas lying over it, whose ground is theirs to tag; ignored where they leave it none of its own.

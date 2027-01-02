@@ -4,6 +4,7 @@
 import { card } from "./card.js";
 import { h, wakeOnTap, type Context } from "./freeroam.js";
 import { classAt } from "./airclass.js";
+import type { AirspaceFile } from "./airspace.js";
 import { areaFacts, type QuestionType } from "./generate.js";
 import { locator, plateChoice, questionScene, revealScene, score, type PlateRegion, type Question } from "./question.js";
 import { advance, answer, attempt, maker, practice, progress, skip, type Attempt, type Generate, type Item, type QuizResult } from "./quiz.js";
@@ -14,6 +15,31 @@ import { pad } from "./pad.js";
 import { plateView } from "./plate.js";
 
 const TYPES: QuestionType[] = ["find", "read", "airplane", "procedure"];
+/** Maximum airport procedure files fetched for an unfiltered quiz on large national maps (e.g. USA's 2,889 airports). */
+export const MAX_QUIZ_AIRPORTS = 24;
+
+/** Picks which airport procedure files a quiz should load: honors explicit filters, keeps all airports on regional
+ * maps (up to 48), and samples up to `max` distinct airports on large national maps instead of firing thousands of fetches. */
+export function selectQuizAirports(
+  data: Pick<AirspaceFile, "airports" | "projection">,
+  explicit?: string[],
+  rng: () => number = Math.random,
+  max = MAX_QUIZ_AIRPORTS,
+): string[] {
+  if (explicit !== undefined) return explicit;
+  const all = data.airports.filter((a) => a.procedures.length > 0).map((a) => a.id);
+  const cap = data.projection ? max : Math.max(max, 48);
+  if (all.length <= cap) return all;
+  // Partial Fisher-Yates shuffle to sample `cap` distinct airports without biasing toward the first alphabetical IDs.
+  const pool = [...all];
+  for (let i = 0; i < cap; i++) {
+    const j = i + Math.floor(rng() * (pool.length - i));
+    const tmp = pool[i];
+    pool[i] = pool[j];
+    pool[j] = tmp;
+  }
+  return pool.slice(0, cap);
+}
 
 /**
  * Resolves once the first question shows. explore: leave into free roam from the scene on screen; the quiz's DOM is gone
@@ -72,9 +98,9 @@ export async function quiz(c: Context, mode: QuizMode, onResult: (r: QuizResult)
   const filters = { kinds: mode.kinds, airports: mode.airports };
   const gens: Generate[] = mode.quiz === "practice" ? (mode.types ?? TYPES).map((generate) => ({ generate, count: 1, ...filters })) : mode.quiz.items.filter((x): x is Generate => "generate" in x);
   const wantsProcedures = gens.some((g) => (g.generate === "find" || g.generate === "procedure") && !(g.kinds && !g.airports));
-  const ids = mode.airports ?? data.airports.filter((a) => a.procedures.length).map((a) => a.id);
-  const procedures = wantsProcedures ? (await Promise.all(ids.map(c.procedures))).flat() : [];
   const rng = Math.random;
+  const ids = selectQuizAirports(data, mode.airports, rng);
+  const procedures = wantsProcedures ? (await Promise.all(ids.map(c.procedures))).flat() : [];
   const make = maker({ data, grid: v.dem(), procedures, ask: L.ask, facts: L.facts }, rng);
   const start = (): Attempt | null => (mode.quiz === "practice" ? practice(make, mode.types ?? TYPES, filters, rng) : attempt(mode.quiz, make, rng));
 

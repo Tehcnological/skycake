@@ -1,13 +1,51 @@
 const ORDER = ["IAP", "STAR", "SID"];
 const squash = (s) => s.toUpperCase().replace(/\s+/g, "");
-function groups(a, match, limit = Infinity) {
+const airportCache = new WeakMap();
+const listCache = new WeakMap();
+function indexAirport(a) {
+    let cached = airportCache.get(a);
+    if (!cached) {
+        const nameUp = a.name.toUpperCase();
+        const procs = { IAP: [], STAR: [], SID: [] };
+        for (let i = 0; i < a.procedures.length; i++) {
+            const p = a.procedures[i];
+            procs[p.type].push({ name: p.name, sq: squash(p.name) });
+        }
+        cached = { a, id: a.id, nameUp, parts: nameUp.split(/[^A-Z0-9]+/), procs };
+        airportCache.set(a, cached);
+    }
+    return cached;
+}
+function indexList(airports) {
+    const cached = listCache.get(airports);
+    if (cached && cached.len === airports.length)
+        return cached.withProcs;
+    const withProcs = [];
+    for (let i = 0; i < airports.length; i++) {
+        const a = airports[i];
+        if (a.procedures.length > 0)
+            withProcs.push(indexAirport(a));
+    }
+    listCache.set(airports, { len: airports.length, withProcs });
+    return withProcs;
+}
+function groupsIndexed(ia, q, limit = Infinity) {
     const out = [];
     let left = limit;
-    for (const type of ORDER) {
-        const hits = a.procedures.filter((p) => p.type === type && match(p.name)).slice(0, left).map((p) => ({ airport: a.id, procedure: { type, name: p.name } }));
+    for (let oi = 0; oi < ORDER.length && left > 0; oi++) {
+        const type = ORDER[oi];
+        const list = ia.procs[type];
+        if (!list.length)
+            continue;
+        const hits = [];
+        for (let i = 0; i < list.length && hits.length < left; i++) {
+            const p = list[i];
+            if (q === null || p.sq.includes(q))
+                hits.push({ airport: ia.id, procedure: { type, name: p.name } });
+        }
         if (!hits.length)
             continue;
-        out.push({ airport: a.id, type, hits });
+        out.push({ airport: ia.id, type, hits });
         left -= hits.length;
     }
     return out;
@@ -17,32 +55,52 @@ export function findAirports(query, airports, limit = 8) {
     const q = query.trim().toUpperCase(), words = q.split(/[^A-Z0-9]+/).filter(Boolean);
     if (q.length < 2 || !words.length)
         return [];
-    const rank = (a) => {
-        const id = a.id === q || a.id === `K${q}` ? 0 : a.id.startsWith(q) || a.id.startsWith(`K${q}`) ? 1 : 9;
-        const name = a.name.toUpperCase(), parts = name.split(/[^A-Z0-9]+/);
-        return Math.min(id, name.startsWith(q) ? 2 : words.every((w) => parts.some((p) => p.startsWith(w))) ? 3 : 9);
-    };
-    return airports.filter((a) => a.procedures.length).map((a) => ({ a, r: rank(a) })).filter((x) => x.r < 9).sort((x, y) => x.r - y.r).slice(0, limit).map((x) => x.a);
+    const kq = `K${q}`;
+    const indexed = indexList(airports);
+    const scored = [];
+    for (let i = 0; i < indexed.length; i++) {
+        const ia = indexed[i];
+        const idRank = ia.id === q || ia.id === kq ? 0 : ia.id.startsWith(q) || ia.id.startsWith(kq) ? 1 : 9;
+        let nameRank = 9;
+        if (idRank > 2) {
+            if (ia.nameUp.startsWith(q))
+                nameRank = 2;
+            else if (words.every((w) => ia.parts.some((p) => p.startsWith(w))))
+                nameRank = 3;
+        }
+        const r = idRank < nameRank ? idRank : nameRank;
+        if (r < 9)
+            scored.push({ a: ia.a, r });
+    }
+    scored.sort((x, y) => x.r - y.r);
+    const out = [];
+    const n = Math.min(limit, scored.length);
+    for (let i = 0; i < n; i++)
+        out.push(scored[i].a);
+    return out;
 }
 /** Procedures whose name contains the query, at most `limit` across all airports. */
 export function search(query, airports, limit = 30) {
     const q = squash(query);
     if (!q)
         return [];
+    const indexed = indexList(airports);
     const out = [];
-    for (const a of airports) {
-        const left = limit - out.reduce((n, g) => n + g.hits.length, 0);
-        if (left <= 0)
-            break;
-        out.push(...groups(a, (name) => squash(name).includes(q), left));
+    let left = limit;
+    for (let i = 0; i < indexed.length && left > 0; i++) {
+        const gs = groupsIndexed(indexed[i], q, left);
+        for (let j = 0; j < gs.length; j++) {
+            out.push(gs[j]);
+            left -= gs[j].hits.length;
+        }
     }
     return out;
 }
 /** The airports to pick from: those with procedures, by id. */
 export function airportList(airports) {
-    return airports.filter((a) => a.procedures.length > 0).sort((a, b) => a.id.localeCompare(b.id));
+    return indexList(airports).map((ia) => ia.a).sort((a, b) => a.id.localeCompare(b.id));
 }
 /** Every procedure at one airport. */
 export function proceduresAt(airport) {
-    return groups(airport, () => true);
+    return groupsIndexed(indexAirport(airport), null);
 }

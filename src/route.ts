@@ -6,10 +6,10 @@ import { classAt, groundFt, needs, type Class } from "./airclass.js";
 import {
   areaCeilingText,
   areaFloorText,
+  areasAt,
   ceilingFtAt,
   floorFtAt,
   groundOf,
-  inArea,
   type AirspaceFile,
   type Area,
   type Bounds,
@@ -1161,11 +1161,7 @@ export function sampleRouteCrossings(
 ): RouteCrossingsResult {
   const profile = sampleRouteProfile(plan, data, grid, options);
   const areaById = new Map<string, Area>();
-  const specialAreas: Area[] = [];
-  for (const a of data.areas) {
-    areaById.set(a.id, a);
-    if (SPECIAL_KIND_SET.has(a.kind)) specialAreas.push(a);
-  }
+  for (const a of data.areas) areaById.set(a.id, a);
 
   const intGrid = grid instanceof Int16Array ? grid : null;
   const crossings: AirspaceCrossing[] = [];
@@ -1230,8 +1226,8 @@ export function sampleRouteCrossings(
       }
     }
 
-    for (const area of specialAreas) {
-      if (!inArea(area, smp.lat, qLon)) continue;
+    for (const area of areasAt(data, smp.lat, qLon)) {
+      if (!SPECIAL_KIND_SET.has(area.kind)) continue;
       const gRef = groundOf(area, data);
       const lo = floorFtAt(area, smp.groundFt, gRef);
       const hi = ceilingFtAt(area, smp.groundFt);

@@ -12,6 +12,27 @@ import { scenes } from "./scenes.js";
 import { pad } from "./pad.js";
 import { plateView } from "./plate.js";
 const TYPES = ["find", "read", "airplane", "procedure"];
+/** Maximum airport procedure files fetched for an unfiltered quiz on large national maps (e.g. USA's 2,889 airports). */
+export const MAX_QUIZ_AIRPORTS = 24;
+/** Picks which airport procedure files a quiz should load: honors explicit filters, keeps all airports on regional
+ * maps (up to 48), and samples up to `max` distinct airports on large national maps instead of firing thousands of fetches. */
+export function selectQuizAirports(data, explicit, rng = Math.random, max = MAX_QUIZ_AIRPORTS) {
+    if (explicit !== undefined)
+        return explicit;
+    const all = data.airports.filter((a) => a.procedures.length > 0).map((a) => a.id);
+    const cap = data.projection ? max : Math.max(max, 48);
+    if (all.length <= cap)
+        return all;
+    // Partial Fisher-Yates shuffle to sample `cap` distinct airports without biasing toward the first alphabetical IDs.
+    const pool = [...all];
+    for (let i = 0; i < cap; i++) {
+        const j = i + Math.floor(rng() * (pool.length - i));
+        const tmp = pool[i];
+        pool[i] = pool[j];
+        pool[j] = tmp;
+    }
+    return pool.slice(0, cap);
+}
 /**
  * Resolves once the first question shows. explore: leave into free roam from the scene on screen; the quiz's DOM is gone
  * by then, and back (while the quiz is unfinished) returns to it. resume: the attempt to carry on with, and whether its
@@ -68,9 +89,9 @@ export async function quiz(c, mode, onResult, explore, resume) {
     const filters = { kinds: mode.kinds, airports: mode.airports };
     const gens = mode.quiz === "practice" ? (mode.types ?? TYPES).map((generate) => ({ generate, count: 1, ...filters })) : mode.quiz.items.filter((x) => "generate" in x);
     const wantsProcedures = gens.some((g) => (g.generate === "find" || g.generate === "procedure") && !(g.kinds && !g.airports));
-    const ids = mode.airports ?? data.airports.filter((a) => a.procedures.length).map((a) => a.id);
-    const procedures = wantsProcedures ? (await Promise.all(ids.map(c.procedures))).flat() : [];
     const rng = Math.random;
+    const ids = selectQuizAirports(data, mode.airports, rng);
+    const procedures = wantsProcedures ? (await Promise.all(ids.map(c.procedures))).flat() : [];
     const make = maker({ data, grid: v.dem(), procedures, ask: L.ask, facts: L.facts }, rng);
     const start = () => (mode.quiz === "practice" ? practice(make, mode.types ?? TYPES, filters, rng) : attempt(mode.quiz, make, rng));
     const stage = scenes(c, undefined, plates.open);

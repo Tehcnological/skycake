@@ -142,8 +142,11 @@ function h(tag, attrs = {}, ...kids) {
     e.append(...kids);
     return e;
 }
+const mounted = new WeakMap();
 /** Builds the view inside `host`. Resolves once the view has loaded and shows its first scene. */
 export async function mount(host, o) {
+    mounted.get(host)?.();
+    mounted.delete(host);
     const L = { ...LABELS, ...o.labels, camera: { ...LABELS.camera, ...o.labels?.camera }, kinds: { ...LABELS.kinds, ...o.labels?.kinds }, groups: { ...LABELS.groups, ...o.labels?.groups }, charts: { ...LABELS.charts, ...o.labels?.charts }, modes: { ...LABELS.modes, ...o.labels?.modes }, ask: { ...LABELS.ask, ...o.labels?.ask } };
     const base = new URL(o.base, location.href);
     const url = (p) => new URL(p, base).href;
@@ -225,6 +228,7 @@ export async function mount(host, o) {
             tip.style.transform = `translate(${Math.min(x + 12, view.clientWidth - tip.offsetWidth - 8)}px, ${Math.max(y - tip.offsetHeight - 8, 8)}px)`;
         };
         const v = await build(view, data, show, (kind, on) => fig.dispatchEvent(new CustomEvent("skycake-raised", { detail: { kind, on } })), (airport) => fig.dispatchEvent(new CustomEvent("skycake-airport", { detail: { airport } })), a11y.on, showObstacle);
+        mounted.set(host, () => v.dispose());
         // Keyboard: arrows turn the view, Shift and arrows move it, + and - zoom, only while the view has focus.
         const { turn: STEP, pan: PAN, zoom: ZOOM } = STEPS;
         view.addEventListener("keydown", (e) => {

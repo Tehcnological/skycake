@@ -1,8 +1,7 @@
 // Fast, exact hole-aware terrain-draping triangulation for AGL sheets (E700 and mountainous AGL SUAs).
 // Pure math: no DOM or Three.js scene dependencies, so it can be unit-tested and benchmarked directly.
-// Uses direct quads for strictly interior grid cells and exact horizontal slab trapezoidation for boundary cells,
+// Uses row-scanline parity for strictly interior grid cells and exact horizontal slab trapezoidation for boundary cells,
 // avoiding Sutherland-Hodgman zero-width bridges and Earcut coincident-hole artifacts on arbitrary concave/holed rings.
-import { inRing } from "./airspace.js";
 const EPS = 1e-9;
 function segsOf(ring) {
     const out = [];
@@ -14,6 +13,7 @@ function segsOf(ring) {
             x0, z0, x1, z1,
             minX: Math.min(x0, x1), maxX: Math.max(x0, x1),
             minZ: Math.min(z0, z1), maxZ: Math.max(z0, z1),
+            mark: 0,
         });
     }
     return out;
@@ -24,43 +24,80 @@ function segHitsCell(s, x0, x1, z0, z1) {
         return false;
     let t0 = 0, t1 = 1;
     const dx = s.x1 - s.x0, dz = s.z1 - s.z0;
-    const edges = [[-dx, s.x0 - x0], [dx, x1 - s.x0], [-dz, s.z0 - z0], [dz, z1 - s.z0]];
-    for (const [p, q] of edges) {
-        if (p === 0) {
-            if (q < 0)
-                return false;
+    // Unrolled Liang-Barsky clip against the four cell edges (zero allocations).
+    if (dx === 0) {
+        if (s.x0 < x0 || s.x0 > x1)
+            return false;
+    }
+    else {
+        const inv = 1 / dx;
+        let a = (x0 - s.x0) * inv, b = (x1 - s.x0) * inv;
+        if (a > b) {
+            const tmp = a;
+            a = b;
+            b = tmp;
         }
-        else {
-            const t = q / p;
-            if (p < 0)
-                t0 = Math.max(t0, t);
-            else
-                t1 = Math.min(t1, t);
-            if (t0 > t1)
-                return false;
+        if (a > t0)
+            t0 = a;
+        if (b < t1)
+            t1 = b;
+        if (t0 > t1)
+            return false;
+    }
+    if (dz === 0) {
+        if (s.z0 < z0 || s.z0 > z1)
+            return false;
+    }
+    else {
+        const inv = 1 / dz;
+        let a = (z0 - s.z0) * inv, b = (z1 - s.z0) * inv;
+        if (a > b) {
+            const tmp = a;
+            a = b;
+            b = tmp;
         }
+        if (a > t0)
+            t0 = a;
+        if (b < t1)
+            t1 = b;
+        if (t0 > t1)
+            return false;
     }
     return true;
 }
 /**
  * Triangulate a terrain-following polygon (outer ring + optional holes) over a regular grid without clipping
- * strictly interior or strictly exterior cells. Interior cells emit two direct triangles; boundary cells use
- * exact even-odd horizontal slab trapezoidation clipped to [x0, x1] x [z0, z1], guaranteeing zero stray
- * triangles inside holes or outside concave re-entries.
+ * strictly interior or strictly exterior cells. Interior cells are classified via O(1) row-scanline parity
+ * and emit two direct triangles; boundary cells use exact even-odd horizontal slab trapezoidation clipped to
+ * [x0, x1] x [z0, z1], guaranteeing zero stray triangles inside holes or outside concave re-entries.
  */
 export function drapeRing(outer, holes, grid, _triangulate) {
     const { width, depth, cx, cz, cw, cd, lift } = grid;
-    const xs = outer.map((p) => p[0]), zs = outer.map((p) => p[1]);
-    const jStart = Math.max(0, Math.floor((Math.min(...zs) + depth / 2) / cd));
-    const jEnd = Math.min(cz, Math.ceil((Math.max(...zs) + depth / 2) / cd));
-    const iStart = Math.max(0, Math.floor((Math.min(...xs) + width / 2) / cw));
-    const iEnd = Math.min(cx, Math.ceil((Math.max(...xs) + width / 2) / cw));
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < outer.length; i++) {
+        const x = outer[i][0], z = outer[i][1];
+        if (x < minX)
+            minX = x;
+        if (x > maxX)
+            maxX = x;
+        if (z < minZ)
+            minZ = z;
+        if (z > maxZ)
+            maxZ = z;
+    }
+    const jStart = Math.max(0, Math.floor((minZ + depth / 2) / cd));
+    const jEnd = Math.min(cz, Math.ceil((maxZ + depth / 2) / cd));
+    const iStart = Math.max(0, Math.floor((minX + width / 2) / cw));
+    const iEnd = Math.min(cx, Math.ceil((maxX + width / 2) / cw));
+    const nRows = Math.max(0, jEnd - jStart);
+    const nCols = Math.max(0, iEnd - iStart);
     const outerSegs = segsOf(outer);
     const holeSegs = holes.map(segsOf);
     const allSegs = [...outerSegs, ...holeSegs.flat()];
     // Bucket all segments (outer + holes) by grid row j so even-odd parity across the entire row is exact.
-    const rowSegs = Array.from({ length: Math.max(0, jEnd - jStart) }, () => []);
-    for (const s of allSegs) {
+    const rowSegs = Array.from({ length: nRows }, () => []);
+    for (let si = 0; si < allSegs.length; si++) {
+        const s = allSegs[si];
         const r0 = Math.max(jStart, Math.floor((s.minZ + depth / 2) / cd));
         const r1 = Math.min(jEnd - 1, Math.floor((s.maxZ + depth / 2) / cd));
         for (let j = r0; j <= r1; j++)
@@ -71,22 +108,51 @@ export function drapeRing(outer, holes, grid, _triangulate) {
     const pushTri = (ax, az, bx, bz, cxp, czp) => {
         verts.push(ax, lift(ax, az), az, bx, lift(bx, bz), bz, cxp, lift(cxp, czp), czp);
     };
+    const colSegs = Array.from({ length: nCols }, () => []);
+    const dirtyCols = [];
+    const rowCross = [];
     const zCuts = [];
-    const cellSegs = [];
     const hits = [];
+    let cellMark = 0;
     for (let j = jStart; j < jEnd; j++) {
         const z0 = -depth / 2 + j * cd, z1 = z0 + cd, zc = z0 + cd * 0.5;
         const segs = rowSegs[j - jStart];
+        if (!segs.length) {
+            cellsTested += nCols;
+            continue;
+        }
+        // Compute exact scanline x-crossings once per row at cell midpoint zc, and bucket row segments by column.
+        rowCross.length = 0;
+        dirtyCols.length = 0;
+        for (let k = 0; k < segs.length; k++) {
+            const s = segs[k];
+            if ((s.z0 > zc) !== (s.z1 > zc)) {
+                rowCross.push(s.x0 + ((zc - s.z0) / (s.z1 - s.z0)) * (s.x1 - s.x0));
+            }
+            const c0 = Math.max(iStart, Math.floor((s.minX + width / 2) / cw));
+            const c1 = Math.min(iEnd - 1, Math.floor((s.maxX + width / 2) / cw));
+            for (let i = c0; i <= c1; i++) {
+                const x0 = -width / 2 + i * cw, x1 = x0 + cw;
+                if (segHitsCell(s, x0, x1, z0, z1)) {
+                    const ci = i - iStart;
+                    const bucket = colSegs[ci];
+                    if (bucket.length === 0)
+                        dirtyCols.push(ci);
+                    bucket.push(s);
+                }
+            }
+        }
+        if (rowCross.length > 1)
+            rowCross.sort((a, b) => a - b);
+        let pIdx = 0;
         for (let i = iStart; i < iEnd; i++) {
             cellsTested++;
             const x0 = -width / 2 + i * cw, x1 = x0 + cw, xc = x0 + cw * 0.5;
-            cellSegs.length = 0;
-            for (let k = 0; k < segs.length; k++) {
-                if (segHitsCell(segs[k], x0, x1, z0, z1))
-                    cellSegs.push(segs[k]);
-            }
+            while (pIdx < rowCross.length && rowCross[pIdx] < xc)
+                pIdx++;
+            const cellSegs = colSegs[i - iStart];
             if (!cellSegs.length) {
-                if (inRing([xc, zc], outer) && !holes.some((h) => inRing([xc, zc], h))) {
+                if (((rowCross.length - pIdx) & 1) === 1) {
                     cellsInteriorDirect++;
                     pushTri(x0, z0, x1, z0, x1, z1);
                     pushTri(x0, z0, x1, z1, x0, z1);
@@ -95,23 +161,29 @@ export function drapeRing(outer, holes, grid, _triangulate) {
             }
             // Boundary cell: exact horizontal slab trapezoidation inside [x0, x1] x [z0, z1].
             cellsClipped++;
+            cellMark++;
             zCuts.length = 0;
             zCuts.push(z0, z1);
             for (let k = 0; k < cellSegs.length; k++) {
                 const s = cellSegs[k];
+                s.mark = cellMark;
                 if (s.z0 > z0 + EPS && s.z0 < z1 - EPS)
                     zCuts.push(s.z0);
                 if (s.z1 > z0 + EPS && s.z1 < z1 - EPS)
                     zCuts.push(s.z1);
                 const dx = s.x1 - s.x0, dz = s.z1 - s.z0;
                 if (Math.abs(dx) > EPS && Math.abs(dz) > EPS) {
-                    for (const bx of [x0, x1]) {
-                        const t = (bx - s.x0) / dx;
-                        if (t > EPS && t < 1 - EPS) {
-                            const zi = s.z0 + t * dz;
-                            if (zi > z0 + EPS && zi < z1 - EPS)
-                                zCuts.push(zi);
-                        }
+                    const tA = (x0 - s.x0) / dx;
+                    if (tA > EPS && tA < 1 - EPS) {
+                        const zi = s.z0 + tA * dz;
+                        if (zi > z0 + EPS && zi < z1 - EPS)
+                            zCuts.push(zi);
+                    }
+                    const tB = (x1 - s.x0) / dx;
+                    if (tB > EPS && tB < 1 - EPS) {
+                        const zi = s.z0 + tB * dz;
+                        if (zi > z0 + EPS && zi < z1 - EPS)
+                            zCuts.push(zi);
                     }
                 }
             }
@@ -146,15 +218,15 @@ export function drapeRing(outer, holes, grid, _triangulate) {
                         const dz = s.z1 - s.z0;
                         const dx = s.x1 - s.x0;
                         const xm = s.x0 + ((zm - s.z0) / dz) * dx;
-                        if (cellSegs.includes(s)) {
+                        if (s.mark === cellMark) {
                             const xa = s.x0 + ((za - s.z0) / dz) * dx;
                             const xb = s.x0 + ((zb - s.z0) / dz) * dx;
                             hits.push({ xm, xa, xb });
                         }
                         else {
                             // Segment lies strictly outside [x0, x1] in this row; clamp directly without extrapolating past [s.minZ, s.maxZ].
-                            const xc = xm <= x0 ? x0 : x1;
-                            hits.push({ xm, xa: xc, xb: xc });
+                            const xcClamp = xm <= x0 ? x0 : x1;
+                            hits.push({ xm, xa: xcClamp, xb: xcClamp });
                         }
                     }
                 }
@@ -186,6 +258,8 @@ export function drapeRing(outer, holes, grid, _triangulate) {
                 }
             }
         }
+        for (let d = 0; d < dirtyCols.length; d++)
+            colSegs[dirtyCols[d]].length = 0;
     }
     return { verts, cellsTested, cellsInteriorDirect, cellsClipped };
 }

@@ -47,3 +47,16 @@ test("an airport's procedures: all of them, grouped Approaches, Arrivals, Depart
   assert.deepEqual(g.map((x) => x.type), ["IAP", "STAR", "SID"]);
   assert.equal(g.flatMap((x) => x.hits).length, kphx.procedures.length);
 });
+
+test("W8: cached search stays consistent across repeated calls and freshly reordered airport arrays", () => {
+  const reversed = [...airports].reverse();
+  assert.deepEqual(
+    findAirports("phx", airports).map((a) => a.id),
+    findAirports("phx", reversed).map((a) => a.id),
+  );
+  const g1 = search("25L", airports);
+  const g2 = search("25L", airports);
+  assert.deepEqual(g1, g2);
+  const gRev = search("25L", reversed);
+  assert.ok(gRev.length > 0 && gRev.every((x) => x.hits.every((h) => h.procedure.name.includes("25L"))));
+});

@@ -186,6 +186,159 @@ export function inArea(a, lat, lon) {
     }
     return false;
 }
+const spatialCache = new WeakMap();
+const gridCellKey = (row, col) => (row + 180) * 1024 + (col + 512);
+const normLonBounds = (bounds, lon) => (bounds.w < -180 && lon > bounds.e ? lon - 360 : lon);
+function buildSpatialIndex(data) {
+    const areas = data.areas;
+    const bounds = data.bounds;
+    const n = areas.length;
+    const boxes = new Float64Array(n * 4);
+    const grid = new Map();
+    for (let i = 0; i < n; i++) {
+        const a = areas[i];
+        let s = Infinity, north = -Infinity, w = Infinity, e = -Infinity;
+        for (let ri = 0; ri < a.rings.length; ri++) {
+            const r = a.rings[ri];
+            for (let k = 0; k < r.length; k++) {
+                const lat = r[k][0], lon = r[k][1];
+                if (lat < s)
+                    s = lat;
+                if (lat > north)
+                    north = lat;
+                if (lon < w)
+                    w = lon;
+                if (lon > e)
+                    e = lon;
+            }
+            const hs = a.holes?.[ri];
+            if (hs) {
+                for (let hi = 0; hi < hs.length; hi++) {
+                    const h = hs[hi];
+                    for (let k = 0; k < h.length; k++) {
+                        const lat = h[k][0], lon = h[k][1];
+                        if (lat < s)
+                            s = lat;
+                        if (lat > north)
+                            north = lat;
+                        if (lon < w)
+                            w = lon;
+                        if (lon > e)
+                            e = lon;
+                    }
+                }
+            }
+        }
+        const o = i * 4;
+        boxes[o] = s;
+        boxes[o + 1] = north;
+        boxes[o + 2] = w;
+        boxes[o + 3] = e;
+        if (s > north || w > e)
+            continue;
+        const r0 = Math.floor(s), r1 = Math.floor(north);
+        const c0 = Math.floor(w), c1 = Math.floor(e);
+        for (let row = r0; row <= r1; row++) {
+            for (let col = c0; col <= c1; col++) {
+                const k = gridCellKey(row, col);
+                let bucket = grid.get(k);
+                if (!bucket)
+                    grid.set(k, (bucket = []));
+                bucket.push(i);
+            }
+        }
+    }
+    const seen = new Uint32Array(n);
+    let stamp = 0;
+    return {
+        areasAt(lat, lon) {
+            const nLon = normLonBounds(bounds, lon);
+            const bucket = grid.get(gridCellKey(Math.floor(lat), Math.floor(nLon)));
+            if (!bucket)
+                return [];
+            const out = [];
+            for (let bi = 0; bi < bucket.length; bi++) {
+                const i = bucket[bi];
+                const o = i * 4;
+                if (lat < boxes[o] || lat > boxes[o + 1] || nLon < boxes[o + 2] || nLon > boxes[o + 3])
+                    continue;
+                const a = areas[i];
+                if (inArea(a, lat, nLon))
+                    out.push(a);
+            }
+            return out;
+        },
+        areasNear(lat, lon, padNm) {
+            const nLon = normLonBounds(bounds, lon);
+            // Conservative degree padding (WGS84 meridian arc is ~59.7-60.3 NM/deg).
+            const padLat = padNm / 59 + 0.002;
+            const cosLat = Math.max(0.05, Math.cos((Math.min(89, Math.abs(lat) + padLat) * Math.PI) / 180));
+            const padLon = padLat / cosLat;
+            const r0 = Math.floor(lat - padLat), r1 = Math.floor(lat + padLat);
+            const c0 = Math.floor(nLon - padLon), c1 = Math.floor(nLon + padLon);
+            const single = r0 === r1 && c0 === c1;
+            if (single) {
+                const bucket = grid.get(gridCellKey(r0, c0));
+                if (!bucket)
+                    return [];
+                const out = [];
+                for (let bi = 0; bi < bucket.length; bi++) {
+                    const i = bucket[bi];
+                    const o = i * 4;
+                    if (lat + padLat < boxes[o] || lat - padLat > boxes[o + 1] || nLon + padLon < boxes[o + 2] || nLon - padLon > boxes[o + 3])
+                        continue;
+                    out.push(areas[i]);
+                }
+                return out;
+            }
+            stamp = (stamp + 1) >>> 0;
+            if (stamp === 0) {
+                seen.fill(0);
+                stamp = 1;
+            }
+            const idxs = [];
+            for (let row = r0; row <= r1; row++) {
+                for (let col = c0; col <= c1; col++) {
+                    const bucket = grid.get(gridCellKey(row, col));
+                    if (!bucket)
+                        continue;
+                    for (let bi = 0; bi < bucket.length; bi++) {
+                        const i = bucket[bi];
+                        if (seen[i] === stamp)
+                            continue;
+                        seen[i] = stamp;
+                        const o = i * 4;
+                        if (lat + padLat < boxes[o] || lat - padLat > boxes[o + 1] || nLon + padLon < boxes[o + 2] || nLon - padLon > boxes[o + 3])
+                            continue;
+                        idxs.push(i);
+                    }
+                }
+            }
+            idxs.sort((a, b) => a - b);
+            const out = new Array(idxs.length);
+            for (let k = 0; k < idxs.length; k++)
+                out[k] = areas[idxs[k]];
+            return out;
+        },
+    };
+}
+/** Lazily builds and caches the 1-degree spatial grid + AABB index for an AirspaceFile. */
+export function spatialIndex(data) {
+    const cached = spatialCache.get(data);
+    if (cached && cached.areas === data.areas && cached.len === data.areas.length)
+        return cached.index;
+    const index = buildSpatialIndex(data);
+    spatialCache.set(data, { areas: data.areas, len: data.areas.length, index });
+    return index;
+}
+/** Indexed lookup of all areas containing (lat, lon), respecting holes and antimeridian bounds. */
+export function areasAt(data, lat, lon) {
+    return spatialIndex(data).areasAt(lat, lon);
+}
+/** Indexed lookup of candidate areas whose AABB lies within padNm of (lat, lon). */
+export function areasNear(data, lat, lon, padNm) {
+    return spatialIndex(data).areasNear(lat, lon, padNm);
+}
 const toEdge2 = ([x, y], [ax, ay], [bx, by]) => {
     const [dx, dy] = [bx - ax, by - ay], t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
     return (ax + t * dx - x) ** 2 + (ay + t * dy - y) ** 2;

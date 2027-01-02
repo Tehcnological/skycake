@@ -3,7 +3,7 @@
 // untrusted URL parameter serialization. Pure TypeScript with zero DOM dependencies.
 // Not for navigation.
 import { classAt, groundFt, needs } from "./airclass.js";
-import { areaCeilingText, areaFloorText, ceilingFtAt, floorFtAt, groundOf, inArea, } from "./airspace.js";
+import { areaCeilingText, areaFloorText, areasAt, ceilingFtAt, floorFtAt, groundOf, } from "./airspace.js";
 import { geodesicDirect, geodesicInverse, geodesicNm } from "./geodesic.js";
 const RAD = Math.PI / 180;
 const DEG = 180 / Math.PI;
@@ -822,12 +822,8 @@ function mergeRequirements(a, b) {
 export function sampleRouteCrossings(plan, data, grid, options = {}) {
     const profile = sampleRouteProfile(plan, data, grid, options);
     const areaById = new Map();
-    const specialAreas = [];
-    for (const a of data.areas) {
+    for (const a of data.areas)
         areaById.set(a.id, a);
-        if (SPECIAL_KIND_SET.has(a.kind))
-            specialAreas.push(a);
-    }
     const intGrid = grid instanceof Int16Array ? grid : null;
     const crossings = [];
     const crossingById = new Map();
@@ -870,8 +866,8 @@ export function sampleRouteCrossings(plan, data, grid, options = {}) {
                 record(area.id, area.kind, area.name, false, areaFloorText(area, gRef), areaCeilingText(area, gRef), smp.distNm, smp.legIndex, req);
             }
         }
-        for (const area of specialAreas) {
-            if (!inArea(area, smp.lat, qLon))
+        for (const area of areasAt(data, smp.lat, qLon)) {
+            if (!SPECIAL_KIND_SET.has(area.kind))
                 continue;
             const gRef = groundOf(area, data);
             const lo = floorFtAt(area, smp.groundFt, gRef);

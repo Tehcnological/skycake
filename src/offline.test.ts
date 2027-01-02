@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import { pruneOrphanCaches, SAVED_MARK } from "./offline.js";
 
 /** app/sw.js at a data format, answering one request for an area file from what is saved. */
 async function answer(format: number, saved: string[]): Promise<string> {
@@ -21,4 +22,72 @@ test("a saved area file answers only a viewer that can read its format", async (
   assert.equal(await answer(2, ["dem.bin"]), "dem.bin", "a copy 1.2.0 saved still opens after the update");
   assert.equal(await answer(2, ["dem.bin?format=3"]), "network", "one saved before a rollback does not");
   assert.equal(await answer(1, ["dem.bin?format=2"]), "network");
+});
+
+test("W9: immutable content-hashed chunks serve cache-first without waiting on network; HTML stays network-first", async () => {
+  const on: Record<string, (e: unknown) => void> = {}, origin = "https://x";
+  let netCalls = 0;
+  runInNewContext(`const VERSION = "t", SHELL = [], DATA_FORMAT = 2;\n${readFileSync(new URL("../app/sw.js", import.meta.url), "utf8")}`, {
+    URL,
+    setTimeout,
+    location: { origin },
+    self: { addEventListener: (k: string, f: (e: unknown) => void) => (on[k] = f) },
+    caches: {
+      match: async (req: { url: string } | string) => {
+        const u = typeof req === "string" ? req : req.url;
+        return u.includes("viewer-K4L5QMDV.js") || u.includes("chunk-ZM5SYKJP.js") || u.includes("plane-ABCDEF12.js") || u.endsWith("/index.html")
+          ? `cached:${u}`
+          : undefined;
+      },
+    },
+    fetch: async (req: { url: string } | string) => {
+      netCalls++;
+      const u = typeof req === "string" ? req : req.url;
+      return { ok: true, body: `net:${u}` };
+    },
+  });
+
+  // Hashed chunks must answer immediately from cache with zero network fetches.
+  for (const file of ["viewer-K4L5QMDV.js", "chunk-ZM5SYKJP.js", "plane-ABCDEF12.js"]) {
+    let got: unknown;
+    on.fetch({ request: { method: "GET", cache: "default", mode: "cors", url: `${origin}/${file}` }, respondWith: (r: unknown) => (got = r) });
+    assert.equal(await got, `cached:${origin}/${file}`);
+  }
+  assert.equal(netCalls, 0, "hashed chunks must not touch the network when cached");
+
+  // Uncached hashed chunk falls back to network.
+  let miss: unknown;
+  on.fetch({ request: { method: "GET", cache: "default", mode: "cors", url: `${origin}/quizui-NEW12345.js` }, respondWith: (r: unknown) => (miss = r) });
+  assert.equal(((await miss) as { body: string }).body, `net:${origin}/quizui-NEW12345.js`);
+  assert.equal(netCalls, 1);
+
+  // HTML page still tries network first.
+  let html: unknown;
+  on.fetch({ request: { method: "GET", cache: "default", mode: "navigate", url: `${origin}/index.html` }, respondWith: (r: unknown) => (html = r) });
+  assert.equal(((await html) as { body: string }).body, `net:${origin}/index.html`);
+  assert.equal(netCalls, 2);
+});
+
+test("W9: pruneOrphanCaches deletes incomplete data:* caches while preserving valid 1.2.0/1.3.0 and active saves", async () => {
+  const store = new Map<string, Set<string>>([
+    ["shell:abc123", new Set(["index.html"])],
+    ["data:phoenix:old120", new Set([SAVED_MARK, "data/phoenix/dem.bin"])], // valid 1.2.0 format-1 cache
+    ["data:new-york:cur130", new Set([SAVED_MARK, "data/new-york/dem.bin?format=2"])], // valid 1.3.0 format-2 cache
+    ["data:boston:orphan1", new Set(["data/boston/sectional.webp?format=2"])], // interrupted download (no marker)
+    ["data:miami:inprog", new Set(["data/miami/area.json?format=2"])], // actively downloading now
+  ]);
+  const storage = {
+    keys: async () => [...store.keys()],
+    open: async (name: string) => ({ match: async (req: string) => (store.get(name)?.has(req) ? { ok: true } : undefined) }),
+    delete: async (name: string) => store.delete(name),
+  };
+
+  const deleted = await pruneOrphanCaches(storage, new Set(["data:miami:inprog"]));
+  assert.deepEqual(deleted, ["data:boston:orphan1"]);
+  assert.deepEqual([...store.keys()].sort(), [
+    "data:miami:inprog",
+    "data:new-york:cur130",
+    "data:phoenix:old120",
+    "shell:abc123",
+  ]);
 });
