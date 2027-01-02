@@ -1,0 +1,7 @@
+{
+  "name": "skycake-wrangler",
+  "private": true,
+  "devDependencies": {
+    "wrangler": "3.114.0"
+  }
+}
