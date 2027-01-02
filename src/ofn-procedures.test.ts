@@ -611,7 +611,21 @@ test("OFN v2 contract: FC/FD start-fix anchoring, Alaska antimeridian bounds, Mu
       {
         type: "Feature",
         geometry: { type: "LineString", coordinates: [[-112.00, 33.43], [-112.05, 33.43], [-112.00, 33.43]] },
-        properties: { ...baseProps, airport_id: "KPHX", proc_id: "R25L", route_type: "R", seq_no: 30, path_term: "HM", fix_ident: "HLD01", fix_role: "", is_missed_approach: true, geom_status: "RESOLVED_NOMINAL" },
+        properties: {
+          ...baseProps,
+          airport_id: "KPHX",
+          proc_id: "R25L",
+          route_type: "R",
+          seq_no: 30,
+          path_term: "HM",
+          fix_ident: "HLD01",
+          fix_role: "",
+          is_missed_approach: true,
+          geom_status: "RESOLVED_NOMINAL",
+          arinc_wp_desc_role: "HOLDING",
+          is_nominal: true,
+          nominal_assumptions: { leg_time_min: 1.0, tas_kt: 180 },
+        },
       },
     ],
   };

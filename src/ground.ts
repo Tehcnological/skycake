@@ -7,6 +7,7 @@ import { FT_PER_NM } from "./geodesic.js";
 import { insetsIn } from "./insets.js";
 import type { Projection } from "./projection.js";
 import type { Terrain } from "./terrain.js";
+import { closeImageSource, isValidImageSource } from "./texture.js";
 import { box, choose, key, latAt, tileSize, type Slot, type Tile } from "./tiles.js";
 
 const FAA = "https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services";
@@ -220,7 +221,12 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
     const r = await fetch(url, { signal });
     if (r.status === 404) return null;
     if (!r.ok) throw new Error(`${r.status} for ${url}`);
-    return createImageBitmap(await r.blob(), turned ? { imageOrientation: "flipY" } : undefined);
+    const bmp = await createImageBitmap(await r.blob(), turned ? { imageOrientation: "flipY" } : undefined);
+    if (!isValidImageSource(bmp)) {
+      closeImageSource(bmp);
+      throw new Error(`Invalid tile image dimensions for ${url}`);
+    }
+    return bmp;
   };
   // Without the pictures printed out at sea: clear, so water shows.
   const plain = (image: ImageBitmap, t: Tile): ImageBitmap => {
@@ -302,15 +308,17 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
   };
   const finish = ({ t, image, worn: was }: (typeof arrived)[number]) => {
     t.loading = undefined;
-    if (was !== worn || t.used < frame - IDLE_LOAD) {
-      image?.close();
+    const gl = renderer.getContext();
+    if (was !== worn || t.used < frame - IDLE_LOAD || gl.isContextLost() || (image && !isValidImageSource(image))) {
+      closeImageSource(image);
+      if (gl.isContextLost() || (image && !isValidImageSource(image))) t.wait = performance.now() + RETRY;
       return;
     }
     const m = (t.face ??= material(t));
     // Its chart from before, if it had one.
     if (t.mesh && m.map !== none) {
       m.map?.dispose();
-      t.image?.close();
+      closeImageSource(t.image);
       t.image = undefined;
       m.map = none;
     }
@@ -321,7 +329,20 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
       texture.colorSpace = THREE.SRGBColorSpace;
       texture.anisotropy = 4;
       texture.needsUpdate = true;
-      texture.onUpdate = () => image.close();
+      texture.onUpdate = () => {
+        if (gl.isContextLost()) return;
+        const err = gl.getError();
+        if (err !== gl.NO_ERROR) {
+          console.warn(`skycake: tile texture upload GL error ${err} for ${key(t.tile)}, scheduling retry`);
+          texture.dispose();
+          m.map = none;
+          t.paper = true;
+          t.wait = performance.now() + RETRY;
+          o.changed();
+        }
+        closeImageSource(image);
+        if (t.image === image) t.image = undefined;
+      };
       m.map = texture;
     }
     if (t.mesh) {
@@ -351,6 +372,9 @@ export async function streamGround(o: { renderer: THREE.WebGLRenderer; world: TH
 
   // A phone may take the graphics card back while another app is in front. The pictures went with it: load them again.
   const restored = () => {
+    fadeMap.needsUpdate = true;
+    coast.needsUpdate = true;
+    none.needsUpdate = true;
     toDrop.length = 0;
     for (const t of tiles.values()) if (t.mesh) toDrop.push(t);
     for (let i = 0; i < toDrop.length; i++) drop(toDrop[i]);

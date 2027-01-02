@@ -53,6 +53,9 @@ export type OpenFlightNavFeatureProperties = {
   approximation_assumptions?: Record<string, unknown>;
   approximation_kind?: string;
   approximation_disclaimer?: string;
+  arinc_wp_desc_role?: string;
+  is_nominal?: boolean;
+  nominal_assumptions?: Record<string, unknown>;
 };
 
 export type OpenFlightNavFeature = {

@@ -142,3 +142,53 @@ test("H1: pruneOrphanCaches skips caches locked by another tab while pruning unl
     "must probe cross-tab cache lock with ifAvailable: true",
   );
 });
+
+test("1.4.0 offline compatibility: 1.2.0 and 1.3.0 saved copies open offline, and rollback to 1.3.0 or 1.2.0 is safe", async () => {
+  // Verify scripts/app.mjs keeps DATA_FORMAT = 2 for 1.4.0 so 1.3.0 caches remain directly compatible.
+  const appScript = readFileSync(new URL("../scripts/app.mjs", import.meta.url), "utf8");
+  assert.match(appScript, /\bconst DATA_FORMAT = 2;/, "1.4.0 must keep DATA_FORMAT = 2 for seamless 1.3.0 compatibility");
+
+  // 1. Upgrade 1.2.0 (unversioned format-1 URLs) -> 1.4.0 (DATA_FORMAT = 2): opens offline without network fetch.
+  const files120 = ["area.json", "dem.bin", "sectional.webp", "tac.webp"];
+  for (const file of files120) {
+    const on: Record<string, (e: unknown) => void> = {}, origin = "https://x";
+    let netCalls = 0;
+    runInNewContext(`const VERSION = "1.4.0", SHELL = [], DATA_FORMAT = 2;\n${readFileSync(new URL("../app/sw.js", import.meta.url), "utf8")}`, {
+      URL,
+      location: { origin },
+      self: { addEventListener: (k: string, f: (e: unknown) => void) => (on[k] = f) },
+      caches: { match: async (url: string) => (url === `${origin}/data/phoenix/${file}` ? `saved120:${file}` : undefined) },
+      fetch: async () => {
+        netCalls++;
+        return "network";
+      },
+    });
+    let got: unknown;
+    on.fetch({ request: { method: "GET", cache: "default", mode: "cors", url: `${origin}/data/phoenix/${file}` }, respondWith: (r: unknown) => (got = r) });
+    assert.equal(await got, `saved120:${file}`, `1.2.0 saved ${file} must open offline in 1.4.0`);
+    assert.equal(netCalls, 0);
+  }
+
+  // 2. Upgrade 1.3.0 (?format=2 URLs) -> 1.4.0 (DATA_FORMAT = 2): opens offline seamlessly without re-downloading.
+  assert.equal(await answer(2, ["dem.bin?format=2"]), "dem.bin?format=2");
+
+  // 3. Rollback 1.4.0 (DATA_FORMAT = 2) -> 1.3.0 (DATA_FORMAT = 2): opens saved copy directly from cache.
+  assert.equal(await answer(2, ["dem.bin?format=2"]), "dem.bin?format=2");
+
+  // 4. Rollback 1.4.0 (DATA_FORMAT = 2) -> 1.2.0 (DATA_FORMAT = 1): safely bypasses incompatible format-2 files to network
+  //    without deleting or corrupting the saved cache (so 1.2.0 start screen offers the update button cleanly).
+  assert.equal(await answer(1, ["dem.bin?format=2"]), "network");
+  const storeAfterRollback = new Map<string, Set<string>>([
+    ["data:phoenix:rev120", new Set([SAVED_MARK, "data/phoenix/dem.bin"])],
+    ["data:phoenix:rev140", new Set([SAVED_MARK, "data/phoenix/dem.bin?format=2"])],
+  ]);
+  const storage = {
+    keys: async () => [...storeAfterRollback.keys()],
+    open: async (name: string) => ({ match: async (req: string) => (storeAfterRollback.get(name)?.has(req) ? { ok: true } : undefined) }),
+    delete: async (name: string) => storeAfterRollback.delete(name),
+  };
+  const { locks } = mockLocks();
+  assert.deepEqual(await pruneOrphanCaches(storage, new Set(), locks), []);
+  assert.equal(storeAfterRollback.has("data:phoenix:rev120"), true, "1.2.0 saved cache must never be pruned");
+  assert.equal(storeAfterRollback.has("data:phoenix:rev140"), true, "1.4.0 saved cache must remain intact");
+});

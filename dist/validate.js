@@ -1,6 +1,6 @@
 // Checks content against the area's data before it ships. Pure and DOM-free, so a site runs it in Node.
 // Unknown extra fields are ignored: sites keep their own tags.
-import { tappable } from "./airspace.js";
+import { resolveAreaId, tappable } from "./airspace.js";
 import { safeDiagramPdfUrl } from "./freeroam.js";
 import { maker } from "./quiz.js";
 import { seeded } from "./generate.js";
@@ -57,9 +57,13 @@ function answerProblems(q, data, hasFix, loaded) {
         return ["also must be a list of area ids, beside an area answer"];
     const more = also ?? [];
     out.push(...sceneProblems({ highlight: more.map((id) => ({ area: id })) }, data, hasFix));
+    const known = new Set(data.areas.map((a) => a.id));
     const right = [area, ...more];
     for (const id of right) {
-        const kind = data.areas.find((a) => a.id === id)?.kind;
+        if (!id)
+            continue;
+        const resolvedId = resolveAreaId(id, known);
+        const kind = data.areas.find((a) => a.id === resolvedId)?.kind;
         if (kind && !tappable(kind))
             out.push(`area ${id} is ${kind}, which cannot be tapped`);
     }

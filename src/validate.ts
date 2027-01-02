@@ -1,6 +1,6 @@
 // Checks content against the area's data before it ships. Pure and DOM-free, so a site runs it in Node.
 // Unknown extra fields are ignored: sites keep their own tags.
-import { tappable, type AirspaceFile } from "./airspace.js";
+import { resolveAreaId, tappable, type AirspaceFile } from "./airspace.js";
 import { safeDiagramPdfUrl } from "./freeroam.js";
 import type { Procedure } from "./procedure.js";
 import { maker, type Quiz } from "./quiz.js";
@@ -57,9 +57,12 @@ function answerProblems(q: Extract<Question, { type: "find" }>, data: AirspaceFi
   if (also !== undefined && (!Array.isArray(also) || !area)) return ["also must be a list of area ids, beside an area answer"];
   const more = (also as string[] | undefined) ?? [];
   out.push(...sceneProblems({ highlight: more.map((id) => ({ area: id })) }, data, hasFix));
+  const known = new Set(data.areas.map((a) => a.id));
   const right = [area, ...more];
   for (const id of right) {
-    const kind = data.areas.find((a) => a.id === id)?.kind;
+    if (!id) continue;
+    const resolvedId = resolveAreaId(id, known);
+    const kind = data.areas.find((a) => a.id === resolvedId)?.kind;
     if (kind && !tappable(kind)) out.push(`area ${id} is ${kind}, which cannot be tapped`);
   }
   if ("fix" in q.answer && !fixesIn(data, loaded, questionScene(q))(q.answer.fix)) out.push(`fix ${q.answer.fix} is not on the question's procedures or the area's waypoints`);

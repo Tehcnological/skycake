@@ -1,5 +1,5 @@
 export { mount, LABELS, type Labels, type Options } from "./ui.js";
-export { KINDS, type AirspaceFile, type Area, type Bounds, type ChartName, type Kind } from "./airspace.js";
+export { KINDS, LEGACY_AREA_IDS, resolveAreaId, type AirspaceFile, type Area, type Bounds, type ChartName, type Kind } from "./airspace.js";
 export { isConditionalPath, splitPathByStatus, type Airport, type ConditionalLeg, type Fix, type FixKind, type Path, type PathSpan, type PathStatus, type Point, type ProcType, type Procedure, type Segment, type StyledPathPiece } from "./procedure.js";
 export { importOpenFlightNavProcedures, type ImportOpenFlightNavOptions, type OpenFlightNavFeature, type OpenFlightNavFeatureProperties, type OpenFlightNavProcedureCollection } from "./ofn-procedures.js";
 export type { PlateRef, Scene, Target } from "./scene.js";

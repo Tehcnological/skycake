@@ -127,6 +127,17 @@ export declare const areaCeilingText: (a: Pick<Area, "ceiling" | "ceilRef" | "ce
 export declare const areaFloorHundreds: (a: Pick<Area, "floor" | "floorRef" | "floorAgl">, ground: number) => string;
 export declare const areaCeilingHundreds: (a: Pick<Area, "ceiling" | "ceilRef" | "ceilAgl">, ground: number) => string;
 /**
+ * Backward-compatible alias map for the 15 Alaska offshore airspace IDs renamed between 1.3.0 (db287e8a)
+ * and 1.4.0 (1b176089) after the offshore CLASS_E7 vertical-datum and E700 ceiling fixes.
+ */
+export declare const LEGACY_AREA_IDS: Readonly<Record<string, string>>;
+/**
+ * Resolves an area ID against a dataset's known IDs. Returns `id` unchanged when already present,
+ * or maps a known legacy ID to its canonical replacement when the legacy ID is absent and the
+ * canonical ID exists in `knownIds`.
+ */
+export declare function resolveAreaId(id: string, knownIds: ReadonlySet<string>): string;
+/**
  * One readable id per area, in the same order: kind and name ("d-chandler-municipal-airport-class-d"); where that
  * repeats, the floor and ceiling as the chart writes them ("b-phoenix-class-b-50-90"); where that still repeats, a
  * number by position, west to east, then north to south. Input order never changes an id.

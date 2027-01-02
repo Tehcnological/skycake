@@ -1,5 +1,5 @@
 // A question: what it asks, how an answer is scored, and the scenes it shows. Pure; card.ts draws it.
-import type { AirspaceFile } from "./airspace.js";
+import { LEGACY_AREA_IDS, type AirspaceFile } from "./airspace.js";
 import { nm } from "./cifp.js";
 import type { Procedure } from "./procedure.js";
 import type { AreaRef, Scene, Target } from "./scene.js";
@@ -37,7 +37,10 @@ export function score(q: Question, a: Answer, locate: Locate): boolean {
     if ("choices" in q) return "choice" in a && a.choice === q.answer;
     if ("number" in q) return "number" in a && Math.abs(a.number - q.number.answer) <= q.number.tolerance;
     if (!("area" in a)) return false;
-    if ("area" in q.answer) return a.area === q.answer.area || (a.area !== null && !!q.also?.includes(a.area));
+    if ("area" in q.answer) {
+      const matches = (expected: string) => a.area === expected || (a.area !== null && Object.hasOwn(LEGACY_AREA_IDS, expected) && LEGACY_AREA_IDS[expected] === a.area);
+      return matches(q.answer.area) || (a.area !== null && !!q.also?.some(matches));
+    }
     const p = locate(q.answer);
     return !!(p && a.at && nm(p[0], p[1], a.at[0], a.at[1]) <= FIND_NM);
   } catch (e) {

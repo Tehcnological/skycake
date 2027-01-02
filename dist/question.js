@@ -1,3 +1,5 @@
+// A question: what it asks, how an answer is scored, and the scenes it shows. Pure; card.ts draws it.
+import { LEGACY_AREA_IDS } from "./airspace.js";
 import { nm } from "./cifp.js";
 export function plateChoice(regions, [x, y]) {
     return regions.findIndex(([left, top, right, bottom]) => x >= left && x <= right && y >= top && y <= bottom);
@@ -19,8 +21,10 @@ export function score(q, a, locate) {
             return "number" in a && Math.abs(a.number - q.number.answer) <= q.number.tolerance;
         if (!("area" in a))
             return false;
-        if ("area" in q.answer)
-            return a.area === q.answer.area || (a.area !== null && !!q.also?.includes(a.area));
+        if ("area" in q.answer) {
+            const matches = (expected) => a.area === expected || (a.area !== null && Object.hasOwn(LEGACY_AREA_IDS, expected) && LEGACY_AREA_IDS[expected] === a.area);
+            return matches(q.answer.area) || (a.area !== null && !!q.also?.some(matches));
+        }
         const p = locate(q.answer);
         return !!(p && a.at && nm(p[0], p[1], a.at[0], a.at[1]) <= FIND_NM);
     }

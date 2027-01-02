@@ -14,7 +14,7 @@ import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { groundFt } from "./airclass.js";
-import { areaCeilingHundreds, areaCeilingText, areaFloorHundreds, areaFloorText, deepest, drawn, groundOf, inPoly, inRing, isSurface, modeOf, shownIn, tappable as canTap, type AirspaceFile, type Area, type Bounds, type ChartName, type Kind, type Mode, type Ring } from "./airspace.js";
+import { areaCeilingHundreds, areaCeilingText, areaFloorHundreds, areaFloorText, deepest, drawn, groundOf, inPoly, inRing, isSurface, modeOf, resolveAreaId, shownIn, tappable as canTap, type AirspaceFile, type Area, type Bounds, type ChartName, type Kind, type Mode, type Ring } from "./airspace.js";
 import { decodeDem } from "./dem.js";
 import { drapeRing } from "./drape.js";
 import { EXTENT } from "./fade.js";
@@ -25,6 +25,7 @@ import { createObstacleIndex, decodeObstacles, obstacleBoundingSphere, type Obst
 import { splitPathByStatus, type Airport, type Fix, type Point, type Procedure, type Segment } from "./procedure.js";
 import { projectionOf } from "./projection.js";
 import { openTerrain } from "./terrain.js";
+import { closeImageSource, createChartTexture, disposeChartTexture, isValidImageSource, loadDecodedImage, uploadTextureSafe } from "./texture.js";
 import { flick, isTap, twoFingers, type Pt } from "./gesture.js";
 import { fixHit, fixTags, liftOver, placeOrder, tagOpen } from "./roam.js";
 import { FAF_SVG, FIX_SVG } from "./symbols.js";
@@ -252,6 +253,7 @@ export async function build(
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, stencil: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, country ? 3 : 2));
   host.prepend(renderer.domElement);
+  let contextLost = renderer.getContext().isContextLost();
   const controls = new OrbitControls(camera, renderer.domElement);
   // The map keeps to the mouse and stops with it; a touch drag glides on (below).
   controls.enableDamping = false;
@@ -348,18 +350,52 @@ export async function build(
   };
 
   // A chart over the whole area (sectional or low) and, when on, a sharper one over its own map (TAC or area chart).
-  const load = async (url: string) => {
-    const t = await new THREE.TextureLoader().loadAsync(url);
-    // Decoded off the main thread now, not in the frame that first draws it.
-    await (t.image as HTMLImageElement).decode?.().catch(() => {});
-    t.colorSpace = THREE.SRGBColorSpace;
-    t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  // Decoded explicitly into a pinned ImageBitmap (or strictly decoded HTMLImageElement fallback) clamped to
+  // MAX_TEXTURE_SIZE, with retry on transient decode failures so Blink never feeds undecoded data into texSubImage2D.
+  const textureUrls = new WeakMap<THREE.Texture, string>();
+  const load = async (url: string, maxTextureSize = renderer.capabilities.maxTextureSize) => {
+    const decoded = await loadDecodedImage(url, { maxTextureSize });
+    const t = createChartTexture(decoded, renderer.capabilities.getMaxAnisotropy());
+    textureUrls.set(t, url);
     return t;
+  };
+  const ensureUploaded = async (t: THREE.Texture, url?: string): Promise<boolean> => {
+    if (disposed || contextLost || renderer.getContext().isContextLost()) return false;
+    const first = uploadTextureSafe(renderer, t);
+    if (first.ok || first.reason === "context-lost") return first.ok;
+    const srcUrl = url ?? textureUrls.get(t);
+    if (!srcUrl) return false;
+    console.warn(`skycake: chart upload failed (${first.reason}${first.glError ? ` GL ${first.glError}` : ""}), retrying decode for ${srcUrl}`);
+    const retryCap = first.glError === 1285 ? Math.min(2048, renderer.capabilities.maxTextureSize) : renderer.capabilities.maxTextureSize;
+    try {
+      const decoded = await loadDecodedImage(srcUrl, { maxTextureSize: retryCap, maxAttempts: 2 });
+      const prev = t.image;
+      t.image = decoded.source;
+      t.flipY = decoded.flipY;
+      t.colorSpace = THREE.SRGBColorSpace;
+      t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      t.needsUpdate = true;
+      closeImageSource(prev);
+      const retry = uploadTextureSafe(renderer, t);
+      if (!retry.ok && retry.reason !== "context-lost") {
+        console.warn(`skycake: chart upload retry failed (${retry.reason}${retry.glError ? ` GL ${retry.glError}` : ""}) for ${srcUrl}`);
+      }
+      return retry.ok;
+    } catch (e) {
+      console.warn(`skycake: chart re-decode failed for ${srcUrl}: ${e}`);
+      return false;
+    }
   };
   const textures = new Map<string, Promise<THREE.Texture>>();
   const texture = (url: string) => {
     if (!textures.has(url)) textures.set(url, load(url).catch((e) => { textures.delete(url); throw e; }));
     return textures.get(url)!;
+  };
+  const releaseChartTexture = (t: THREE.Texture | null | undefined) => {
+    if (!t) return;
+    const u = textureUrls.get(t);
+    if (u) textures.delete(u);
+    disposeChartTexture(t);
   };
   const { tac, low, area } = data.charts;
   await step("chart");
@@ -370,9 +406,21 @@ export async function build(
     return new Uint8Array(await r.arrayBuffer());
   };
   const coastOf = async () => {
-    const r = await fetch(new URL("world.webp", url));
-    if (!r.ok) throw new Error(`skycake: ${r.status} for world.webp`);
-    return createImageBitmap(await r.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const r = await fetch(new URL("world.webp", url), attempt === 2 ? { cache: "reload" } : undefined);
+        if (!r.ok) throw new Error(`skycake: ${r.status} for world.webp`);
+        const bmp = await createImageBitmap(await r.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+        if (isValidImageSource(bmp)) return bmp;
+        closeImageSource(bmp);
+        throw new Error("skycake: invalid world.webp dimensions");
+      } catch (e) {
+        lastErr = e;
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
+      }
+    }
+    throw lastErr;
   };
   const [fadeBytes, coast] = terrain ? await Promise.all([fadeOf(), coastOf()]) : [null, null];
   let streamedBusy = true;
@@ -422,15 +470,19 @@ export async function build(
     if (streamed) return streamed.setChart(name === "area" ? "low" : name); // the maps' low has the area charts in it
     if (!material || !chartUniforms) return;
     const mine = ++chartTicket;
+    const baseUrl = (name === "area" || name === "low") && low ? low : data.charts.sectional;
     const over = name === "tac" ? tac : name === "area" ? area : undefined;
     let base, overTex;
     try {
-      [base, overTex] = await Promise.all([texture((name === "area" || name === "low") && low ? low : data.charts.sectional), over && texture(over.url)]);
+      [base, overTex] = await Promise.all([texture(baseUrl), over && texture(over.url)]);
     } catch (e) {
       // shortcut: the button then names a chart that is not showing, until the next pick tries again. Upgrade if it shows up in use.
       return console.warn(`skycake: ${e}`);
     }
-    if (mine !== chartTicket) return;
+    if (mine !== chartTicket || disposed) return;
+    if (base !== material.map) await ensureUploaded(base, baseUrl);
+    if (over && overTex && overTex !== chartUniforms.overMap.value) await ensureUploaded(overTex, over.url);
+    if (mine !== chartTicket || disposed) return;
     const before = [material.map, chartUniforms.overMap.value];
     material.map = base;
     chartUniforms.overOn.value = over ? 1 : 0;
@@ -438,8 +490,8 @@ export async function build(
       chartUniforms.overMap.value = overTex;
       chartUniforms.overRect.value = rectOf(over.bounds);
     }
-    // Only two charts on the GPU at a time, as phones have little room; the images stay loaded, so going back is quick.
-    for (const t of before) if (t && t !== base && t !== chartUniforms.overMap.value) t.dispose();
+    // Only two charts on the GPU and in decoded bitmap RAM at a time, as phones have little room.
+    for (const t of before) if (t && t !== base && t !== chartUniforms.overMap.value) releaseChartTexture(t);
     dirty = true;
   };
 
@@ -573,6 +625,11 @@ export async function build(
     lives.push(live);
   }
   const livesOf = new Map(lives.map((l) => [l.area, l]));
+  const knownAreaIds = new Set(data.areas.map((a) => a.id));
+  const liveById = (id: string) => {
+    const resolved = resolveAreaId(id, knownAreaIds);
+    return lives.find((x) => x.area.id === resolved);
+  };
   // Where an area's tag goes: in its largest ring, off the smaller areas of its type lying over it (a Class B's core under a shelf).
   const spots = new Map<Live, number[]>();
   const tagSpot = (l: Live) => {
@@ -1332,7 +1389,7 @@ export async function build(
   // Where a candidate's badge goes: an area where its chart tag goes (raised: at its ceiling), a fix at its altitude, an airport on the ground.
   const badgeAt = (c: Candidate): THREE.Vector3 | null => {
     if ("area" in c) {
-      const l = lives.find((x) => x.area.id === c.area);
+      const l = liveById(c.area);
       if (!l) return null;
       const [x, z] = tagSpot(l);
       return new THREE.Vector3(x, l.goal ? nm(l.area.ceiling) : groundAt(x, z), z);
@@ -1353,17 +1410,17 @@ export async function build(
     if (plate) {
       world.remove(plate);
       plate.geometry.dispose();
-      (plate.material as THREE.MeshBasicMaterial).map?.dispose();
+      disposeChartTexture((plate.material as THREE.MeshBasicMaterial).map);
       (plate.material as THREE.Material).dispose();
       plate = null;
       dirty = true;
     }
     if (!d) return;
     // With the heights the ground is drawn from there, or a hill would cover it.
-    const [map] = await Promise.all([new THREE.TextureLoader().loadAsync(d.url).catch(() => null), terrain?.near(d.bounds)]);
-    if (!map || ticket !== plateTicket) return map?.dispose();
-    map.colorSpace = THREE.SRGBColorSpace;
-    map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    const [map] = await Promise.all([load(d.url).catch(() => null), terrain?.near(d.bounds)]);
+    if (!map || ticket !== plateTicket || disposed) return disposeChartTexture(map);
+    await ensureUploaded(map, d.url);
+    if (ticket !== plateTicket || disposed) return disposeChartTexture(map);
     // The image's top is north, which leans on the USA and Alaska maps: each point goes by its own latitude and longitude.
     const { s, n, w, e } = d.bounds, geo = new THREE.PlaneGeometry(1, 1, 24, 24);
     const at = geo.attributes.position as THREE.BufferAttribute, uv = geo.attributes.uv;
@@ -1384,7 +1441,10 @@ export async function build(
     return new THREE.Vector3(x, groundAt(x, z), z);
   };
   const targetSpots =(t: Target, procs: Procedure[]): THREE.Vector3[] => {
-    if ("area" in t) return lives.filter((l) => l.area.id === t.area).flatMap(ringSpots);
+    if ("area" in t) {
+      const resolved = resolveAreaId(t.area, knownAreaIds);
+      return lives.filter((l) => l.area.id === resolved).flatMap(ringSpots);
+    }
     if ("fix" in t) return procs.flatMap((p) => p.fixes).filter((f) => f.name === t.fix).slice(0, 1).map((f) => toLocal([f.lat, f.lon, f.ft]));
     if ("procedure" in t) return procs.filter((p) => p.airport === t.procedure.airport && p.name === t.procedure.name).flatMap((p) => p.paths.flatMap((x) => x.pts.map(toLocal)));
     if ("diagram" in t) {
@@ -1786,7 +1846,7 @@ export async function build(
       dirty = true;
     },
     raiseArea: (id, on) => {
-      const l = lives.find((x) => x.area.id === id);
+      const l = liveById(id);
       if (l) set(l, on);
     },
     raisedAreas: () => lives.filter((l) => l.goal === 1).map((l) => l.area.id),
@@ -1987,7 +2047,7 @@ export async function build(
       if (focusedFix) [focusedFix, dirty] = [null, true];
       if (!c) return;
       if ("area" in c) {
-        const l = lives.find((x) => x.area.id === c.area);
+        const l = liveById(c.area);
         focusMark = new THREE.Group().add(...(l ? [...l.rings, ...l.holes.flat()].map((r) => loop(r, 0xffffff, 3)) : []));
       } else {
         const [lat, lon] = c.at;
@@ -2052,7 +2112,7 @@ export async function build(
       if (plate) {
         world.remove(plate);
         plate.geometry.dispose();
-        (plate.material as THREE.MeshBasicMaterial).map?.dispose();
+        disposeChartTexture((plate.material as THREE.MeshBasicMaterial).map);
         (plate.material as THREE.Material).dispose();
         plate = null;
       }
@@ -2069,9 +2129,9 @@ export async function build(
       material?.dispose();
       edgeAlpha?.dispose();
       hatch.dispose();
-      sectional.dispose();
-      tacTex.dispose();
-      for (const p of textures.values()) void p.then((t) => t.dispose()).catch(() => {});
+      disposeChartTexture(sectional);
+      disposeChartTexture(tacTex);
+      for (const p of textures.values()) void p.then((t) => disposeChartTexture(t)).catch(() => {});
       textures.clear();
       tagBox.remove();
       badgeBox.remove();
@@ -2085,22 +2145,57 @@ export async function build(
 
   // The first frame's work, the chart uploads and every shader (hidden things too, for the first raise), done now,
   // under the page's loading screen, not as a stall once the map is up.
+  const draw = () => {
+    if (disposed || contextLost || renderer.getContext().isContextLost()) return;
+    dirty = false;
+    renderer.render(scene, camera);
+    place();
+    placeBadges();
+  };
+  el3d.addEventListener("webglcontextlost", (e) => {
+    e.preventDefault();
+    contextLost = true;
+  }, { signal });
+  el3d.addEventListener("webglcontextrestored", () => {
+    contextLost = false;
+    if (disposed) return;
+    hatch.needsUpdate = true;
+    if (edgeAlpha) edgeAlpha.needsUpdate = true;
+    const tasks: Promise<unknown>[] = [];
+    if (!country && material && chartUniforms) {
+      if (material.map && isValidImageSource(material.map.image)) {
+        tasks.push(ensureUploaded(material.map));
+      }
+      if (chartUniforms.overOn.value > 0 && chartUniforms.overMap.value && isValidImageSource(chartUniforms.overMap.value.image)) {
+        tasks.push(ensureUploaded(chartUniforms.overMap.value));
+      }
+    }
+    const plateMap = (plate?.material as THREE.MeshBasicMaterial | undefined)?.map;
+    if (plateMap && isValidImageSource(plateMap.image)) {
+      tasks.push(ensureUploaded(plateMap, plateUrl ?? undefined));
+    }
+    dirty = true;
+    void Promise.all(tasks).then(() => {
+      if (disposed || contextLost) return;
+      dirty = true;
+      if (looping) draw();
+    });
+  }, { signal });
   await step("prepare");
-  if (!country) for (const t of [sectional, tacTex]) renderer.initTexture(t);
+  if (!country && !contextLost && !renderer.getContext().isContextLost()) {
+    await ensureUploaded(sectional, data.charts.sectional);
+    if (tac) await ensureUploaded(tacTex, tac.url);
+  }
   const hidden: THREE.Object3D[] = [];
   scene.traverse((o) => {
     if (o.visible) return;
     hidden.push(o);
     o.visible = true;
   });
-  await renderer.compileAsync(scene, camera);
+  if (!contextLost && !renderer.getContext().isContextLost()) {
+    await renderer.compileAsync(scene, camera);
+  }
   for (const o of hidden) o.visible = false;
-  const draw = () => {
-    dirty = false;
-    renderer.render(scene, camera);
-    place();
-    placeBadges();
-  };
   draw();
   looping = true;
 

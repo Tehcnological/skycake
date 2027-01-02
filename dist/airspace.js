@@ -126,6 +126,38 @@ export const areaCeilingHundreds = (a, ground) => hundreds(a.ceiling, ground, a.
 // Ids keep a TNI ceiling's whole hundreds (30, not -30), so they stayed the same when the data started recording it.
 const idFeet = (ft, ground, ref) => (ref !== undefined ? ref === "SFC" : ft <= ground) ? "SFC" : String(Math.round(ft / 100));
 /**
+ * Backward-compatible alias map for the 15 Alaska offshore airspace IDs renamed between 1.3.0 (db287e8a)
+ * and 1.4.0 (1b176089) after the offshore CLASS_E7 vertical-datum and E700 ceiling fixes.
+ */
+export const LEGACY_AREA_IDS = {
+    "e700-control-1487l": "efloor-control-1487l-7-180",
+    "e700-gulf-of-alaska-low": "efloor-gulf-of-alaska-low",
+    "e700-norton-sound-low-7-180-1": "efloor-norton-sound-low-7-180-1",
+    "e700-norton-sound-low-7-180-2": "efloor-norton-sound-low-7-180-2",
+    "efloor-control-1234l-sfc-180": "e-control-1234l",
+    "e700-control-1234l-7-180-1": "e700-control-1234l-7-7-1",
+    "e700-control-1234l-7-180-2": "e700-control-1234l-7-7-2",
+    "e700-control-1234l-7-180-3": "e700-control-1234l-7-7-3",
+    "e700-control-1234l-7-180-4": "e700-control-1234l-7-7-4",
+    "e700-control-1234l-7-180-5": "e700-control-1234l-7-7-5",
+    "e700-control-1234l-7-180-6": "e700-control-1234l-7-7-6",
+    "e700-control-1234l-7-180-7": "e700-control-1234l-7-7-7",
+    "e700-control-1234l-7-180-8": "e700-control-1234l-7-7-8",
+    "e700-control-1234l-7-180-9": "e700-control-1234l-7-7-9",
+    "e700-control-1234l-7-180-10": "e700-control-1234l-7-7-10",
+};
+/**
+ * Resolves an area ID against a dataset's known IDs. Returns `id` unchanged when already present,
+ * or maps a known legacy ID to its canonical replacement when the legacy ID is absent and the
+ * canonical ID exists in `knownIds`.
+ */
+export function resolveAreaId(id, knownIds) {
+    if (knownIds.has(id))
+        return id;
+    const canonical = Object.hasOwn(LEGACY_AREA_IDS, id) ? LEGACY_AREA_IDS[id] : undefined;
+    return canonical !== undefined && knownIds.has(canonical) ? canonical : id;
+}
+/**
  * One readable id per area, in the same order: kind and name ("d-chandler-municipal-airport-class-d"); where that
  * repeats, the floor and ceiling as the chart writes them ("b-phoenix-class-b-50-90"); where that still repeats, a
  * number by position, west to east, then north to south. Input order never changes an id.

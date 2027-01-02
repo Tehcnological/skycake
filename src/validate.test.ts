@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import type { AirspaceFile } from "./airspace.js";
+import { LEGACY_AREA_IDS, type AirspaceFile } from "./airspace.js";
+import { score } from "./question.js";
 import type { Procedure } from "./procedure.js";
 import type { Quiz } from "./quiz.js";
 import type { PlateRef } from "./scene.js";
@@ -144,4 +145,72 @@ test("with no charts loader the plate is not checked", async () =>
 test("a quiz item's plate is checked too", async () => {
   const q: Quiz = { id: "q", title: "Q", area: "phoenix", items: [{ type: "read", prompt: "?", choices: ["a", "b"], answer: 0, scene: { plate: { airport: "KPHX", chart: "NOPE" } } }] };
   assert.match((await validateQuiz(q, data, files, "phoenix", charts))[0], /^q item 1: no chart NOPE at KPHX/);
+});
+
+test("validateWalkthrough and validateQuiz resolve all 15 legacy Alaska offshore airspace IDs cleanly", async () => {
+  const alaska: AirspaceFile = JSON.parse(readFileSync("maps/alaska/area.json", "utf8"));
+  const emptyProcs = async (): Promise<Procedure[]> => [];
+  const legacyIds = Object.keys(LEGACY_AREA_IDS);
+  assert.equal(legacyIds.length, 15);
+
+  // Walkthrough referencing every single legacy ID in raise, highlight, and camera.frame validates with zero errors.
+  const walkthrough: Walkthrough = {
+    id: "ak-legacy",
+    title: "Alaska Legacy IDs",
+    area: "alaska",
+    steps: legacyIds.map((oldId) => ({
+      caption: `Inspect ${oldId}`,
+      scene: {
+        raise: [{ area: oldId }],
+        highlight: [{ area: oldId }],
+        camera: { frame: [{ area: oldId }] },
+      },
+    })),
+  };
+  assert.deepEqual(await validateWalkthrough(walkthrough, alaska, emptyProcs, "alaska"), []);
+
+  // Quiz: read questions with answerArea for all 15 legacy IDs validate cleanly; find question for surface Class E
+  // legacy ID (efloor-control-1234l-sfc-180 -> e-control-1234l) validates as tappable and scores canonical taps right.
+  const quiz: Quiz = {
+    id: "ak-legacy-quiz",
+    title: "Alaska Legacy Quiz",
+    area: "alaska",
+    items: [
+      ...legacyIds.map((oldId) => ({
+        type: "read" as const,
+        prompt: `What is ${oldId}?`,
+        choices: ["Class E", "Class G"],
+        answer: 0,
+        answerArea: oldId,
+        scene: { highlight: [{ area: oldId }] },
+      })),
+      {
+        type: "find" as const,
+        prompt: "Tap Control 1234L surface Class E.",
+        answer: { area: "efloor-control-1234l-sfc-180" },
+      },
+    ],
+  };
+  assert.deepEqual(await validateQuiz(quiz, alaska, emptyProcs, "alaska"), []);
+
+  // Verify find scoring accepts tapping the canonical ID e-control-1234l for legacy answer efloor-control-1234l-sfc-180.
+  assert.equal(
+    score(
+      { type: "find", prompt: "Tap Control 1234L surface Class E.", answer: { area: "efloor-control-1234l-sfc-180" } },
+      { area: "e-control-1234l", at: [55, -160] },
+      () => null,
+    ),
+    true,
+  );
+
+  // Verify non-tappable legacy IDs (E700/EFLOOR) still report as untappable in find answers instead of silently passing.
+  const untappableQuiz: Quiz = {
+    id: "ak-untappable",
+    title: "Alaska Untappable",
+    area: "alaska",
+    items: [{ type: "find", prompt: "Tap offshore floor", answer: { area: "e700-gulf-of-alaska-low" } }],
+  };
+  assert.deepEqual(await validateQuiz(untappableQuiz, alaska, emptyProcs, "alaska"), [
+    "ak-untappable item 1: area e700-gulf-of-alaska-low is EFLOOR, which cannot be tapped",
+  ]);
 });
