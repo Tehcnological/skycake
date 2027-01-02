@@ -672,6 +672,8 @@ export function sampleRouteProfile(plan, data, grid, options = {}) {
     const samples = [];
     const tuples = [];
     const maxGroundByLeg = legMeta.map(() => -Infinity);
+    const terrainWarnings = [];
+    let activeWarning = null;
     let overallMaxGround = -Infinity;
     let minClearanceFt = Infinity;
     for (let i = 0; i < legMeta.length; i++) {
@@ -680,9 +682,7 @@ export function sampleRouteProfile(plan, data, grid, options = {}) {
         const to = plan.points[i + 1];
         const steps = Math.max(1, Math.ceil(meta.distNm / stepNm));
         for (let s = 0; s <= steps; s++) {
-            // Avoid duplicating interior leg junction points at identical distance.
-            if (i > 0 && s === 0)
-                continue;
+            const isSharedJunction = i > 0 && s === 0;
             const frac = s / steps;
             const alongLegNm = meta.distNm * frac;
             const distNm = meta.startDistNm + alongLegNm;
@@ -702,8 +702,11 @@ export function sampleRouteProfile(plan, data, grid, options = {}) {
                 lat = dLat;
                 lon = unwrapLonNear(dLon, from.lon);
             }
-            const gFt = sampleElevation(data, grid, lat, lon);
-            const mgFt = Math.max(gFt, sampleElevation(data, maxSampler, lat, lon));
+            const prevSample = isSharedJunction && samples.length > 0 ? samples[samples.length - 1] : null;
+            const gFt = prevSample ? prevSample.groundFt : sampleElevation(data, grid, lat, lon);
+            const mgFt = prevSample
+                ? prevSample.maxGroundFt
+                : Math.max(gFt, sampleElevation(data, maxSampler, lat, lon));
             if (mgFt > maxGroundByLeg[i])
                 maxGroundByLeg[i] = mgFt;
             if (mgFt > overallMaxGround)
@@ -731,6 +734,39 @@ export function sampleRouteProfile(plan, data, grid, options = {}) {
             const inDepRamp = startIsAirport && phase === "climb" && distNm <= depTerminalNm && plannedFt >= gFt;
             const inArrRamp = endIsAirport && phase === "descent" && distToEndNm <= arrTerminalNm && plannedFt >= gFt;
             const terrainWarning = plannedFt < mgFt || (!inDepRamp && !inArrRamp && plannedFt < mgFt + TERRAIN_CLEARANCE_FT);
+            // Update per-leg contiguous terrain-warning segments (including shared leg junction vertices).
+            if (terrainWarning) {
+                if (!activeWarning || activeWarning.legIndex !== i) {
+                    if (activeWarning)
+                        terrainWarnings.push(activeWarning);
+                    activeWarning = {
+                        legIndex: i,
+                        startNm: distNm,
+                        endNm: distNm,
+                        minClearanceFt: clearanceFt,
+                        maxTerrainFt: mgFt,
+                        plannedFt,
+                        notObstacleCheck: true,
+                        note: "",
+                    };
+                }
+                else {
+                    activeWarning.endNm = distNm;
+                    if (clearanceFt < activeWarning.minClearanceFt) {
+                        activeWarning.minClearanceFt = clearanceFt;
+                        activeWarning.plannedFt = plannedFt;
+                    }
+                    if (mgFt > activeWarning.maxTerrainFt)
+                        activeWarning.maxTerrainFt = mgFt;
+                }
+            }
+            else if (activeWarning) {
+                terrainWarnings.push(activeWarning);
+                activeWarning = null;
+            }
+            // Avoid duplicating interior leg junction points at identical distance in plotted series.
+            if (isSharedJunction)
+                continue;
             samples.push({
                 distNm,
                 legIndex: i,
@@ -748,42 +784,8 @@ export function sampleRouteProfile(plan, data, grid, options = {}) {
             tuples.push([distNm, gFt, mgFt, plannedFt, meta.meaFt]);
         }
     }
-    // Group contiguous terrain-warning samples into segments.
-    const terrainWarnings = [];
-    let active = null;
-    for (const smp of samples) {
-        if (smp.terrainWarning) {
-            if (!active || active.legIndex !== smp.legIndex) {
-                if (active)
-                    terrainWarnings.push(active);
-                active = {
-                    legIndex: smp.legIndex,
-                    startNm: smp.distNm,
-                    endNm: smp.distNm,
-                    minClearanceFt: smp.clearanceFt,
-                    maxTerrainFt: smp.maxGroundFt,
-                    plannedFt: smp.plannedFt,
-                    notObstacleCheck: true,
-                    note: "",
-                };
-            }
-            else {
-                active.endNm = smp.distNm;
-                if (smp.clearanceFt < active.minClearanceFt) {
-                    active.minClearanceFt = smp.clearanceFt;
-                    active.plannedFt = smp.plannedFt;
-                }
-                if (smp.maxGroundFt > active.maxTerrainFt)
-                    active.maxTerrainFt = smp.maxGroundFt;
-            }
-        }
-        else if (active) {
-            terrainWarnings.push(active);
-            active = null;
-        }
-    }
-    if (active)
-        terrainWarnings.push(active);
+    if (activeWarning)
+        terrainWarnings.push(activeWarning);
     for (const w of terrainWarnings) {
         const clr = Math.round(w.minClearanceFt);
         const terr = Math.round(w.maxTerrainFt).toLocaleString("en-US");
@@ -1508,7 +1510,6 @@ function clonePath(p) {
     };
 }
 const MAX_BRANCH_CANDIDATES = 64;
-const MAX_BRANCH_DEPTH = 12;
 function fixIdentityKey(f) {
     return `${f.name.trim().toUpperCase()}|${round5(f.lat)}|${round5(f.lon)}`;
 }
@@ -1610,9 +1611,12 @@ function buildProcedureBranches(proc, source) {
                 branchMap.set(key, { fixes, hasCommon, hasFinal, order });
             }
         };
-        const dfs = (idx, visited, accFixes, accKeys, hasCommon, hasFinal, minOrder, depth) => {
-            if (branchMap.size >= MAX_BRANCH_CANDIDATES)
+        const maxDfsSteps = Math.max(2048, nodes.length * MAX_BRANCH_CANDIDATES);
+        let dfsSteps = 0;
+        const dfs = (idx, visited, accFixes, accKeys, hasCommon, hasFinal, minOrder) => {
+            if (branchMap.size >= MAX_BRANCH_CANDIDATES || dfsSteps >= maxDfsSteps)
                 return;
+            dfsSteps++;
             const node = nodes[idx];
             const nextFixes = [...accFixes];
             const nextKeys = new Set(accKeys);
@@ -1631,19 +1635,20 @@ function buildProcedureBranches(proc, source) {
             const nextCommon = hasCommon || node.seg === "common";
             const nextFinal = hasFinal || node.seg === "final";
             const nextOrder = Math.min(minOrder, node.order);
-            const neighbors = hitMap || depth >= MAX_BRANCH_DEPTH ? [] : nextNodes[idx].filter((n) => !visited.has(n));
+            visited.add(idx);
+            const neighbors = hitMap ? [] : nextNodes[idx].filter((n) => !visited.has(n));
             if (neighbors.length === 0) {
                 recordBranch(nextFixes, nextCommon, nextFinal, nextOrder);
-                return;
             }
-            visited.add(idx);
-            for (const n of neighbors) {
-                dfs(n, visited, nextFixes, nextKeys, nextCommon, nextFinal, nextOrder, depth + 1);
+            else {
+                for (const n of neighbors) {
+                    dfs(n, visited, nextFixes, nextKeys, nextCommon, nextFinal, nextOrder);
+                }
             }
             visited.delete(idx);
         };
         for (const root of roots) {
-            dfs(root, new Set(), [], new Set(), false, false, nodes[root].order, 1);
+            dfs(root, new Set(), [], new Set(), false, false, nodes[root].order);
         }
     }
     if (branchMap.size > 0) {

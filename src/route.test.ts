@@ -4,7 +4,7 @@ import { test } from "node:test";
 import type { AirspaceFile } from "./airspace.js";
 import { decodeDem } from "./dem.js";
 import { along } from "./fly.js";
-import { geodesicInverse } from "./geodesic.js";
+import { geodesicDirect, geodesicInverse, geodesicNm } from "./geodesic.js";
 import type { Procedure } from "./procedure.js";
 import {
   DEFAULT_SAMPLE_STEP_NM,
@@ -1231,4 +1231,112 @@ test("parsePreferredRoutes filters high-altitude jet routes, resolves radial/dis
   const emptyParsed = parsePreferredRoutes(onlyUnterminatedCsv, lookupData);
   assert.equal(emptyParsed.totalRows, 0);
   assert.deepEqual(emptyParsed.routes, []);
+});
+
+test("sampleRouteProfile includes shared leg junction terrain peak in both legs while deduplicating plotted samples", () => {
+  const phx = loadArea("phoenix");
+  const p0 = { name: "START", lat: 33.5, lon: -112.0, kind: "waypoint" as const };
+  const [midLat, midLon] = geodesicDirect(p0.lat, p0.lon, 0, 0.6);
+  const p1 = { name: "PEAK", lat: midLat, lon: midLon, kind: "waypoint" as const };
+  const [endLat, endLon] = geodesicDirect(p1.lat, p1.lon, 0, 0.6);
+  const p2 = { name: "END", lat: endLat, lon: endLon, kind: "waypoint" as const };
+
+  const terrain = (lat: number, lon: number): number =>
+    geodesicNm(lat, lon, p1.lat, p1.lon) < 0.05 ? 6000 : 0;
+
+  const plan: RoutePlan = {
+    points: [p0, p1, p2],
+    rules: "vfr",
+    cruiseFt: 6500,
+    tasKt: 110,
+    windDirDeg: 0,
+    windKt: 0,
+    gph: 8,
+  };
+
+  const profile = sampleRouteProfile(plan, phx, terrain, {
+    stepNm: 1,
+    includeClimbDescent: false,
+  });
+  assert.equal(profile.samples.length, 3, "shared interior leg junction must remain deduplicated in plotted samples");
+  assert.equal(profile.tuples.length, 3);
+  assert.deepEqual(profile.maxGroundByLeg, [6000, 6000]);
+  assert.equal(profile.hasTerrainWarning, true);
+  assert.deepEqual(
+    profile.terrainWarnings.map((w) => w.legIndex),
+    [0, 1],
+    "both legs sharing the high terrain junction must record a terrain warning segment",
+  );
+
+  const steps = buildRouteWalkthroughSteps(plan, phx, terrain, undefined, {
+    stepNm: 1,
+    includeClimbDescent: false,
+  });
+  assert.equal(steps.length, 2);
+  assert.equal(steps[0].terrainWarning, true, "leg 0 ending at terrain peak must report terrainWarning");
+  assert.equal(steps[1].terrainWarning, true, "leg 1 starting at terrain peak must report terrainWarning");
+});
+
+test("joinRouteProcedures preserves connected procedure legs beyond 12 individual per-leg paths (F0 -> F13)", () => {
+  const fixCount = 14;
+  const fixes = Array.from({ length: fixCount }, (_, i) => ({
+    name: `F${i}`,
+    lat: 33.4 + i * 0.05,
+    lon: -112.0,
+    ft: 2000 + i * 500,
+    alt: `${2000 + i * 500}+`,
+    role: null,
+    seg: (i < 10 ? "common" : "transition") as "common" | "transition",
+    speed: null,
+  }));
+  const paths = Array.from({ length: fixCount - 1 }, (_, i) => ({
+    seg: (i < 9 ? "common" : "transition") as "common" | "transition",
+    pts: [
+      [fixes[i].lat, fixes[i].lon, fixes[i].ft] as [number, number, number],
+      [fixes[i + 1].lat, fixes[i + 1].lon, fixes[i + 1].ft] as [number, number, number],
+    ],
+    status: "resolved" as const,
+  }));
+  const longSid: Procedure = {
+    airport: "KPHX",
+    type: "SID",
+    name: "LONG13",
+    paths,
+    fixes,
+    course: null,
+    glidepath: null,
+    fafToMap: null,
+  };
+  const basePlan: RoutePlan = {
+    points: [
+      { id: "KPHX", name: "KPHX", lat: 33.434, lon: -112.012, kind: "airport", elevFt: 1135 },
+      { id: "KFLG", name: "KFLG", lat: 35.14, lon: -111.67, kind: "airport", elevFt: 7014 },
+    ],
+    rules: "ifr",
+    cruiseFt: 11000,
+    tasKt: 130,
+    windDirDeg: 0,
+    windKt: 0,
+    gph: 10,
+  };
+
+  const expectedNames = fixes.map((f) => f.name);
+  const joinedDefault = joinRouteProcedures(basePlan, { sid: longSid });
+  assert.deepEqual(
+    joinedDefault.points.filter((p) => p.source === "sid").map((p) => p.name),
+    expectedNames,
+    "all 14 fixes across 13 connected leg paths must be preserved without truncating at depth 12",
+  );
+
+  const joinedExplicit = joinRouteProcedures(basePlan, { sid: longSid, sidTransition: "F13" });
+  assert.deepEqual(
+    joinedExplicit.points.filter((p) => p.source === "sid").map((p) => p.name),
+    expectedNames,
+    "explicit sidTransition F13 must match the complete 14-fix connected branch",
+  );
+  assert.equal(
+    joinedExplicit.notes.some((n) => /no connected branch containing transition/i.test(n)),
+    false,
+    "selecting F13 must succeed without missing-transition warning",
+  );
 });
