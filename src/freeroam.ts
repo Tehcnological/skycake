@@ -81,12 +81,25 @@ export const ICONS = {
 // Counts mounts, for ids unique to each viewer on a page.
 let mounts = 0;
 
+/** Validates that an external airport diagram PDF URL uses https: only. */
+export function safeDiagramPdfUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Resolves once the first scene is showing. */
 export function freeRoam(c: Context): Promise<void> {
   const { fig, view: v, data, labels: L } = c;
   const has = (a: string) => !!data.airports.find((x) => x.id === a)?.diagram;
-  const pdfOf = (a: string | null) => data.airports.find((x) => x.id === a)?.diagramPdf;
-  const anyDiagram = data.airports.some((a) => !!a.diagram || !!a.diagramPdf);
+  const pdfOf = (a: string | null) => safeDiagramPdfUrl(data.airports.find((x) => x.id === a)?.diagramPdf);
+  const anyDiagram = data.airports.some((a) => !!a.diagram || !!safeDiagramPdfUrl(a.diagramPdf));
   let r: Roam = start(c.first, c.airport ?? undefined);
   // Once the first scene is showing, every change keeps what is raised on screen.
   let shown = false;
@@ -529,7 +542,7 @@ export function freeRoam(c: Context): Promise<void> {
 
   const toggleDiagramNow = () => {
     const pdf = pdfOf(r.airport);
-    if (pdf) return void window.open(pdf, "_blank", "noopener");
+    if (pdf) return void window.open(pdf, "_blank", "noopener,noreferrer");
     if (r.airport === null || !has(r.airport)) {
       browse = null;
       input.value = "";

@@ -50,6 +50,8 @@ export declare const ICONS: {
     map: string[];
     a11y: string[];
 };
+/** Validates that an external airport diagram PDF URL uses https: only. */
+export declare function safeDiagramPdfUrl(raw: unknown): string | undefined;
 /** Resolves once the first scene is showing. */
 export declare function freeRoam(c: Context): Promise<void>;
 /**

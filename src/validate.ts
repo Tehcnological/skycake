@@ -1,6 +1,7 @@
 // Checks content against the area's data before it ships. Pure and DOM-free, so a site runs it in Node.
 // Unknown extra fields are ignored: sites keep their own tags.
 import { tappable, type AirspaceFile } from "./airspace.js";
+import { safeDiagramPdfUrl } from "./freeroam.js";
 import type { Procedure } from "./procedure.js";
 import { maker, type Quiz } from "./quiz.js";
 import { seeded } from "./generate.js";
@@ -98,6 +99,17 @@ async function load(data: AirspaceFile, procedures: (airport: string) => Promise
   return { loaded, hasFix: (name: string) => names.has(name) };
 }
 
+/** Problems with airport diagramPdf URLs: only https: external URLs are permitted. */
+function diagramPdfProblems(data: AirspaceFile): string[] {
+  const out: string[] = [];
+  for (const a of data.airports) {
+    if (a.diagramPdf !== undefined && !safeDiagramPdfUrl(a.diagramPdf)) {
+      out.push(`airport ${a.id}: diagramPdf must be an https: URL`);
+    }
+  }
+  return out;
+}
+
 /**
  * area: the folder name the site loaded (the data carries no area name). Problems read "<id> step <n>: <problem>".
  * charts: an airport's charts/<airport>.json; without it plates are not checked.
@@ -105,6 +117,7 @@ async function load(data: AirspaceFile, procedures: (airport: string) => Promise
 export async function validateWalkthrough(w: Walkthrough, data: AirspaceFile, procedures: (airport: string) => Promise<Procedure[]>, area: string, charts?: (airport: string) => Promise<ChartEntry[]>): Promise<string[]> {
   const out: string[] = [];
   if (w.area !== area) out.push(`${w.id}: area ${w.area}, data is ${area}`);
+  out.push(...diagramPdfProblems(data).map((p) => `${w.id}: ${p}`));
   const { loaded, hasFix } = await load(data, procedures);
   if (!Array.isArray(w.steps) || !w.steps.length) out.push(`${w.id}: no steps`);
   else for (const [i, s] of w.steps.entries()) {
@@ -124,6 +137,7 @@ export async function validateWalkthrough(w: Walkthrough, data: AirspaceFile, pr
 export async function validateQuiz(q: Quiz, data: AirspaceFile, procedures: (airport: string) => Promise<Procedure[]>, area: string, charts?: (airport: string) => Promise<ChartEntry[]>): Promise<string[]> {
   const out: string[] = [];
   if (q.area !== area) out.push(`${q.id}: area ${q.area}, data is ${area}`);
+  out.push(...diagramPdfProblems(data).map((p) => `${q.id}: ${p}`));
   const { loaded, hasFix } = await load(data, procedures);
   const make = maker({ data, grid: null, procedures: loaded, ask: LABELS.ask }, seeded(0));
   const ids = new Set<string>();

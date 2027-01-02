@@ -42,6 +42,7 @@ import type { Streamed } from "../src/fade.js";
 import { airportsOffMap, parseProcedures, type Airport } from "../src/procedure.js";
 import { BLOCK, FAR, FAR_PER_DEGREE, blockShape } from "../src/terrain.js";
 import { airportBlock, chartGroups, chartPages, chartRecords, diagramLink, noChart, pageFile, pageTurn, proceduresOn, type ChartEntry } from "../src/tpp.js";
+import { safeAirportJsonPath, writeAirportProcedures } from "./procedure-files.js";
 
 const ROOT = join(import.meta.dirname, "..");
 const DAY = 86_400_000;
@@ -744,14 +745,10 @@ async function procedures() {
   if (off.size) console.log(`left out, an approach runs off the map: ${[...off].join(" ")}`);
   const { airports, procedures } = parseProcedures(text, BOUNDS);
   const kept = airports.filter((a) => !off.has(a.id));
-  const dir = join(OUT, "procedures");
-  await rm(dir, { recursive: true, force: true });
-  await mkdir(dir, { recursive: true });
-  for (const a of kept) await writeFile(join(dir, `${a.id}.json`), JSON.stringify(procedures.filter((p) => p.airport === a.id)));
-  // Ids become file names (procedures/<id>.json, charts/<id>.json).
-  const odd = kept.filter((a) => !/^[A-Z0-9]{3,4}$/.test(a.id));
+  // Ids become file names (procedures/<id>.json, charts/<id>.json); validate and enforce containment BEFORE writing.
+  const { valid, rejected: odd } = await writeAirportProcedures(join(OUT, "procedures"), kept, procedures);
   if (odd.length) console.log(`left out, an id that cannot be a file name: ${odd.map((a) => JSON.stringify(a.id)).join(" ")}`);
-  return { airports: kept.filter((a) => !odd.includes(a)), ...parseAirways(text, BOUNDS) };
+  return { airports: valid, ...parseAirways(text, BOUNDS) };
 }
 
 type Dtpp = { base: string; dir: string; meta: string };
@@ -903,7 +900,7 @@ async function plates(airports: Airport[], { base, dir, meta }: Dtpp): Promise<b
       for (const pdf of g.pdfs.slice(1)) await page(pdf);
       entries.push({ name: g.name, kind: g.kind, pages: g.pdfs.map(pageFile), procedures: proceduresOn(g.kind, g.name, text, a.procedures) });
     }
-    if (entries.length) await writeFile(join(out, `${a.id}.json`), JSON.stringify(entries));
+    if (entries.length) await writeFile(safeAirportJsonPath(out, a.id), JSON.stringify(entries));
     const none = entries.filter((e) => !e.procedures.length).map((e) => e.name), missing = noChart(entries, a.procedures);
     if (none.length) console.log(`charts with no procedure: ${a.id} ${none.join(", ")}`);
     if (missing.length) console.log(`procedures with no chart: ${a.id} ${missing.join(", ")}`);
@@ -937,7 +934,7 @@ async function mapPlates(airports: Airport[], { base, meta }: Dtpp) {
       entries = chartPages(block, `${PLATES_SITE}/${cycle}`, a.procedures);
       hosted++;
     }
-    if (entries.length) await writeFile(join(out, `${a.id}.json`), JSON.stringify(entries));
+    if (entries.length) await writeFile(safeAirportJsonPath(out, a.id), JSON.stringify(entries));
     lost.push(...noChart(entries, a.procedures).map((p) => `${a.id} ${p}`));
     const pdf = block && diagramLink(block, base);
     if (r?.airport.diagram) a.diagram = { ...r.airport.diagram, url: `../../data/${r.name}/${r.airport.diagram.url}` };
