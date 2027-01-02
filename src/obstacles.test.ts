@@ -71,3 +71,23 @@ test("W3: obstacleBoundingSphere encloses all 22,648 USA obstacles and spatial p
   const closer = two.pickRay([0, 0.5, 5], [0, 0, -1], 1, 1);
   assert.equal(closer, nearObs);
 });
+
+test("pickRay intersects obstacles from cameras well outside the dataset extent (e.g. Hawaii high-altitude zoom)", () => {
+  const tower: Obstacle = { lat: 21.318681, lon: -157.922428, agl: 620, amsl: 633 };
+  const spot: ObstacleSpot = { obstacle: tower, x: 10, z: -20, baseY: 0, topY: 0.25 };
+  const index = createObstacleIndex([spot]);
+
+  // Straight-down ray from 1,500 map units above (far beyond old (spanX + spanZ) * 2 + 200 limit).
+  const hitDown = index.pickRay([10, 1500, -20], [0, -1, 0], 4, 2);
+  assert.equal(hitDown, tower);
+
+  // Angled ray from 1,500 map units above and 800 units away aimed directly at the obstacle midpoint.
+  const midY = 0.125 * 4;
+  const origin: [number, number, number] = [10 + 800, midY + 1500, -20];
+  const dir: [number, number, number] = [-800, -1500, 0];
+  const hitAngled = index.pickRay(origin, dir, 4, 2);
+  assert.equal(hitAngled, tower);
+
+  // Zero-length direction vector must be rejected cleanly.
+  assert.equal(index.pickRay([10, midY, -20], [0, 0, 0], 4, 2), null);
+});

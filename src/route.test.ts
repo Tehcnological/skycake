@@ -649,6 +649,66 @@ test("L5: exiting and re-entering an airspace emits two separate crossings inste
   assert.ok(moaVisits[0].exitNm < moaVisits[1].entryNm - 1, "first MOA exit must precede second entry with a gap");
 });
 
+test("sampleRouteCrossings passes terrain sampler callback to classAt for AGL airspace ceilings", () => {
+  const aglArea: AirspaceFile = {
+    edition: "test",
+    bounds: { s: 32, n: 35, w: -113, e: -110 },
+    ground: 0,
+    charts: { sectional: "sectional.webp" },
+    dem: { url: "dem.bin", nx: 2, ny: 2 },
+    airports: [],
+    airways: [],
+    waypoints: [],
+    areas: [
+      {
+        id: "high-elev-class-d",
+        kind: "D",
+        name: "HIGH PLATEAU CLASS D",
+        floor: 0,
+        floorRef: "SFC",
+        ceiling: 2500,
+        ceilRef: "AGL",
+        ceilAgl: 2500,
+        rings: [
+          [
+            [33.0, -112.0],
+            [33.0, -111.8],
+            [33.2, -111.8],
+            [33.2, -112.0],
+          ],
+        ],
+      },
+    ],
+  };
+
+  const plan: RoutePlan = {
+    points: [
+      { name: "W1", lat: 33.1, lon: -112.1, kind: "custom" },
+      { name: "E1", lat: 33.1, lon: -111.7, kind: "custom" },
+    ],
+    rules: "vfr",
+    cruiseFt: 6000,
+    tasKt: 110,
+    windDirDeg: 0,
+    windKt: 0,
+    gph: 8,
+  };
+
+  // Terrain sampler returns 5,000 ft MSL while data.ground === 0:
+  // Class D spans 5,000 to 7,500 ft MSL, so a 6,000 ft MSL route MUST detect the Class D crossing.
+  const { crossings } = sampleRouteCrossings(plan, aglArea, () => 5000, { stepNm: 0.5 });
+  const classD = crossings.find((c) => c.id === "high-elev-class-d");
+  assert.ok(classD, `expected Class D crossing at 6,000 ft MSL over 5,000 ft terrain, got ${JSON.stringify(crossings)}`);
+  assert.equal(classD.kind, "D");
+  assert.equal(classD.floorFt, 5000);
+  assert.equal(classD.ceilingFt, 7500);
+  assert.equal(classD.requirements.radio, true);
+
+  // Without terrain sampler (falls back to data.ground === 0), Class D ceiling is 2,500 ft MSL, so 6,000 ft is above it.
+  const withoutGrid = sampleRouteCrossings(plan, aglArea, null, { stepNm: 0.5 });
+  assert.equal(withoutGrid.crossings.some((c) => c.id === "high-elev-class-d"), false);
+});
+
 test("L6: encodeRouteParam truncates multi-byte UTF-8 names to stay within MAX_ENCODED_LEN and round-trip cleanly", () => {
   const multiByteName = "\u3042".repeat(64); // 64 three-byte UTF-8 characters (192 UTF-8 bytes raw)
   const plan: RoutePlan = {
@@ -1003,6 +1063,82 @@ test("joinRouteProcedures attaches SID/STAR/IAP preserving published altitudes, 
   const mismatch = joinRouteProcedures(basePlan, { sid: iap });
   assert.equal(mismatch.procedures.sid, null);
   assert.ok(mismatch.notes.some((n) => /expected type SID, got IAP/i.test(n)));
+});
+
+test("joinRouteProcedures selects a single connected transition branch instead of concatenating mutually exclusive branches (KPHX EAGUL6)", () => {
+  const phx = loadArea("phoenix");
+  const kphxProcs = JSON.parse(fs.readFileSync("data/phoenix/procedures/KPHX.json", "utf8")) as Procedure[];
+  const eagul6 = kphxProcs.find((p) => p.type === "STAR" && p.name === "EAGUL6")!;
+  const ils25l = kphxProcs.find((p) => p.type === "IAP" && p.name === "ILS RWY 25L")!;
+  const rnav07l = kphxProcs.find((p) => p.type === "IAP" && p.name === "RNAV (GPS) Y RWY 07L")!;
+  const broak1 = kphxProcs.find((p) => p.type === "SID" && p.name === "BROAK1")!;
+  assert.ok(eagul6 && ils25l && rnav07l && broak1);
+
+  const kphx = resolvePoint("KPHX", phx)!;
+  const ktus = resolvePoint("KTUS", phx)!;
+  const mutuallyExclusiveTermini = ["OBASE", "GIPSE", "ZAMEX", "JAGAL"];
+
+  // 1. EAGUL6 alone (no IAP, no explicit transition): must pick ONE primary connected branch, never concatenate branches.
+  const starOnly = joinRouteProcedures(
+    { points: [ktus, kphx], rules: "ifr", cruiseFt: 11000, tasKt: 130, windDirDeg: 0, windKt: 0, gph: 10 },
+    { star: eagul6 },
+  );
+  const starOnlyNames = starOnly.points.filter((p) => p.source === "star").map((p) => p.name);
+  const starOnlyTermini = mutuallyExclusiveTermini.filter((n) => starOnlyNames.includes(n));
+  assert.equal(starOnlyTermini.length, 1, `expected exactly one EAGUL6 branch terminus, got ${JSON.stringify(starOnlyNames)}`);
+  assert.ok(starOnlyNames.includes("EAGUL") && starOnlyNames.includes("HOMRR"));
+  // Never mix BOHTX..OBASE branch with VNNOM..GIPSE/ZAMEX/JAGAL branch.
+  assert.ok(!(starOnlyNames.includes("BOHTX") && starOnlyNames.includes("VNNOM")));
+
+  // 2. EAGUL6 with explicit starTransition ("ZAMEX" vs "JAGAL" vs "GIPSE" vs "OBASE"): selects exact connected branch.
+  for (const target of mutuallyExclusiveTermini) {
+    const res = joinRouteProcedures(
+      { points: [ktus, kphx], rules: "ifr", cruiseFt: 11000, tasKt: 130, windDirDeg: 0, windKt: 0, gph: 10 },
+      { star: eagul6, starTransition: target },
+    );
+    const names = res.points.filter((p) => p.source === "star").map((p) => p.name);
+    assert.ok(names.includes(target), `expected transition ${target} in ${JSON.stringify(names)}`);
+    for (const other of mutuallyExclusiveTermini) {
+      if (other !== target) {
+        assert.equal(names.includes(other), false, `branch ${target} must never include mutually exclusive ${other}`);
+      }
+    }
+  }
+
+  // 3. EAGUL6 paired with ILS RWY 25L: automatically selects the GIPSE branch and chains cleanly onto final stopping at MAP (RW25L).
+  const paired = joinRouteProcedures(
+    { points: [ktus, kphx], rules: "ifr", cruiseFt: 11000, tasKt: 130, windDirDeg: 0, windKt: 0, gph: 10 },
+    { star: eagul6, iap: ils25l },
+  );
+  const pairedNames = paired.points.map((p) => p.name);
+  assert.ok(pairedNames.includes("GIPSE"), `expected GIPSE handoff in ${JSON.stringify(pairedNames)}`);
+  assert.equal(pairedNames.includes("ZAMEX"), false);
+  assert.equal(pairedNames.includes("JAGAL"), false);
+  assert.equal(pairedNames.includes("OBASE"), false);
+  assert.equal(pairedNames.includes("POPKE"), false, "IAP missed approach fix must never be enroute");
+  assert.ok(pairedNames.indexOf("GIPSE") < pairedNames.indexOf("SCADE"));
+  assert.ok(pairedNames.indexOf("SCADE") < pairedNames.indexOf("RW25L"));
+
+  // 4. Multi-transition IAP (RNAV (GPS) Y RWY 07L with BXK vs PXR transitions): joining from PXR excludes BXK/AVONA and stops at MAP.
+  const pxr = resolvePoint("PXR", phx)!;
+  const fromPxr = joinRouteProcedures(
+    { points: [pxr, kphx], rules: "ifr", cruiseFt: 7000, tasKt: 120, windDirDeg: 0, windKt: 0, gph: 10 },
+    { iap: rnav07l },
+  );
+  const fromPxrNames = fromPxr.points.map((p) => p.name);
+  assert.ok(fromPxrNames.includes("PXR") && fromPxrNames.includes("UPNIW") && fromPxrNames.includes("RW07L"));
+  assert.equal(fromPxrNames.includes("BXK"), false, "PXR transition must not include BXK branch");
+  assert.equal(fromPxrNames.includes("AVONA"), false, "PXR transition must not include AVONA branch");
+  assert.equal(fromPxrNames.includes("UXCUN"), false, "must stop at MAP before missed approach");
+
+  // 5. Multi-transition SID (BROAK1 with SPRKY vs JUTAK..BARLL runway transitions): never concatenates both branches.
+  const withBroak = joinRouteProcedures(
+    { points: [kphx, ktus], rules: "ifr", cruiseFt: 11000, tasKt: 130, windDirDeg: 0, windKt: 0, gph: 10 },
+    { sid: broak1 },
+  );
+  const broakNames = withBroak.points.filter((p) => p.source === "sid").map((p) => p.name);
+  assert.ok(broakNames.includes("BROAK") && broakNames.includes("FTHLS"));
+  assert.ok(!(broakNames.includes("SPRKY") && broakNames.includes("JUTAK")), `BROAK1 must not mix branches: ${JSON.stringify(broakNames)}`);
 });
 
 test("parsePreferredRoutes filters high-altitude jet routes, resolves radial/distance tokens via geodesicDirect, and reports coverage", () => {

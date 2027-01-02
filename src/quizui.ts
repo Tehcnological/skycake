@@ -18,27 +18,64 @@ const TYPES: QuestionType[] = ["find", "read", "airplane", "procedure"];
 /** Maximum airport procedure files fetched for an unfiltered quiz on large national maps (e.g. USA's 2,889 airports). */
 export const MAX_QUIZ_AIRPORTS = 24;
 
-/** Picks which airport procedure files a quiz should load: honors explicit filters, keeps all airports on regional
- * maps (up to 48), and samples up to `max` distinct airports on large national maps instead of firing thousands of fetches. */
+/** Picks which airport procedure files a quiz should load: honors explicit mode or generator filters, keeps all
+ * airports on regional maps (up to 48), and samples up to the remaining `max` cap on large national maps only when
+ * at least one procedure-capable generator has no airport filter. */
 export function selectQuizAirports(
   data: Pick<AirspaceFile, "airports" | "projection">,
   explicit?: string[],
   rng: () => number = Math.random,
   max = MAX_QUIZ_AIRPORTS,
+  gens?: readonly Generate[],
 ): string[] {
+  const samplePool = (poolInput: string[], count: number): string[] => {
+    if (poolInput.length <= count) return poolInput;
+    // Partial Fisher-Yates shuffle to sample `count` distinct airports without biasing toward the first alphabetical IDs.
+    const pool = [...poolInput];
+    for (let i = 0; i < count; i++) {
+      const j = i + Math.floor(rng() * (pool.length - i));
+      const tmp = pool[i];
+      pool[i] = pool[j];
+      pool[j] = tmp;
+    }
+    return pool.slice(0, count);
+  };
+
+  const cap = data.projection ? max : Math.max(max, 48);
+
+  if (gens !== undefined) {
+    const procGens = gens.filter((g) => (g.generate === "find" || g.generate === "procedure") && !(g.kinds && !g.airports));
+    if (procGens.length === 0) return [];
+    const required: string[] = [];
+    const seen = new Set<string>();
+    const addReq = (id: string) => {
+      if (!seen.has(id)) {
+        seen.add(id);
+        required.push(id);
+      }
+    };
+    let hasUnfiltered = false;
+    for (const g of procGens) {
+      if (g.airports !== undefined) {
+        for (const id of g.airports) addReq(id);
+      } else if (explicit !== undefined) {
+        for (const id of explicit) addReq(id);
+      } else {
+        hasUnfiltered = true;
+      }
+    }
+    if (!hasUnfiltered) return required;
+    const all = data.airports.filter((a) => a.procedures.length > 0).map((a) => a.id);
+    const remainingPool = all.filter((id) => !seen.has(id));
+    if (all.length <= cap) return [...required, ...remainingPool];
+    const remainingCap = Math.max(0, cap - required.length);
+    if (remainingCap === 0) return required;
+    return [...required, ...samplePool(remainingPool, remainingCap)];
+  }
+
   if (explicit !== undefined) return explicit;
   const all = data.airports.filter((a) => a.procedures.length > 0).map((a) => a.id);
-  const cap = data.projection ? max : Math.max(max, 48);
-  if (all.length <= cap) return all;
-  // Partial Fisher-Yates shuffle to sample `cap` distinct airports without biasing toward the first alphabetical IDs.
-  const pool = [...all];
-  for (let i = 0; i < cap; i++) {
-    const j = i + Math.floor(rng() * (pool.length - i));
-    const tmp = pool[i];
-    pool[i] = pool[j];
-    pool[j] = tmp;
-  }
-  return pool.slice(0, cap);
+  return samplePool(all, cap);
 }
 
 /**
@@ -98,10 +135,9 @@ export async function quiz(c: Context, mode: QuizMode, onResult: (r: QuizResult)
   // Generated questions draw from the terrain the view loaded and, when a generator can ask about them, the procedures.
   const filters = { kinds: mode.kinds, airports: mode.airports };
   const gens: Generate[] = mode.quiz === "practice" ? (mode.types ?? TYPES).map((generate) => ({ generate, count: 1, ...filters })) : mode.quiz.items.filter((x): x is Generate => "generate" in x);
-  const wantsProcedures = gens.some((g) => (g.generate === "find" || g.generate === "procedure") && !(g.kinds && !g.airports));
   const rng = Math.random;
-  const ids = selectQuizAirports(data, mode.airports, rng);
-  const procedures = wantsProcedures ? (await Promise.all(ids.map(c.procedures))).flat() : [];
+  const ids = selectQuizAirports(data, mode.airports, rng, MAX_QUIZ_AIRPORTS, gens);
+  const procedures = ids.length ? (await Promise.all(ids.map(c.procedures))).flat() : [];
   if (c.signal?.aborted) {
     unwake();
     plates.destroy();
