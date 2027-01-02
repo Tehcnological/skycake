@@ -703,6 +703,12 @@ export type JoinRouteProceduresInput = {
     sid?: Procedure | null;
     star?: Procedure | null;
     iap?: Procedure | null;
+    /** Optional explicit transition fix name to prefer when selecting among multiple SID branches. */
+    sidTransition?: string | null;
+    /** Optional explicit transition fix name to prefer when selecting among multiple STAR branches. */
+    starTransition?: string | null;
+    /** Optional explicit transition fix name to prefer when selecting among multiple IAP branches. */
+    iapTransition?: string | null;
 };
 export type JoinRouteProceduresOptions = {
     /** Optional airspace dataset for terrain sampling on unconstrained SID illustrative climbs. */

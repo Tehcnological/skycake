@@ -2184,6 +2184,8 @@ export function sampleRouteProfile(
   const samples: RouteProfileSample[] = [];
   const tuples: RouteProfileResult["tuples"] = [];
   const maxGroundByLeg: number[] = legMeta.map(() => -Infinity);
+  const terrainWarnings: TerrainWarningSegment[] = [];
+  let activeWarning: TerrainWarningSegment | null = null;
   let overallMaxGround = -Infinity;
   let minClearanceFt = Infinity;
   let peakAltFt = -Infinity;
@@ -2195,9 +2197,7 @@ export function sampleRouteProfile(
     const steps = Math.max(1, Math.ceil(meta.distNm / stepNm));
 
     for (let s = 0; s <= steps; s++) {
-      // Avoid duplicating interior leg junction points at identical distance.
-      if (i > 0 && s === 0) continue;
-
+      const isSharedJunction = i > 0 && s === 0;
       const frac = s / steps;
       const alongLegNm = meta.distNm * frac;
       const distNm = meta.startDistNm + alongLegNm;
@@ -2217,8 +2217,11 @@ export function sampleRouteProfile(
         lon = unwrapLonNear(dLon, from.lon);
       }
 
-      const gFt = sampleElevation(data, grid, lat, lon);
-      const mgFt = Math.max(gFt, sampleElevation(data, maxSampler, lat, lon));
+      const prevSample = isSharedJunction && samples.length > 0 ? samples[samples.length - 1] : null;
+      const gFt = prevSample ? prevSample.groundFt : sampleElevation(data, grid, lat, lon);
+      const mgFt = prevSample
+        ? prevSample.maxGroundFt
+        : Math.max(gFt, sampleElevation(data, maxSampler, lat, lon));
       if (mgFt > maxGroundByLeg[i]) maxGroundByLeg[i] = mgFt;
       if (mgFt > overallMaxGround) overallMaxGround = mgFt;
 
@@ -2233,6 +2236,36 @@ export function sampleRouteProfile(
       const inArrRamp = endIsAirport && phase === "descent" && distToEndNm <= arrTerminalNm && plannedFt >= gFt;
       const terrainWarning =
         plannedFt < mgFt || (!inDepRamp && !inArrRamp && plannedFt < mgFt + TERRAIN_CLEARANCE_FT);
+
+      // Update per-leg contiguous terrain-warning segments (including shared leg junction vertices).
+      if (terrainWarning) {
+        if (!activeWarning || activeWarning.legIndex !== i) {
+          if (activeWarning) terrainWarnings.push(activeWarning);
+          activeWarning = {
+            legIndex: i,
+            startNm: distNm,
+            endNm: distNm,
+            minClearanceFt: clearanceFt,
+            maxTerrainFt: mgFt,
+            plannedFt,
+            notObstacleCheck: true,
+            note: "",
+          };
+        } else {
+          activeWarning.endNm = distNm;
+          if (clearanceFt < activeWarning.minClearanceFt) {
+            activeWarning.minClearanceFt = clearanceFt;
+            activeWarning.plannedFt = plannedFt;
+          }
+          if (mgFt > activeWarning.maxTerrainFt) activeWarning.maxTerrainFt = mgFt;
+        }
+      } else if (activeWarning) {
+        terrainWarnings.push(activeWarning);
+        activeWarning = null;
+      }
+
+      // Avoid duplicating interior leg junction points at identical distance in plotted series.
+      if (isSharedJunction) continue;
 
       samples.push({
         distNm,
@@ -2251,38 +2284,7 @@ export function sampleRouteProfile(
       tuples.push([distNm, gFt, mgFt, plannedFt, meta.meaFt]);
     }
   }
-
-  // Group contiguous terrain-warning samples into segments.
-  const terrainWarnings: TerrainWarningSegment[] = [];
-  let active: TerrainWarningSegment | null = null;
-  for (const smp of samples) {
-    if (smp.terrainWarning) {
-      if (!active || active.legIndex !== smp.legIndex) {
-        if (active) terrainWarnings.push(active);
-        active = {
-          legIndex: smp.legIndex,
-          startNm: smp.distNm,
-          endNm: smp.distNm,
-          minClearanceFt: smp.clearanceFt,
-          maxTerrainFt: smp.maxGroundFt,
-          plannedFt: smp.plannedFt,
-          notObstacleCheck: true,
-          note: "",
-        };
-      } else {
-        active.endNm = smp.distNm;
-        if (smp.clearanceFt < active.minClearanceFt) {
-          active.minClearanceFt = smp.clearanceFt;
-          active.plannedFt = smp.plannedFt;
-        }
-        if (smp.maxGroundFt > active.maxTerrainFt) active.maxTerrainFt = smp.maxGroundFt;
-      }
-    } else if (active) {
-      terrainWarnings.push(active);
-      active = null;
-    }
-  }
-  if (active) terrainWarnings.push(active);
+  if (activeWarning) terrainWarnings.push(activeWarning);
 
   for (const w of terrainWarnings) {
     const clr = Math.round(w.minClearanceFt);
@@ -3446,6 +3448,12 @@ export type JoinRouteProceduresInput = {
   sid?: Procedure | null;
   star?: Procedure | null;
   iap?: Procedure | null;
+  /** Optional explicit transition fix name to prefer when selecting among multiple SID branches. */
+  sidTransition?: string | null;
+  /** Optional explicit transition fix name to prefer when selecting among multiple STAR branches. */
+  starTransition?: string | null;
+  /** Optional explicit transition fix name to prefer when selecting among multiple IAP branches. */
+  iapTransition?: string | null;
 };
 
 export type JoinRouteProceduresOptions = {
@@ -3547,150 +3555,248 @@ function extractProcedureFixes(proc: Procedure, source: "sid" | "star" | "iap"):
   return out;
 }
 
-const PATH_FIX_SNAP_NM = 0.15;
+type ProcedureBranch = {
+  fixes: Fix[];
+  hasCommon: boolean;
+  hasFinal: boolean;
+  order: number;
+};
 
-function sameFix(a: Pick<Fix, "name" | "lat" | "lon">, b: Pick<Fix, "name" | "lat" | "lon">): boolean {
-  return (
-    a.name.toUpperCase() === b.name.toUpperCase() &&
-    geodesicNm(a.lat, a.lon, b.lat, b.lon) < SAME_FIX_NM
-  );
+type PathNode = {
+  seg: Segment;
+  start: Point;
+  end: Point;
+  fixes: Fix[];
+  endsAtMap: boolean;
+  order: number;
+};
+
+const MAX_BRANCH_CANDIDATES = 64;
+
+function fixIdentityKey(f: Pick<Fix, "name" | "lat" | "lon">): string {
+  return `${f.name.trim().toUpperCase()}|${round5(f.lat)}|${round5(f.lon)}`;
 }
 
-function concatFixChains(first: readonly Fix[], second: readonly Fix[]): Fix[] {
-  const out = [...first];
-  for (const f of second) {
-    if (out.length === 0 || !sameFix(out[out.length - 1], f)) {
-      out.push(f);
+function matchFixAtPoint(pt: Point, seg: Segment, fixes: readonly Fix[]): Fix | null {
+  let best: Fix | null = null;
+  let bestDist = SAME_FIX_NM;
+  for (const f of fixes) {
+    const d = geodesicNm(pt[0], pt[1], f.lat, f.lon);
+    if (d >= SAME_FIX_NM) continue;
+    if (
+      !best ||
+      d < bestDist - 1e-4 ||
+      (Math.abs(d - bestDist) <= 1e-4 && f.seg === seg && best.seg !== seg)
+    ) {
+      best = f;
+      bestDist = d;
     }
   }
-  return out;
+  return best;
 }
 
-function extractPathFixes(path: Path, allFixes: readonly Fix[], stopAtMap: boolean): Fix[] {
-  if (path.seg === "missed" || path.seg === "vectors" || path.pts.length === 0) return [];
+function extractFixesAlongPath(
+  path: Path,
+  fixes: readonly Fix[],
+  stopAtMap: boolean,
+): { fixes: Fix[]; endsAtMap: boolean } {
   const out: Fix[] = [];
-  for (const pt of path.pts) {
-    let best: Fix | null = null;
-    let bestDist = PATH_FIX_SNAP_NM;
-    for (const f of allFixes) {
-      if (f.seg === "missed") continue;
-      if (Math.abs(f.lat - pt[0]) > 0.02) continue;
-      const d = geodesicNm(pt[0], pt[1], f.lat, f.lon);
-      if (d < bestDist) {
-        bestDist = d;
-        best = f;
-      }
-    }
-    if (best) {
-      if (out.length === 0 || !sameFix(out[out.length - 1], best)) {
-        out.push({ ...best });
-        if (stopAtMap && best.role === "MAP") break;
-      }
-    }
-  }
-  return out;
-}
-
-function chainHasFixName(chain: readonly Fix[], nameUpper: string): boolean {
-  return chain.some((f) => f.name.toUpperCase() === nameUpper);
-}
-
-function dedupeBranches(branches: Fix[][]): Fix[][] {
   const seen = new Set<string>();
-  const out: Fix[][] = [];
-  for (const br of branches) {
-    if (br.length === 0) continue;
-    const key = br.map((f) => f.name.toUpperCase()).join("|");
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(br);
+  let endsAtMap = false;
+  for (const pt of path.pts) {
+    const matched = matchFixAtPoint(pt, path.seg, fixes);
+    if (!matched) continue;
+    const key = fixIdentityKey(matched);
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push({ ...matched });
+    }
+    if (stopAtMap && matched.role === "MAP") {
+      endsAtMap = true;
+      break;
+    }
   }
-  return out;
+  return { fixes: out, endsAtMap };
+}
+
+function buildProcedureBranches(proc: Procedure, source: "sid" | "star" | "iap"): ProcedureBranch[] {
+  const validFixes = proc.fixes.filter((f) => !(source === "iap" && f.seg === "missed"));
+  const stopAtMap = source === "iap";
+
+  // Build deduplicated walkable path nodes (excluding missed-approach and synthetic vectors paths).
+  const nodes: PathNode[] = [];
+  const nodeKeys = new Set<string>();
+  for (let i = 0; i < proc.paths.length; i++) {
+    const p = proc.paths[i];
+    if (p.seg === "missed" || p.seg === "vectors" || p.pts.length < 2) continue;
+    const { fixes, endsAtMap } = extractFixesAlongPath(p, validFixes, stopAtMap);
+    const start = p.pts[0];
+    const end = p.pts[p.pts.length - 1];
+    const key = [
+      p.seg,
+      round5(start[0]),
+      round5(start[1]),
+      round5(end[0]),
+      round5(end[1]),
+      fixes.map(fixIdentityKey).join(","),
+    ].join("|");
+    if (nodeKeys.has(key)) continue;
+    nodeKeys.add(key);
+    nodes.push({ seg: p.seg, start, end, fixes, endsAtMap, order: i });
+  }
+
+  const branchMap = new Map<string, ProcedureBranch>();
+  if (nodes.length > 0) {
+    const nextNodes: number[][] = nodes.map(() => []);
+    const hasIncoming: boolean[] = nodes.map(() => false);
+    for (let i = 0; i < nodes.length; i++) {
+      const a = nodes[i];
+      if (stopAtMap && a.endsAtMap) continue;
+      for (let j = 0; j < nodes.length; j++) {
+        if (i === j) continue;
+        const b = nodes[j];
+        if (source === "iap" && a.seg === "final" && b.seg === "transition") continue;
+        if (geodesicNm(a.end[0], a.end[1], b.start[0], b.start[1]) < SAME_FIX_NM) {
+          nextNodes[i].push(j);
+          hasIncoming[j] = true;
+        }
+      }
+    }
+
+    const startIndices = nodes.map((_, i) => i).filter((i) => !hasIncoming[i]);
+    const roots = startIndices.length > 0 ? startIndices : nodes.map((_, i) => i);
+
+    const recordBranch = (fixes: Fix[], hasCommon: boolean, hasFinal: boolean, order: number) => {
+      if (fixes.length === 0) return;
+      const key = fixes.map(fixIdentityKey).join(">");
+      const existing = branchMap.get(key);
+      if (existing) {
+        existing.hasCommon = existing.hasCommon || hasCommon;
+        existing.hasFinal = existing.hasFinal || hasFinal;
+        existing.order = Math.min(existing.order, order);
+      } else if (branchMap.size < MAX_BRANCH_CANDIDATES) {
+        branchMap.set(key, { fixes, hasCommon, hasFinal, order });
+      }
+    };
+
+    const maxDfsSteps = Math.max(2048, nodes.length * MAX_BRANCH_CANDIDATES);
+    let dfsSteps = 0;
+
+    const dfs = (
+      idx: number,
+      visited: Set<number>,
+      accFixes: Fix[],
+      accKeys: Set<string>,
+      hasCommon: boolean,
+      hasFinal: boolean,
+      minOrder: number,
+    ) => {
+      if (branchMap.size >= MAX_BRANCH_CANDIDATES || dfsSteps >= maxDfsSteps) return;
+      dfsSteps++;
+      const node = nodes[idx];
+      const nextFixes = [...accFixes];
+      const nextKeys = new Set(accKeys);
+      let hitMap = false;
+      for (const f of node.fixes) {
+        const k = fixIdentityKey(f);
+        if (!nextKeys.has(k)) {
+          nextKeys.add(k);
+          nextFixes.push({ ...f });
+        }
+        if (stopAtMap && f.role === "MAP") {
+          hitMap = true;
+          break;
+        }
+      }
+      const nextCommon = hasCommon || node.seg === "common";
+      const nextFinal = hasFinal || node.seg === "final";
+      const nextOrder = Math.min(minOrder, node.order);
+
+      visited.add(idx);
+      const neighbors = hitMap ? [] : nextNodes[idx].filter((n) => !visited.has(n));
+      if (neighbors.length === 0) {
+        recordBranch(nextFixes, nextCommon, nextFinal, nextOrder);
+      } else {
+        for (const n of neighbors) {
+          dfs(n, visited, nextFixes, nextKeys, nextCommon, nextFinal, nextOrder);
+        }
+      }
+      visited.delete(idx);
+    };
+
+    for (const root of roots) {
+      dfs(root, new Set<number>(), [], new Set<string>(), false, false, nodes[root].order);
+    }
+  }
+
+  if (branchMap.size > 0) {
+    return [...branchMap.values()].sort((a, b) => a.order - b.order);
+  }
+
+  const fallback = extractProcedureFixes(proc, source);
+  return fallback.length > 0
+    ? [
+        {
+          fixes: fallback,
+          hasCommon: fallback.some((f) => f.seg === "common"),
+          hasFinal: fallback.some((f) => f.seg === "final"),
+          order: 0,
+        },
+      ]
+    : [];
 }
 
 function selectConnectedSidFixes(
   sid: Procedure,
   depAirport: JoinedRoutePoint | null,
   nextEnroute: JoinedRoutePoint | null,
-  transitionName?: string,
+  transitionName: string | null | undefined,
+  notes: string[],
 ): Fix[] {
-  const nonMissedFixes = sid.fixes.filter((f) => f.seg !== "missed");
-  const commonPaths = sid.paths
-    .filter((p) => p.seg === "common")
-    .map((p) => extractPathFixes(p, nonMissedFixes, false))
-    .filter((c) => c.length > 0);
-  const transPaths = dedupeBranches(
-    sid.paths
-      .filter((p) => p.seg === "transition")
-      .map((p) => extractPathFixes(p, nonMissedFixes, false))
-      .filter((c) => c.length > 0),
-  );
-
-  if (commonPaths.length === 0 && transPaths.length === 0) {
-    return extractProcedureFixes(sid, "sid");
-  }
-
-  let common: Fix[] = [];
-  for (const cp of commonPaths) common = concatFixChains(common, cp);
+  let candidates = buildProcedureBranches(sid, "sid");
+  if (candidates.length === 0) return [];
 
   const pref = transitionName?.trim().toUpperCase() || null;
-
-  if (common.length === 0) {
-    // Transition-only SID: pick ONE branch matching explicit transition, nextEnroute, or primary first path.
-    let chosen = transPaths[0];
-    if (pref) {
-      const hit = transPaths.find((b) => chainHasFixName(b, pref));
-      if (hit) chosen = hit;
-    } else if (nextEnroute) {
-      const hit = transPaths.find((b) => b.some((f) => matchesPoint(f, nextEnroute)));
-      if (hit) chosen = hit;
-    }
-    return depAirport ? chosen.filter((f) => !matchesPoint(f, depAirport)) : chosen;
-  }
-
-  const commonStart = common[0];
-  const commonEnd = common[common.length - 1];
-  const runwayBranches: Fix[][] = [];
-  const enrouteBranches: Fix[][] = [];
-  for (const br of transPaths) {
-    if (sameFix(br[br.length - 1], commonStart) && br.length > 1) {
-      runwayBranches.push(br);
-    } else if (sameFix(br[0], commonEnd) && br.length > 1) {
-      enrouteBranches.push(br);
-    }
-  }
-
-  let chosenRunway: Fix[] = [];
-  if (runwayBranches.length > 0) {
-    chosenRunway =
-      (pref ? runwayBranches.find((b) => chainHasFixName(b, pref)) : undefined) ??
-      runwayBranches[0];
-  }
-
-  let chosenEnroute: Fix[] = [];
-  if (enrouteBranches.length > 0) {
-    if (pref) {
-      chosenEnroute = enrouteBranches.find((b) => chainHasFixName(b, pref)) ?? enrouteBranches[0];
-    } else if (nextEnroute) {
-      const exact = enrouteBranches.find((b) => b.some((f) => matchesPoint(f, nextEnroute)));
-      if (exact) {
-        chosenEnroute = exact;
-      } else {
-        // Pick enroute branch whose exit fix is nearest to the next enroute waypoint.
-        chosenEnroute = enrouteBranches.reduce((best, cur) => {
-          const dBest = geodesicNm(best[best.length - 1].lat, best[best.length - 1].lon, nextEnroute.lat, nextEnroute.lon);
-          const dCur = geodesicNm(cur[cur.length - 1].lat, cur[cur.length - 1].lon, nextEnroute.lat, nextEnroute.lon);
-          return dCur < dBest ? cur : best;
-        });
-      }
+  if (pref) {
+    const txMatches = candidates.filter((b) => b.fixes.some((f) => f.name.trim().toUpperCase() === pref));
+    if (txMatches.length > 0) {
+      candidates = txMatches;
     } else {
-      chosenEnroute = enrouteBranches[0];
+      notes.push(
+        `${sid.type} ${sid.name} has no connected branch containing transition "${pref}"; using primary branch.`,
+      );
     }
   }
 
-  let chain = chosenRunway.length > 0 ? concatFixChains(chosenRunway, common) : [...common];
-  if (chosenEnroute.length > 0) chain = concatFixChains(chain, chosenEnroute);
-  return depAirport ? chain.filter((f) => !matchesPoint(f, depAirport)) : chain;
+  let matchedRouteJoin = false;
+  if (nextEnroute && candidates.length > 1) {
+    const exact = candidates.filter((b) => b.fixes.some((f) => matchesPoint(f, nextEnroute)));
+    if (exact.length > 0) {
+      candidates = exact;
+      matchedRouteJoin = true;
+    }
+  }
+
+  if (candidates.length > 1) {
+    const withCommon = candidates.filter((b) => b.hasCommon);
+    if (withCommon.length > 0) candidates = withCommon;
+  }
+
+  if (candidates.length > 1 && nextEnroute && !matchedRouteJoin) {
+    const distOf = (b: ProcedureBranch) => {
+      const edge = b.fixes[b.fixes.length - 1];
+      return geodesicNm(edge.lat, edge.lon, nextEnroute.lat, nextEnroute.lon);
+    };
+    let bestDist = Infinity;
+    for (const b of candidates) {
+      const d = distOf(b);
+      if (d < bestDist) bestDist = d;
+    }
+    candidates = candidates.filter((b) => distOf(b) <= bestDist + 0.1);
+  }
+
+  const chosen = candidates[0].fixes.map((f) => ({ ...f }));
+  return depAirport ? chosen.filter((f) => !matchesPoint(f, depAirport)) : chosen;
 }
 
 function selectConnectedStarFixes(
@@ -3698,100 +3804,69 @@ function selectConnectedStarFixes(
   prevPoint: JoinedRoutePoint | null,
   destAirport: JoinedRoutePoint | null,
   iap: Procedure | null,
-  transitionName?: string,
+  transitionName: string | null | undefined,
+  notes: string[],
 ): Fix[] {
-  const nonMissedFixes = star.fixes.filter((f) => f.seg !== "missed");
-  const commonPaths = star.paths
-    .filter((p) => p.seg === "common")
-    .map((p) => extractPathFixes(p, nonMissedFixes, false))
-    .filter((c) => c.length > 0);
-  const transPaths = dedupeBranches(
-    star.paths
-      .filter((p) => p.seg === "transition")
-      .map((p) => extractPathFixes(p, nonMissedFixes, false))
-      .filter((c) => c.length > 0),
-  );
-
-  if (commonPaths.length === 0 && transPaths.length === 0) {
-    return extractProcedureFixes(star, "star");
-  }
-
-  let common: Fix[] = [];
-  for (const cp of commonPaths) common = concatFixChains(common, cp);
+  let candidates = buildProcedureBranches(star, "star");
+  if (candidates.length === 0) return [];
 
   const pref = transitionName?.trim().toUpperCase() || null;
-
-  if (common.length === 0) {
-    let chosen = transPaths[0];
-    if (pref) {
-      const hit = transPaths.find((b) => chainHasFixName(b, pref));
-      if (hit) chosen = hit;
-    } else if (prevPoint) {
-      const hit = transPaths.find((b) => b.some((f) => matchesPoint(f, prevPoint)));
-      if (hit) chosen = hit;
-    }
-    return destAirport ? chosen.filter((f) => !matchesPoint(f, destAirport)) : chosen;
-  }
-
-  const commonStart = common[0];
-  const commonEnd = common[common.length - 1];
-  const entryBranches: Fix[][] = [];
-  const exitBranches: Fix[][] = [];
-  for (const br of transPaths) {
-    if (sameFix(br[br.length - 1], commonStart) && br.length > 1) {
-      entryBranches.push(br);
-    } else if (sameFix(br[0], commonEnd) && br.length > 1) {
-      exitBranches.push(br);
-    }
-  }
-
-  // Pick at most ONE entry (enroute) transition branch.
-  let chosenEntry: Fix[] = [];
-  if (entryBranches.length > 0) {
-    if (pref && entryBranches.some((b) => chainHasFixName(b, pref))) {
-      chosenEntry = entryBranches.find((b) => chainHasFixName(b, pref))!;
-    } else if (prevPoint) {
-      const exactEntry = entryBranches.find((b) => b.some((f) => matchesPoint(f, prevPoint)));
-      const joinsCommonDirectly = common.some((f) => matchesPoint(f, prevPoint));
-      if (exactEntry) {
-        chosenEntry = exactEntry;
-      } else if (!joinsCommonDirectly) {
-        const dCommon = geodesicNm(prevPoint.lat, prevPoint.lon, commonStart.lat, commonStart.lon);
-        const bestEntry = entryBranches.reduce((best, cur) => {
-          const dBest = geodesicNm(prevPoint.lat, prevPoint.lon, best[0].lat, best[0].lon);
-          const dCur = geodesicNm(prevPoint.lat, prevPoint.lon, cur[0].lat, cur[0].lon);
-          return dCur < dBest ? cur : best;
-        });
-        const dBest = geodesicNm(prevPoint.lat, prevPoint.lon, bestEntry[0].lat, bestEntry[0].lon);
-        if (dBest < dCommon) chosenEntry = bestEntry;
-      }
+  if (pref) {
+    const txMatches = candidates.filter((b) => b.fixes.some((f) => f.name.trim().toUpperCase() === pref));
+    if (txMatches.length > 0) {
+      candidates = txMatches;
     } else {
-      chosenEntry = entryBranches[0];
-    }
-  }
-
-  // Pick at most ONE exit (runway) transition branch.
-  let chosenExit: Fix[] = [];
-  if (exitBranches.length > 0) {
-    if (pref && exitBranches.some((b) => chainHasFixName(b, pref))) {
-      chosenExit = exitBranches.find((b) => chainHasFixName(b, pref))!;
-    } else if (iap) {
-      // If an IAP is also being joined, prefer the STAR exit branch whose fixes connect to the IAP!
-      const iapActiveFixes = extractProcedureFixes(iap, "iap");
-      const matchingExit = exitBranches.find((br) =>
-        iapActiveFixes.some((f) => matchesPoint(br[br.length - 1], f)),
-      ) ?? exitBranches.find((br) =>
-        br.some((bf) => iapActiveFixes.some((f) => matchesPoint(bf, f))),
+      notes.push(
+        `${star.type} ${star.name} has no connected branch containing transition "${pref}"; using primary branch.`,
       );
-      chosenExit = matchingExit ?? exitBranches[0];
-    } else {
-      chosenExit = exitBranches[0];
     }
   }
 
-  let chain = chosenEntry.length > 0 ? concatFixChains(chosenEntry, common) : [...common];
-  if (chosenExit.length > 0) chain = concatFixChains(chain, chosenExit);
-  return destAirport ? chain.filter((f) => !matchesPoint(f, destAirport)) : chain;
+  let matchedRouteJoin = false;
+  if (prevPoint && candidates.length > 1) {
+    const exact = candidates.filter((b) => b.fixes.some((f) => matchesPoint(f, prevPoint)));
+    if (exact.length > 0) {
+      candidates = exact;
+      matchedRouteJoin = true;
+    }
+  }
+
+  if (iap && candidates.length > 1) {
+    const iapActiveFixes = extractProcedureFixes(iap, "iap");
+    const terminusMatch = candidates.filter((b) => {
+      const last = b.fixes[b.fixes.length - 1];
+      return iapActiveFixes.some((f) => matchesPoint(last, f));
+    });
+    if (terminusMatch.length > 0) {
+      candidates = terminusMatch;
+    } else {
+      const anyMatch = candidates.filter((b) =>
+        b.fixes.some((bf) => iapActiveFixes.some((f) => matchesPoint(bf, f))),
+      );
+      if (anyMatch.length > 0) candidates = anyMatch;
+    }
+  }
+
+  if (candidates.length > 1) {
+    const withCommon = candidates.filter((b) => b.hasCommon);
+    if (withCommon.length > 0) candidates = withCommon;
+  }
+
+  if (candidates.length > 1 && prevPoint && !matchedRouteJoin) {
+    const distOf = (b: ProcedureBranch) => {
+      const edge = b.fixes[0];
+      return geodesicNm(edge.lat, edge.lon, prevPoint.lat, prevPoint.lon);
+    };
+    let bestDist = Infinity;
+    for (const b of candidates) {
+      const d = distOf(b);
+      if (d < bestDist) bestDist = d;
+    }
+    candidates = candidates.filter((b) => distOf(b) <= bestDist + 0.1);
+  }
+
+  const chosen = candidates[0].fixes.map((f) => ({ ...f }));
+  return destAirport ? chosen.filter((f) => !matchesPoint(f, destAirport)) : chosen;
 }
 
 /**
@@ -3805,37 +3880,14 @@ function selectConnectedStarFixes(
 function selectConnectedIapChain(
   iap: Procedure,
   prevPoint: JoinedRoutePoint | null,
-  transitionName?: string,
+  transitionName: string | null | undefined,
+  notes: string[],
 ): { chain: JoinedRoutePoint[]; matchedPrev: boolean; joinFix: string | null } {
-  const nonMissedFixes = iap.fixes.filter((f) => f.seg !== "missed");
-  const finalPaths = iap.paths
-    .filter((p) => p.seg === "final")
-    .map((p) => extractPathFixes(p, nonMissedFixes, true))
-    .filter((c) => c.length > 0);
-  const transPaths = dedupeBranches(
-    iap.paths
-      .filter((p) => p.seg === "transition")
-      .map((p) => extractPathFixes(p, nonMissedFixes, true))
-      .filter((c) => c.length > 0),
-  );
+  let branches = buildProcedureBranches(iap, "iap");
+  const withFinal = branches.filter((b) => b.hasFinal);
+  if (withFinal.length > 0) branches = withFinal;
 
-  let finalChain: Fix[] = [];
-  for (const fp of finalPaths) finalChain = concatFixChains(finalChain, fp);
-  const mapIdx = finalChain.findIndex((f) => f.role === "MAP");
-  if (mapIdx >= 0) finalChain = finalChain.slice(0, mapIdx + 1);
-
-  const candidateChains: Fix[][] = [];
-  if (transPaths.length > 0) {
-    for (const tp of transPaths) {
-      let full = finalChain.length > 0 ? concatFixChains(tp, finalChain) : [...tp];
-      const m = full.findIndex((f) => f.role === "MAP");
-      if (m >= 0) full = full.slice(0, m + 1);
-      candidateChains.push(full);
-    }
-  }
-  if (finalChain.length > 0) {
-    candidateChains.push(finalChain);
-  }
+  const candidateChains = branches.map((b) => b.fixes).filter((c) => c.length > 0);
 
   // Fallback for synthetic procedures without matching path geometry.
   if (candidateChains.length === 0) {
@@ -3849,13 +3901,16 @@ function selectConnectedIapChain(
   // 1. Explicit transition preference.
   if (pref) {
     for (const br of candidateChains) {
-      const idx = br.findIndex((f) => f.name.toUpperCase() === pref);
+      const idx = br.findIndex((f) => f.name.trim().toUpperCase() === pref);
       if (idx >= 0) {
         const sliced = toJoined(br.slice(idx));
         const matchedPrev = Boolean(prevPoint && matchesPoint(sliced[0], prevPoint));
         return { chain: sliced, matchedPrev, joinFix: sliced[0].name };
       }
     }
+    notes.push(
+      `${iap.type} ${iap.name} has no connected branch containing transition "${pref}"; using primary branch.`,
+    );
   }
 
   // 2. Shared fix match with prevPoint (e.g. STAR exit lands directly on GIPSE, FIXAR, or HAMEK).
@@ -4249,7 +4304,8 @@ export function joinRouteProcedures(
       sid,
       depAirport,
       enroute[0] ?? null,
-      options.sidTransition ?? options.transition,
+      options.sidTransition ?? procs.sidTransition ?? options.transition,
+      notes,
     ).map((f) => fixToJoinedPoint(f, sid!, "sid"));
     if (depAirport) {
       sidFixes = sidFixes.filter((f) => !matchesPoint(f, depAirport!));
@@ -4295,7 +4351,8 @@ export function joinRouteProcedures(
       prevPt,
       destAirport,
       iap,
-      options.starTransition ?? options.transition,
+      options.starTransition ?? procs.starTransition ?? options.transition,
+      notes,
     ).map((f) => fixToJoinedPoint(f, star!, "star"));
     if (destAirport) {
       starFixes = starFixes.filter((f) => !matchesPoint(f, destAirport!));
@@ -4325,7 +4382,8 @@ export function joinRouteProcedures(
     const { chain, matchedPrev, joinFix } = selectConnectedIapChain(
       iap,
       prevPt,
-      options.iapTransition ?? options.transition,
+      options.iapTransition ?? procs.iapTransition ?? options.transition,
+      notes,
     );
     if (matchedPrev && chain.length > 0) {
       joined[joined.length - 1] = chain[0];
