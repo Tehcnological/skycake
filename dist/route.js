@@ -4,7 +4,7 @@
 // Not for navigation.
 import { classAt, groundFt, needs } from "./airclass.js";
 import { areaCeilingText, areaFloorText, areasAt, ceilingFtAt, floorFtAt, groundOf, } from "./airspace.js";
-import { geodesicDirect, geodesicInverse, geodesicNm, unwrapLonNear } from "./geodesic.js";
+import { geodesicDirect, geodesicInverse, geodesicNm, geodesicRayIntersection, unwrapLonNear, } from "./geodesic.js";
 const RAD = Math.PI / 180;
 const DEG = 180 / Math.PI;
 /** Maximum waypoints accepted in a route link or plan to bound untrusted input. */
@@ -18,7 +18,7 @@ export const DEFAULT_DESCENT_FT_PER_NM = 300;
 /** Default horizontal sampling interval along geodesic legs in NM. */
 export const DEFAULT_SAMPLE_STEP_NM = 0.5;
 /** Maximum total interpolated samples across a route to bound CPU work on long multi-point routes. */
-export const MAX_ROUTE_SAMPLES = 2000;
+export const MAX_ROUTE_SAMPLES = 4000;
 export const TERRAIN_DISCLAIMER = "Terrain clearance check uses elevation grid only; it is not an obstacle check.";
 /** Special use and special-rule airspace kinds checked directly alongside classAt(). */
 export const SPECIAL_CROSSING_KINDS = [
@@ -657,7 +657,9 @@ export function sampleRouteProfile(plan, data, grid, options = {}) {
         });
         totalNm += nm;
     }
-    const stepNm = Math.max(requestedStepNm, totalNm / MAX_ROUTE_SAMPLES);
+    const widenedStepNm = totalNm > 0 ? totalNm / MAX_ROUTE_SAMPLES : requestedStepNm;
+    const stepWidened = widenedStepNm > requestedStepNm + 1e-12;
+    const stepNm = stepWidened ? widenedStepNm : requestedStepNm;
     const startPt = plan.points[0];
     const endPt = plan.points[plan.points.length - 1];
     const startIsAirport = includeClimbDescent && startPt?.kind === "airport";
@@ -802,6 +804,8 @@ export function sampleRouteProfile(plan, data, grid, options = {}) {
         disclaimer: TERRAIN_DISCLAIMER,
         climbFtPerNm,
         descentFtPerNm,
+        sampleStepNm: stepNm,
+        stepWidened,
     };
 }
 function mergeRequirements(a, b) {
@@ -825,13 +829,21 @@ export function sampleRouteCrossings(plan, data, grid, options = {}) {
     const intGrid = grid instanceof Int16Array ? grid : null;
     const crossings = [];
     const activeById = new Map();
-    const record = (id, kind, name, isSpecialUse, floorText, ceilingText, distNm, legIndex, sampleIdx, req) => {
+    const record = (id, kind, name, isSpecialUse, floorText, ceilingText, distNm, legIndex, sampleIdx, req, floorFt, ceilingFt) => {
         const existing = activeById.get(id);
         if (existing && sampleIdx - existing.lastIdx <= 1) {
             existing.entry.exitNm = Math.max(existing.entry.exitNm, distNm);
             if (!existing.entry.legs.includes(legIndex))
                 existing.entry.legs.push(legIndex);
             existing.entry.requirements = mergeRequirements(existing.entry.requirements, req);
+            if (floorFt !== undefined) {
+                existing.entry.floorFt =
+                    existing.entry.floorFt !== undefined ? Math.min(existing.entry.floorFt, floorFt) : floorFt;
+            }
+            if (ceilingFt !== undefined) {
+                existing.entry.ceilingFt =
+                    existing.entry.ceilingFt !== undefined ? Math.max(existing.entry.ceilingFt, ceilingFt) : ceilingFt;
+            }
             existing.lastIdx = sampleIdx;
         }
         else {
@@ -842,6 +854,8 @@ export function sampleRouteCrossings(plan, data, grid, options = {}) {
                 isSpecialUse,
                 floorText,
                 ceilingText,
+                ...(floorFt !== undefined ? { floorFt } : {}),
+                ...(ceilingFt !== undefined ? { ceilingFt } : {}),
                 entryNm: distNm,
                 exitNm: distNm,
                 legs: [legIndex],
@@ -857,13 +871,15 @@ export function sampleRouteCrossings(plan, data, grid, options = {}) {
         const cls = classAt(data, intGrid, smp.lat, qLon, smp.plannedFt);
         const req = needs(cls, smp.plannedFt);
         if (cls.kind === "A") {
-            record("class-a", "CLASS_A", "Class A", false, "18,000", "FL600", smp.distNm, smp.legIndex, sampleIdx, req);
+            record("class-a", "CLASS_A", "Class A", false, "18,000", "FL600", smp.distNm, smp.legIndex, sampleIdx, req, 18000, 60000);
         }
         else if (cls.area) {
             const area = areaById.get(cls.area);
             if (area) {
                 const gRef = groundOf(area, data);
-                record(area.id, area.kind, area.name, false, areaFloorText(area, gRef), areaCeilingText(area, gRef), smp.distNm, smp.legIndex, sampleIdx, req);
+                const lo = floorFtAt(area, smp.groundFt, gRef);
+                const hi = ceilingFtAt(area, smp.groundFt);
+                record(area.id, area.kind, area.name, false, areaFloorText(area, gRef), areaCeilingText(area, gRef), smp.distNm, smp.legIndex, sampleIdx, req, lo, hi);
             }
         }
         for (const area of areasAt(data, smp.lat, qLon)) {
@@ -873,11 +889,16 @@ export function sampleRouteCrossings(plan, data, grid, options = {}) {
             const lo = floorFtAt(area, smp.groundFt, gRef);
             const hi = ceilingFtAt(area, smp.groundFt);
             if (lo <= smp.plannedFt && smp.plannedFt < hi) {
-                record(area.id, area.kind, area.name, true, areaFloorText(area, gRef), areaCeilingText(area, gRef), smp.distNm, smp.legIndex, sampleIdx, req);
+                record(area.id, area.kind, area.name, true, areaFloorText(area, gRef), areaCeilingText(area, gRef), smp.distNm, smp.legIndex, sampleIdx, req, lo, hi);
             }
         }
     }
-    return { crossings, profile };
+    return {
+        crossings,
+        profile,
+        sampleStepNm: profile.sampleStepNm,
+        stepWidened: profile.stepWidened,
+    };
 }
 // --- Untrusted URL parameter serialization (`?route=...`) ---
 const MAX_ENCODED_LEN = 8192;
@@ -894,7 +915,7 @@ const CODE_TO_KIND = {
 const utf8Encoder = new TextEncoder();
 /** Truncate text at whole Unicode code points so both UTF-16 length and JSON-escaped UTF-8 bytes stay within budget. */
 function truncateUtf8Json(text, maxChars, maxJsonUtf8Bytes) {
-    const stripped = text.replace(/[\u0000-\u001f\u007f]/g, "");
+    const stripped = text.replace(/[\u0000-\u001f\u007f]/g, "").trim();
     let out = "";
     let bytes = 0;
     for (const ch of stripped) {
@@ -906,7 +927,7 @@ function truncateUtf8Json(text, maxChars, maxJsonUtf8Bytes) {
         out += ch;
         bytes += chBytes;
     }
-    return out;
+    return out.trim();
 }
 function toBase64Url(text) {
     const bytes = utf8Encoder.encode(text);
@@ -942,8 +963,12 @@ function cleanText(v, maxLen) {
  */
 export function encodeRouteParam(plan) {
     const pts = plan.points.slice(0, MAX_ROUTE_POINTS).map((p) => {
-        const cleanName = truncateUtf8Json(p.name, 64, 64);
         const cleanId = typeof p.id === "string" ? truncateUtf8Json(p.id, 16, 16) : "";
+        const fallbackName = cleanId ||
+            (Number.isFinite(p.lat) && Number.isFinite(p.lon)
+                ? `${round5(p.lat).toFixed(3)},${round5(p.lon).toFixed(3)}`
+                : "WPT");
+        const cleanName = (typeof p.name === "string" ? truncateUtf8Json(p.name, 64, 64) : "") || fallbackName;
         const tuple = [
             KIND_TO_CODE[p.kind],
             round5(p.lat),
@@ -1093,4 +1118,929 @@ export function decodeRouteParam(param) {
     catch {
         return null;
     }
+}
+/**
+ * Build one pure walkthrough step descriptor per leg with WGS84 geodesic 3D flightLine (ready for fly.ts),
+ * leg heading/distance/time/fuel, entered airspace list, terrain warning flag, and framing bounds.
+ */
+export function buildRouteWalkthroughSteps(plan, data, grid, maxGrid, options = {}) {
+    if (plan.points.length < 2)
+        return [];
+    const { crossings, profile } = sampleRouteCrossings(plan, data, grid, {
+        ...options,
+        ...(maxGrid !== undefined ? { maxGrid } : {}),
+    });
+    const planned = planRoute(plan, {
+        data,
+        maxGroundByLeg: profile.maxGroundByLeg,
+        airwayMeaByLeg: options.airwayMeaByLeg,
+        airwayNameByLeg: options.airwayNameByLeg,
+    });
+    const samplesByLeg = planned.legs.map(() => []);
+    for (const smp of profile.samples) {
+        if (smp.legIndex >= 0 && smp.legIndex < samplesByLeg.length) {
+            samplesByLeg[smp.legIndex].push(smp);
+        }
+    }
+    const warningLegs = new Set();
+    for (const w of profile.terrainWarnings)
+        warningLegs.add(w.legIndex);
+    const steps = [];
+    for (const leg of planned.legs) {
+        const legSamples = samplesByLeg[leg.index];
+        const prevLegSamples = leg.index > 0 ? samplesByLeg[leg.index - 1] : null;
+        const rawPts = [];
+        if (leg.index > 0 && prevLegSamples && prevLegSamples.length > 0) {
+            const junction = prevLegSamples[prevLegSamples.length - 1];
+            rawPts.push([round5(junction.lat), round5(junction.lon), Math.round(junction.plannedFt)]);
+        }
+        for (const smp of legSamples) {
+            const prevLon = rawPts.length > 0 ? rawPts[rawPts.length - 1][1] : leg.from.lon;
+            const uLon = unwrapLonNear(smp.lon, prevLon);
+            rawPts.push([round5(smp.lat), round5(uLon), Math.round(smp.plannedFt)]);
+        }
+        if (rawPts.length === 0) {
+            const endLon = unwrapLonNear(leg.to.lon, leg.from.lon);
+            rawPts.push([round5(leg.from.lat), round5(leg.from.lon), Math.round(leg.altitudeFt)]);
+            rawPts.push([round5(leg.to.lat), round5(endLon), Math.round(leg.altitudeFt)]);
+        }
+        else if (rawPts.length === 1) {
+            const endLon = unwrapLonNear(leg.to.lon, rawPts[0][1]);
+            rawPts.push([round5(leg.to.lat), round5(endLon), Math.round(leg.altitudeFt)]);
+        }
+        // Remove consecutive duplicate vertices while preserving at least start and end.
+        const flightLine = [rawPts[0]];
+        for (let k = 1; k < rawPts.length; k++) {
+            const prev = flightLine[flightLine.length - 1];
+            const cur = rawPts[k];
+            if (k === rawPts.length - 1 ||
+                Math.abs(cur[0] - prev[0]) > 1e-6 ||
+                Math.abs(cur[1] - prev[1]) > 1e-6 ||
+                cur[2] !== prev[2]) {
+                flightLine.push(cur);
+            }
+        }
+        let minLat = Infinity;
+        let maxLat = -Infinity;
+        let minLon = Infinity;
+        let maxLon = -Infinity;
+        for (const [la, lo] of flightLine) {
+            if (la < minLat)
+                minLat = la;
+            if (la > maxLat)
+                maxLat = la;
+            if (lo < minLon)
+                minLon = lo;
+            if (lo > maxLon)
+                maxLon = lo;
+        }
+        const padLat = Math.max(0.05, (maxLat - minLat) * 0.15);
+        const padLon = Math.max(0.05, (maxLon - minLon) * 0.15);
+        const bounds = [
+            round5(Math.max(-90, minLat - padLat)),
+            round5(minLon - padLon),
+            round5(Math.min(90, maxLat + padLat)),
+            round5(maxLon + padLon),
+        ];
+        const airspaceEntered = crossings.filter((c) => c.legs.includes(leg.index));
+        steps.push({
+            index: leg.index,
+            from: leg.from,
+            to: leg.to,
+            fromName: leg.from.name,
+            toName: leg.to.name,
+            headingDeg: leg.headingDeg,
+            headingRef: leg.headingRef,
+            distNm: leg.distanceNm,
+            timeMin: leg.minutes,
+            fuelGal: leg.fuelGal,
+            plannedFt: leg.altitudeFt,
+            airspaceEntered,
+            terrainWarning: warningLegs.has(leg.index),
+            flightLine,
+            bounds,
+            notObstacleCheck: true,
+        });
+    }
+    return steps;
+}
+function niceStep(span, targetTicks, steps) {
+    if (!(span > 0))
+        return steps[0];
+    const raw = span / Math.max(1, targetTicks);
+    for (const s of steps) {
+        if (s >= raw)
+            return s;
+    }
+    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    for (const mult of [1, 2, 5, 10]) {
+        if (mult * mag >= raw)
+            return mult * mag;
+    }
+    return Math.ceil(raw);
+}
+function parseAltText(text, refGroundFt, fallbackFt) {
+    const t = text.trim().toUpperCase();
+    if (!t)
+        return fallbackFt;
+    if (t === "SFC" || t === "GND")
+        return refGroundFt;
+    if (t === "UNL")
+        return fallbackFt;
+    const fl = t.match(/^FL\s*(\d+)$/);
+    if (fl)
+        return Number(fl[1]) * 100;
+    const agl = t.match(/^([\d,]+)\s*AGL$/);
+    if (agl)
+        return refGroundFt + Number(agl[1].replace(/,/g, ""));
+    const num = t.match(/^(-?[\d,]+)(?:\s*(?:FT|MSL))?$/);
+    if (num)
+        return Number(num[1].replace(/,/g, ""));
+    return fallbackFt;
+}
+function polylineString(pts) {
+    return pts.map(([x, y]) => `${x},${y}`).join(" ");
+}
+/**
+ * Pure SVG-coordinate projector for the vertical route profile tab.
+ * Converts terrain/planned samples, MEAs, low-clearance warnings, and airspace crossings into
+ * deterministic pixel coordinates and tick marks within the given viewport.
+ */
+export function buildRouteProfileGeometry(profile, crossings, viewport) {
+    const width = Math.max(1, Number.isFinite(viewport.width) ? viewport.width : 1);
+    const height = Math.max(1, Number.isFinite(viewport.height) ? viewport.height : 1);
+    const padLeft = Math.max(0, Number.isFinite(viewport.padLeft) ? viewport.padLeft : 0);
+    const padRight = Math.max(0, Number.isFinite(viewport.padRight) ? viewport.padRight : 0);
+    const padTop = Math.max(0, Number.isFinite(viewport.padTop) ? viewport.padTop : 0);
+    const padBottom = Math.max(0, Number.isFinite(viewport.padBottom) ? viewport.padBottom : 0);
+    const plotX = padLeft;
+    const plotY = padTop;
+    const plotW = Math.max(1, width - padLeft - padRight);
+    const plotH = Math.max(1, height - padTop - padBottom);
+    const plotRight = plotX + plotW;
+    const plotBottom = plotY + plotH;
+    const samples = profile.samples;
+    const totalNm = samples.length > 0 ? samples[samples.length - 1].distNm : 0;
+    let rawMinAlt = 0;
+    let rawMaxAlt = 2000;
+    for (const s of samples) {
+        if (s.groundFt < rawMinAlt)
+            rawMinAlt = s.groundFt;
+        if (s.plannedFt < rawMinAlt)
+            rawMinAlt = s.plannedFt;
+        if (s.groundFt > rawMaxAlt)
+            rawMaxAlt = s.groundFt;
+        if (s.maxGroundFt > rawMaxAlt)
+            rawMaxAlt = s.maxGroundFt;
+        if (s.plannedFt > rawMaxAlt)
+            rawMaxAlt = s.plannedFt;
+        if (s.meaFt !== null && s.meaFt > rawMaxAlt)
+            rawMaxAlt = s.meaFt;
+    }
+    const minAltFt = rawMinAlt < 0 ? Math.floor(rawMinAlt / 1000) * 1000 : 0;
+    const paddedMax = rawMaxAlt + Math.max(1000, (rawMaxAlt - minAltFt) * 0.1);
+    const yStep = niceStep(paddedMax - minAltFt, 5, [500, 1000, 2000, 2500, 5000, 10000]);
+    const maxAltFt = Math.max(minAltFt + yStep * 2, Math.ceil(paddedMax / yStep) * yStep);
+    const xOf = (nmVal) => {
+        if (!(totalNm > 0))
+            return round1(plotX);
+        const clamped = Math.max(0, Math.min(totalNm, nmVal));
+        return round1(plotX + (clamped / totalNm) * plotW);
+    };
+    const yOf = (altFt) => {
+        const clamped = Math.max(minAltFt, Math.min(maxAltFt, altFt));
+        const frac = (clamped - minAltFt) / (maxAltFt - minAltFt || 1);
+        return round1(plotBottom - frac * plotH);
+    };
+    const terrainPoints = [];
+    const maxTerrainPoints = [];
+    const plannedPoints = [];
+    for (const s of samples) {
+        const x = xOf(s.distNm);
+        terrainPoints.push([x, yOf(s.groundFt)]);
+        maxTerrainPoints.push([x, yOf(s.maxGroundFt)]);
+        plannedPoints.push([x, yOf(s.plannedFt)]);
+    }
+    // Merge contiguous samples sharing identical non-null MEA into horizontal segments.
+    const meaSegments = [];
+    let activeMea = null;
+    for (const s of samples) {
+        if (s.meaFt !== null && Number.isFinite(s.meaFt)) {
+            if (activeMea && activeMea.meaFt === s.meaFt) {
+                activeMea.endNm = s.distNm;
+            }
+            else {
+                if (activeMea) {
+                    meaSegments.push({
+                        x1: xOf(activeMea.startNm),
+                        x2: xOf(activeMea.endNm),
+                        y: yOf(activeMea.meaFt),
+                        meaFt: activeMea.meaFt,
+                        startNm: activeMea.startNm,
+                        endNm: activeMea.endNm,
+                    });
+                }
+                activeMea = { meaFt: s.meaFt, startNm: s.distNm, endNm: s.distNm };
+            }
+        }
+        else if (activeMea) {
+            meaSegments.push({
+                x1: xOf(activeMea.startNm),
+                x2: xOf(activeMea.endNm),
+                y: yOf(activeMea.meaFt),
+                meaFt: activeMea.meaFt,
+                startNm: activeMea.startNm,
+                endNm: activeMea.endNm,
+            });
+            activeMea = null;
+        }
+    }
+    if (activeMea) {
+        meaSegments.push({
+            x1: xOf(activeMea.startNm),
+            x2: xOf(activeMea.endNm),
+            y: yOf(activeMea.meaFt),
+            meaFt: activeMea.meaFt,
+            startNm: activeMea.startNm,
+            endNm: activeMea.endNm,
+        });
+    }
+    // Project low terrain clearance warning bands.
+    const lowClearanceBands = profile.terrainWarnings.map((w) => {
+        const x1 = xOf(w.startNm);
+        const x2 = xOf(w.endNm);
+        const bandW = round1(Math.min(plotRight - x1, Math.max(2, x2 - x1)));
+        return {
+            x: x1,
+            y: round1(plotY),
+            width: Math.max(0, bandW),
+            height: round1(plotH),
+            legIndex: w.legIndex,
+            startNm: w.startNm,
+            endNm: w.endNm,
+            minClearanceFt: w.minClearanceFt,
+            maxTerrainFt: w.maxTerrainFt,
+            note: w.note,
+        };
+    });
+    // Helper to estimate local ground at crossing midpoint when floorFt/ceilingFt were omitted.
+    const groundNearNm = (distNm) => {
+        if (!samples.length)
+            return 0;
+        let best = samples[0];
+        let bestDiff = Math.abs(best.distNm - distNm);
+        for (let i = 1; i < samples.length; i++) {
+            const d = Math.abs(samples[i].distNm - distNm);
+            if (d < bestDiff) {
+                best = samples[i];
+                bestDiff = d;
+            }
+        }
+        return best.groundFt;
+    };
+    // Project airspace crossing slabs into plot coordinates.
+    const airspaceSlabs = crossings.map((c) => {
+        const x1 = xOf(c.entryNm);
+        const x2 = xOf(c.exitNm);
+        const slabW = round1(Math.min(plotRight - x1, Math.max(2, x2 - x1)));
+        const midGround = groundNearNm((c.entryNm + c.exitNm) * 0.5);
+        const floorFt = c.floorFt !== undefined && Number.isFinite(c.floorFt)
+            ? c.floorFt
+            : parseAltText(c.floorText, midGround, minAltFt);
+        const ceilingFt = c.ceilingFt !== undefined && Number.isFinite(c.ceilingFt)
+            ? c.ceilingFt
+            : parseAltText(c.ceilingText, midGround, maxAltFt);
+        const yTop = yOf(Math.min(maxAltFt, Math.max(floorFt, ceilingFt)));
+        const yBot = yOf(Math.max(minAltFt, Math.min(floorFt, ceilingFt)));
+        const y = Math.min(yTop, yBot);
+        const slabH = round1(Math.max(1, Math.abs(yBot - yTop)));
+        return {
+            id: c.id,
+            kind: c.kind,
+            name: c.name,
+            isSpecialUse: c.isSpecialUse,
+            x: x1,
+            y,
+            width: Math.max(0, slabW),
+            height: slabH,
+            entryNm: c.entryNm,
+            exitNm: c.exitNm,
+            floorFt,
+            ceilingFt,
+            floorText: c.floorText,
+            ceilingText: c.ceilingText,
+        };
+    });
+    // Deterministic X (distance NM) ticks.
+    const xTicksNm = [];
+    if (totalNm > 0) {
+        const xStep = niceStep(totalNm, 6, [1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000]);
+        for (let v = 0; v <= totalNm + 1e-6; v += xStep) {
+            const val = Math.round(v * 10) / 10;
+            xTicksNm.push({ value: val, pos: xOf(val), label: `${val} NM` });
+        }
+        const lastTick = xTicksNm[xTicksNm.length - 1];
+        if (!lastTick || totalNm - lastTick.value > xStep * 0.25) {
+            const endVal = Math.round(totalNm * 10) / 10;
+            xTicksNm.push({ value: endVal, pos: xOf(totalNm), label: `${endVal} NM` });
+        }
+    }
+    else {
+        xTicksNm.push({ value: 0, pos: round1(plotX), label: "0 NM" });
+    }
+    // Deterministic Y (altitude ft MSL) ticks.
+    const yTicksFt = [];
+    for (let alt = minAltFt; alt <= maxAltFt + 1e-6; alt += yStep) {
+        const label = alt >= 18000 ? `FL${Math.round(alt / 100)}` : `${Math.round(alt).toLocaleString("en-US")} ft`;
+        yTicksFt.push({ value: alt, pos: yOf(alt), label });
+    }
+    return {
+        viewport: { width, height, padLeft, padRight, padTop, padBottom },
+        plot: { x: round1(plotX), y: round1(plotY), width: round1(plotW), height: round1(plotH) },
+        totalNm,
+        minAltFt,
+        maxAltFt,
+        terrainPoints,
+        maxTerrainPoints,
+        plannedPoints,
+        terrainPolyline: polylineString(terrainPoints),
+        maxTerrainPolyline: polylineString(maxTerrainPoints),
+        plannedPolyline: polylineString(plannedPoints),
+        meaSegments,
+        lowClearanceBands,
+        airspaceSlabs,
+        xTicksNm,
+        yTicksFt,
+        notObstacleCheck: true,
+        disclaimer: profile.disclaimer || TERRAIN_DISCLAIMER,
+    };
+}
+const SAME_FIX_NM = 0.25;
+function matchesPoint(a, b) {
+    const aKey = (a.id ?? a.name).trim().toUpperCase();
+    const bKey = (b.id ?? b.name).trim().toUpperCase();
+    if (aKey && bKey && aKey === bKey && geodesicNm(a.lat, a.lon, b.lat, b.lon) < 2)
+        return true;
+    return geodesicNm(a.lat, a.lon, b.lat, b.lon) < SAME_FIX_NM;
+}
+function fixToJoinedPoint(fix, proc, source) {
+    return {
+        id: fix.name,
+        name: fix.name,
+        lat: fix.lat,
+        lon: fix.lon,
+        kind: "waypoint",
+        source,
+        procedureName: proc.name,
+        procedureType: proc.type,
+        publishedAlt: fix.alt,
+        publishedAltFt: fix.alt !== null ? fix.ft : null,
+        publishedSpeed: fix.speed ?? null,
+        role: fix.role,
+        fixKind: fix.kind ?? null,
+        seg: fix.seg,
+    };
+}
+function clonePath(p) {
+    return {
+        ...p,
+        pts: p.pts.map((pt) => [pt[0], pt[1], pt[2]]),
+        ...(p.spans ? { spans: p.spans.map((s) => ({ ...s })) } : {}),
+    };
+}
+function extractProcedureFixes(proc, source) {
+    const out = [];
+    const seen = new Set();
+    for (const f of proc.fixes) {
+        // Keep missed-approach fixes in attached procedure metadata rather than enroute destination list.
+        if (source === "iap" && f.seg === "missed")
+            continue;
+        const key = `${f.name.toUpperCase()}|${round5(f.lat)}|${round5(f.lon)}`;
+        if (seen.has(key))
+            continue;
+        seen.add(key);
+        out.push({ ...f });
+    }
+    return out;
+}
+function isAirportForProcedure(pt, airportId) {
+    if (!pt || pt.kind !== "airport")
+        return false;
+    const target = airportId.trim().toUpperCase();
+    const ptId = (pt.id ?? pt.name).trim().toUpperCase();
+    return ptId === target || (target.length === 4 && target.startsWith("K") && ptId === target.slice(1));
+}
+/**
+ * Pure procedure-join helper attaching published SID, STAR, and/or IAP waypoints and paths onto the
+ * departure and destination ends of a RoutePlan. Strictly preserves published altitudes (`publishedAlt`),
+ * speeds (`publishedSpeed`), path epistemic metadata, and `conditionalLegs` without fabricating altitudes
+ * for unconstrained fixes.
+ */
+export function joinRouteProcedures(plan, procs) {
+    const notes = [];
+    const basePoints = plan.points.map((p) => ({
+        ...p,
+        source: "route",
+        publishedAlt: null,
+        publishedAltFt: null,
+        publishedSpeed: null,
+    }));
+    const attached = { sid: null, star: null, iap: null };
+    const conditionalLegs = [];
+    let sid = procs.sid ?? null;
+    let star = procs.star ?? null;
+    let iap = procs.iap ?? null;
+    if (sid && sid.type !== "SID") {
+        notes.push(`Ignored sid "${sid.name}": expected type SID, got ${sid.type}.`);
+        sid = null;
+    }
+    if (star && star.type !== "STAR") {
+        notes.push(`Ignored star "${star.name}": expected type STAR, got ${star.type}.`);
+        star = null;
+    }
+    if (iap && iap.type !== "IAP") {
+        notes.push(`Ignored iap "${iap.name}": expected type IAP, got ${iap.type}.`);
+        iap = null;
+    }
+    const recordAttached = (role, proc, joinFix) => {
+        const conds = (proc.conditionalLegs ?? []).map((c) => ({ ...c }));
+        for (const c of conds) {
+            conditionalLegs.push({ ...c, procedure: proc.name, procedureType: proc.type, airport: proc.airport });
+        }
+        const fixes = proc.fixes.map((f) => ({ ...f }));
+        const hasUnconstrainedFixes = fixes.some((f) => f.alt === null);
+        if (hasUnconstrainedFixes && fixes.every((f) => f.alt === null)) {
+            notes.push(`${proc.type} ${proc.name} publishes no fix altitude constraints; altitudes left unset.`);
+        }
+        return {
+            role,
+            airport: proc.airport,
+            type: proc.type,
+            name: proc.name,
+            joinFix,
+            paths: proc.paths.map(clonePath),
+            fixes,
+            conditionalLegs: conds,
+            hasUnconstrainedFixes,
+            course: proc.course,
+            glidepath: proc.glidepath,
+            fafToMap: proc.fafToMap,
+        };
+    };
+    // Separate optional departure airport (front) and destination airport (back) from interior enroute points.
+    let depAirport = null;
+    let destAirport = null;
+    let enroute = [...basePoints];
+    if (sid && enroute.length > 0 && isAirportForProcedure(enroute[0], sid.airport)) {
+        depAirport = enroute.shift();
+    }
+    const arrAirportId = iap?.airport ?? star?.airport ?? null;
+    if (arrAirportId && enroute.length > 0 && isAirportForProcedure(enroute[enroute.length - 1], arrAirportId)) {
+        destAirport = enroute.pop();
+    }
+    const joined = [];
+    if (depAirport)
+        joined.push(depAirport);
+    // Attach SID fixes onto departure end.
+    if (sid) {
+        let sidFixes = extractProcedureFixes(sid, "sid").map((f) => fixToJoinedPoint(f, sid, "sid"));
+        if (depAirport) {
+            sidFixes = sidFixes.filter((f) => !matchesPoint(f, depAirport));
+        }
+        let joinFix = null;
+        if (enroute.length > 0 && sidFixes.length > 0) {
+            // If the first enroute waypoint matches a SID fix, truncate SID there and replace the duplicate enroute point with the published SID fix.
+            const matchIdx = sidFixes.findIndex((f) => matchesPoint(f, enroute[0]));
+            if (matchIdx >= 0) {
+                joinFix = sidFixes[matchIdx].name;
+                sidFixes = sidFixes.slice(0, matchIdx + 1);
+                enroute.shift();
+            }
+            else {
+                joinFix = sidFixes[sidFixes.length - 1].name;
+            }
+        }
+        else if (sidFixes.length > 0) {
+            joinFix = sidFixes[sidFixes.length - 1].name;
+        }
+        joined.push(...sidFixes);
+        attached.sid = recordAttached("sid", sid, joinFix);
+    }
+    // Append remaining enroute waypoints (deduplicating against the previous point).
+    for (const pt of enroute) {
+        if (joined.length === 0 || !matchesPoint(joined[joined.length - 1], pt)) {
+            joined.push(pt);
+        }
+    }
+    // Attach STAR fixes onto arrival end.
+    if (star) {
+        let starFixes = extractProcedureFixes(star, "star").map((f) => fixToJoinedPoint(f, star, "star"));
+        if (destAirport) {
+            starFixes = starFixes.filter((f) => !matchesPoint(f, destAirport));
+        }
+        let joinFix = null;
+        if (joined.length > 0 && starFixes.length > 0) {
+            const last = joined[joined.length - 1];
+            const matchIdx = starFixes.findIndex((f) => matchesPoint(f, last));
+            if (matchIdx >= 0) {
+                // Upgrade the shared join fix with published STAR altitude/speed metadata and continue from there.
+                joinFix = starFixes[matchIdx].name;
+                joined[joined.length - 1] = starFixes[matchIdx];
+                starFixes = starFixes.slice(matchIdx + 1);
+            }
+            else {
+                joinFix = starFixes[0].name;
+            }
+        }
+        else if (starFixes.length > 0) {
+            joinFix = starFixes[0].name;
+        }
+        joined.push(...starFixes);
+        attached.star = recordAttached("star", star, joinFix);
+    }
+    // Attach IAP fixes onto destination end (non-missed segments).
+    if (iap) {
+        let iapFixes = extractProcedureFixes(iap, "iap").map((f) => fixToJoinedPoint(f, iap, "iap"));
+        let joinFix = null;
+        if (joined.length > 0 && iapFixes.length > 0) {
+            const last = joined[joined.length - 1];
+            const matchIdx = iapFixes.findIndex((f) => matchesPoint(f, last));
+            if (matchIdx >= 0) {
+                joinFix = iapFixes[matchIdx].name;
+                joined[joined.length - 1] = iapFixes[matchIdx];
+                iapFixes = iapFixes.slice(matchIdx + 1);
+            }
+            else {
+                joinFix = iapFixes[0].name;
+            }
+        }
+        else if (iapFixes.length > 0) {
+            joinFix = iapFixes[0].name;
+        }
+        joined.push(...iapFixes);
+        attached.iap = recordAttached("iap", iap, joinFix);
+    }
+    if (destAirport && (joined.length === 0 || !matchesPoint(joined[joined.length - 1], destAirport))) {
+        joined.push(destAirport);
+    }
+    const plainPoints = joined.map((p) => {
+        const out = { name: p.name, lat: p.lat, lon: p.lon, kind: p.kind };
+        if (p.id !== undefined)
+            out.id = p.id;
+        if (p.elevFt !== undefined)
+            out.elevFt = p.elevFt;
+        if (p.variationDeg !== undefined)
+            out.variationDeg = p.variationDeg;
+        return out;
+    });
+    const nextPlan = {
+        points: plainPoints,
+        rules: plan.rules,
+        cruiseFt: plan.cruiseFt,
+        tasKt: plan.tasKt,
+        windDirDeg: plan.windDirDeg,
+        windKt: plan.windKt,
+        gph: plan.gph,
+        ...(plan.climbFpm !== undefined ? { climbFpm: plan.climbFpm } : {}),
+        ...(plan.descentFpm !== undefined ? { descentFpm: plan.descentFpm } : {}),
+    };
+    if (plan.legAlts && plainPoints.length >= 2) {
+        // Preserve explicit leg overrides only on legs whose endpoints both come directly from original enroute legs.
+        const nextLegAlts = new Array(plainPoints.length - 1).fill(null);
+        for (let i = 0; i + 1 < plainPoints.length; i++) {
+            for (let j = 0; j + 1 < plan.points.length; j++) {
+                if (matchesPoint(plainPoints[i], plan.points[j]) && matchesPoint(plainPoints[i + 1], plan.points[j + 1])) {
+                    nextLegAlts[i] = plan.legAlts[j] ?? null;
+                    break;
+                }
+            }
+        }
+        if (nextLegAlts.some((v) => v !== null))
+            nextPlan.legAlts = nextLegAlts;
+    }
+    return {
+        plan: nextPlan,
+        points: joined,
+        procedures: attached,
+        conditionalLegs,
+        notes,
+    };
+}
+// --- FAA 28-day Preferred Route (PFR) low-altitude and TEC CSV parser ---
+/** Default projection distance (NM) for radial-only PFR tokens (e.g. "EMI321") when not paired as an intersection. */
+const DEFAULT_RADIAL_DISTANCE_NM = 10;
+/** RFC 4180 CSV parser handling quoted fields, embedded commas, escaped quotes, and CRLF/LF newlines. */
+function parseCsvRows(csvText) {
+    const rows = [];
+    let row = [];
+    let field = "";
+    let inQuotes = false;
+    const text = csvText.charCodeAt(0) === 0xfeff ? csvText.slice(1) : csvText;
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (inQuotes) {
+            if (ch === '"') {
+                if (text[i + 1] === '"') {
+                    field += '"';
+                    i++;
+                }
+                else {
+                    inQuotes = false;
+                }
+            }
+            else {
+                field += ch;
+            }
+        }
+        else if (ch === '"') {
+            inQuotes = true;
+        }
+        else if (ch === ",") {
+            row.push(field);
+            field = "";
+        }
+        else if (ch === "\r" || ch === "\n") {
+            if (ch === "\r" && text[i + 1] === "\n")
+                i++;
+            row.push(field);
+            if (row.some((cell) => cell.trim().length > 0))
+                rows.push(row);
+            row = [];
+            field = "";
+        }
+        else {
+            field += ch;
+        }
+    }
+    row.push(field);
+    if (row.some((cell) => cell.trim().length > 0))
+        rows.push(row);
+    return rows;
+}
+function nearestVariation(lat, lon, data) {
+    let bestVar = 0;
+    let bestDist = Infinity;
+    for (const a of data.airports) {
+        if (a.variation === undefined || !Number.isFinite(a.variation))
+            continue;
+        const d = geodesicNm(lat, lon, a.lat, a.lon);
+        if (d < bestDist) {
+            bestDist = d;
+            bestVar = a.variation;
+        }
+    }
+    return bestVar;
+}
+/**
+ * Parse FAA radial/distance tokens:
+ * - "EMI321015" (ident + 3-digit radial + 3-digit DME distance)
+ * - "EMI321/15" or "EMI/321/15" (slash-delimited radial and distance)
+ * - "EMI321" (ident + 3-digit radial, no explicit distance)
+ */
+function parseRadialToken(token) {
+    const upper = token.trim().toUpperCase();
+    const frd = upper.match(/^([A-Z]{2,5})(\d{3})(\d{3})$/);
+    if (frd) {
+        const radialDeg = Number(frd[2]);
+        const distNm = Number(frd[3]);
+        if (radialDeg <= 360 && distNm > 0 && distNm <= 500) {
+            return { ident: frd[1], radialDeg, distNm };
+        }
+        return null;
+    }
+    const slash = upper.match(/^([A-Z]{2,5})\/?(\d{3})\/(\d{1,3})$/);
+    if (slash) {
+        const radialDeg = Number(slash[2]);
+        const distNm = Number(slash[3]);
+        if (radialDeg <= 360 && distNm > 0 && distNm <= 500) {
+            return { ident: slash[1], radialDeg, distNm };
+        }
+        return null;
+    }
+    const radOnly = upper.match(/^([A-Z]{2,3})(\d{3})$/);
+    if (radOnly) {
+        const radialDeg = Number(radOnly[2]);
+        if (radialDeg <= 360) {
+            return { ident: radOnly[1], radialDeg, distNm: null };
+        }
+    }
+    return null;
+}
+function resolveRadialPoint(token, parsed, data, prev) {
+    const base = resolvePoint(parsed.ident, data, prev);
+    if (!base)
+        return null;
+    const variation = base.variationDeg ?? nearestVariation(base.lat, base.lon, data);
+    const azimuth = norm360(parsed.radialDeg + variation);
+    const distNm = parsed.distNm ?? DEFAULT_RADIAL_DISTANCE_NM;
+    const [lat, lon] = geodesicDirect(base.lat, base.lon, azimuth, distNm);
+    return {
+        id: token.trim().toUpperCase(),
+        name: token.trim().toUpperCase(),
+        lat: round5(lat),
+        lon: round5(lon),
+        kind: "waypoint",
+    };
+}
+function isHighAltitudePreferredRoute(typeRaw, routeString, altitudeRaw) {
+    const t = typeRaw.trim().toUpperCase();
+    if (t === "H" || t === "SH" || t === "HIGH" || t === "NAR")
+        return true;
+    // High-altitude jet/Q routes (e.g. J80, Q100) are excluded per spec.
+    const routeTokens = routeString.trim().toUpperCase().split(/[\s,]+/).filter(Boolean);
+    if (routeTokens.some((tok) => /^[JQ]\d+$/.test(tok)))
+        return true;
+    // Explicit FL180+ only altitude floor when not labeled L/TEC.
+    if (t !== "L" && t !== "SL" && t !== "LOW" && t !== "TEC") {
+        const alt = altitudeRaw.trim().toUpperCase();
+        const fl = alt.match(/\bFL\s*(\d{3})\b/);
+        if (fl && Number(fl[1]) >= 180)
+            return true;
+    }
+    return false;
+}
+function sameAirportCode(a, b) {
+    const ua = a.trim().toUpperCase();
+    const ub = b.trim().toUpperCase();
+    if (!ua || !ub)
+        return false;
+    if (ua === ub)
+        return true;
+    if (ua.length === 3 && ub === `K${ua}`)
+        return true;
+    if (ub.length === 3 && ua === `K${ub}`)
+        return true;
+    return false;
+}
+/**
+ * Pure FAA 28-day Preferred Route (PFR) low-altitude and TEC CSV parser.
+ * Filters out high-altitude jet routes per spec, expands published airways, resolves radial/distance
+ * tokens (e.g. `EMI321`, `EMI321015`, `EMI321/15`) via WGS84 `geodesicDirect` (or radial intersection
+ * when two radials are paired) when the base navaid/waypoint exists in `data`, and reports whole-route
+ * load coverage (`{ routes, totalRows, skippedHigh, loadedWhole, partial }`).
+ */
+export function parsePreferredRoutes(csvText, data) {
+    const rawRows = parseCsvRows(csvText);
+    if (rawRows.length < 2) {
+        return { routes: [], totalRows: 0, skippedHigh: 0, loadedWhole: 0, partial: 0 };
+    }
+    const header = rawRows[0].map((h) => h.trim().toLowerCase().replace(/\s+/g, " "));
+    const col = (...names) => header.findIndex((h) => names.includes(h));
+    const idxOrig = col("orig", "origin", "dep", "departure");
+    const idxRoute = col("route string", "route", "route_string");
+    const idxDest = col("dest", "destination", "arr", "arrival");
+    const idxType = col("type", "route type");
+    const idxAlt = col("altitude", "alt");
+    const idxAcft = col("aircraft", "acft");
+    const idxDir = col("direction", "dir");
+    const idxArea = col("area");
+    const idxH1 = col("hours1", "hours 1");
+    const idxH2 = col("hours2", "hours 2");
+    const idxH3 = col("hours3", "hours 3");
+    if (idxOrig < 0 || idxRoute < 0 || idxDest < 0) {
+        return { routes: [], totalRows: 0, skippedHigh: 0, loadedWhole: 0, partial: 0 };
+    }
+    const airwayByName = new Map();
+    for (const aw of data.airways ?? []) {
+        airwayByName.set(aw.name.toUpperCase(), aw);
+    }
+    const routes = [];
+    let totalRows = 0;
+    let skippedHigh = 0;
+    let loadedWhole = 0;
+    let partial = 0;
+    const cell = (r, idx) => (idx >= 0 && idx < r.length ? r[idx].trim() : "");
+    for (let rIdx = 1; rIdx < rawRows.length; rIdx++) {
+        const r = rawRows[rIdx];
+        const origin = cell(r, idxOrig).toUpperCase();
+        const routeString = cell(r, idxRoute);
+        const destination = cell(r, idxDest).toUpperCase();
+        if (!origin && !destination && !routeString)
+            continue;
+        totalRows++;
+        const type = cell(r, idxType).toUpperCase();
+        const altitude = cell(r, idxAlt);
+        const aircraft = cell(r, idxAcft);
+        const direction = cell(r, idxDir);
+        const area = cell(r, idxArea);
+        const hours = [cell(r, idxH1), cell(r, idxH2), cell(r, idxH3)].filter(Boolean);
+        if (isHighAltitudePreferredRoute(type, routeString, altitude)) {
+            skippedHigh++;
+            continue;
+        }
+        const tokens = routeString
+            .trim()
+            .split(/[\s,]+/)
+            .map((t) => t.trim())
+            .filter(Boolean);
+        if (origin && (tokens.length === 0 || !sameAirportCode(tokens[0], origin))) {
+            tokens.unshift(origin);
+        }
+        if (destination && (tokens.length === 0 || !sameAirportCode(tokens[tokens.length - 1], destination))) {
+            tokens.push(destination);
+        }
+        const points = [];
+        const airwayMeaByLeg = [];
+        const airwayNameByLeg = [];
+        const unresolved = [];
+        const resolveRouteToken = (raw, prev) => {
+            const direct = resolvePoint(raw, data, prev);
+            if (direct)
+                return direct;
+            const rad = parseRadialToken(raw);
+            if (rad)
+                return resolveRadialPoint(raw, rad, data, prev);
+            return null;
+        };
+        const pushPoint = (pt) => {
+            if (points.length > 0) {
+                const match = findAirwayLegMea(points[points.length - 1], pt, data.airways);
+                airwayMeaByLeg.push(match ? match.meaFt : null);
+                airwayNameByLeg.push(match ? match.airway : null);
+            }
+            points.push(pt);
+        };
+        for (let i = 0; i < tokens.length; i++) {
+            const raw = tokens[i];
+            const upper = raw.toUpperCase();
+            if (upper === "DCT")
+                continue;
+            const airway = airwayByName.get(upper);
+            if (airway) {
+                const entry = points.length > 0 ? points[points.length - 1] : null;
+                const nextRaw = i + 1 < tokens.length ? tokens[i + 1] : null;
+                const exit = nextRaw ? resolveRouteToken(nextRaw, entry) : null;
+                if (entry && exit) {
+                    const expanded = expandAirwaySegment(airway, entry, exit, data.waypoints);
+                    if (expanded) {
+                        for (let k = 0; k < expanded.points.length; k++) {
+                            points.push(expanded.points[k]);
+                            airwayMeaByLeg.push(expanded.meas[k]);
+                            airwayNameByLeg.push(airway.name);
+                        }
+                        i++;
+                        continue;
+                    }
+                }
+                unresolved.push(raw);
+                continue;
+            }
+            const prev = points.length > 0 ? points[points.length - 1] : null;
+            // Check paired radial intersection (e.g. "EMI321 HAR190") before falling back to single-radial geodesicDirect.
+            const radA = parseRadialToken(raw);
+            const nextRaw = i + 1 < tokens.length ? tokens[i + 1] : null;
+            const radB = radA && radA.distNm === null && nextRaw && !airwayByName.has(nextRaw.toUpperCase())
+                ? parseRadialToken(nextRaw)
+                : null;
+            if (radA && radB && radB.distNm === null && !resolvePoint(raw, data, prev) && !resolvePoint(nextRaw, data, prev)) {
+                const baseA = resolvePoint(radA.ident, data, prev);
+                const baseB = resolvePoint(radB.ident, data, baseA ?? prev);
+                if (baseA && baseB) {
+                    const azA = norm360(radA.radialDeg + (baseA.variationDeg ?? nearestVariation(baseA.lat, baseA.lon, data)));
+                    const azB = norm360(radB.radialDeg + (baseB.variationDeg ?? nearestVariation(baseB.lat, baseB.lon, data)));
+                    const hit = geodesicRayIntersection(baseA.lat, baseA.lon, azA, baseB.lat, baseB.lon, azB, "forward", 200);
+                    if (hit) {
+                        const label = `${upper}/${nextRaw.toUpperCase()}`;
+                        pushPoint({
+                            id: label,
+                            name: label,
+                            lat: round5(hit[0]),
+                            lon: round5(hit[1]),
+                            kind: "waypoint",
+                        });
+                        i++;
+                        continue;
+                    }
+                }
+            }
+            const pt = resolveRouteToken(raw, prev);
+            if (!pt) {
+                unresolved.push(raw);
+                continue;
+            }
+            pushPoint(pt);
+        }
+        const complete = unresolved.length === 0 && points.length >= 2;
+        if (complete)
+            loadedWhole++;
+        else
+            partial++;
+        routes.push({
+            origin,
+            destination,
+            routeString,
+            type,
+            altitude,
+            aircraft,
+            direction,
+            area,
+            hours,
+            points,
+            airwayMeaByLeg,
+            airwayNameByLeg,
+            unresolved,
+            complete,
+        });
+    }
+    return { routes, totalRows, skippedHigh, loadedWhole, partial };
 }

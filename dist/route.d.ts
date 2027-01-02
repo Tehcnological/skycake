@@ -1,6 +1,6 @@
 import { type AirspaceFile, type Kind } from "./airspace.js";
 import type { Airway, Waypoint } from "./airway.js";
-import type { Airport } from "./procedure.js";
+import type { Airport, ConditionalLeg, Fix, FixKind, Path, Point, ProcType, Procedure, Segment } from "./procedure.js";
 /** Maximum waypoints accepted in a route link or plan to bound untrusted input. */
 export declare const MAX_ROUTE_POINTS = 32;
 /** Default terrain clearance advisory threshold in feet AGL (not an obstacle check). */
@@ -12,7 +12,7 @@ export declare const DEFAULT_DESCENT_FT_PER_NM = 300;
 /** Default horizontal sampling interval along geodesic legs in NM. */
 export declare const DEFAULT_SAMPLE_STEP_NM = 0.5;
 /** Maximum total interpolated samples across a route to bound CPU work on long multi-point routes. */
-export declare const MAX_ROUTE_SAMPLES = 2000;
+export declare const MAX_ROUTE_SAMPLES = 4000;
 export declare const TERRAIN_DISCLAIMER = "Terrain clearance check uses elevation grid only; it is not an obstacle check.";
 /** Special use and special-rule airspace kinds checked directly alongside classAt(). */
 export declare const SPECIAL_CROSSING_KINDS: readonly Kind[];
@@ -145,6 +145,10 @@ export type AirspaceCrossing = {
     isSpecialUse: boolean;
     floorText: string;
     ceilingText: string;
+    /** Numeric airspace floor (ft MSL at sampled crossing), when available. */
+    floorFt?: number;
+    /** Numeric airspace ceiling (ft MSL at sampled crossing), when available. */
+    ceilingFt?: number;
     entryNm: number;
     exitNm: number;
     legs: number[];
@@ -191,10 +195,18 @@ export type RouteProfileResult = {
     disclaimer: string;
     climbFtPerNm: number;
     descentFtPerNm: number;
+    /** Effective horizontal sampling interval actually used (NM). */
+    sampleStepNm: number;
+    /** True when MAX_ROUTE_SAMPLES widened the sampling step beyond the requested stepNm. */
+    stepWidened: boolean;
 };
 export type RouteCrossingsResult = {
     crossings: AirspaceCrossing[];
     profile: RouteProfileResult;
+    /** Effective horizontal sampling interval actually used (NM). */
+    sampleStepNm: number;
+    /** True when MAX_ROUTE_SAMPLES widened the sampling step beyond the requested stepNm. */
+    stepWidened: boolean;
 };
 export type SampleRouteOptions = {
     /** Sampling spacing along geodesic legs in NM (default 0.5 NM). */
@@ -289,3 +301,202 @@ export declare function encodeRouteParam(plan: RoutePlan): string;
  * parameters, invalid types, and malformed/truncated encodings cleanly with `null` (never throws).
  */
 export declare function decodeRouteParam(param: unknown): RoutePlan | null;
+export type RouteWalkthroughStep = {
+    index: number;
+    from: RoutePoint;
+    to: RoutePoint;
+    fromName: string;
+    toName: string;
+    headingDeg: number | null;
+    headingRef: "true" | "magnetic";
+    distNm: number;
+    timeMin: number | null;
+    fuelGal: number | null;
+    plannedFt: number;
+    airspaceEntered: AirspaceCrossing[];
+    terrainWarning: boolean;
+    /** WGS84 geodesic 3D polyline [lat, lon, ft] ready for fly.ts along(). */
+    flightLine: Point[];
+    /** Geographic framing bounds [s, w, n, e] with margin around the leg. */
+    bounds: [s: number, w: number, n: number, e: number];
+    /** Always true: elevation-grid terrain clearance is not an obstacle check. */
+    notObstacleCheck: true;
+};
+/**
+ * Build one pure walkthrough step descriptor per leg with WGS84 geodesic 3D flightLine (ready for fly.ts),
+ * leg heading/distance/time/fuel, entered airspace list, terrain warning flag, and framing bounds.
+ */
+export declare function buildRouteWalkthroughSteps(plan: RoutePlan, data: AirspaceFile, grid: TerrainSampler, maxGrid?: TerrainSampler, options?: Omit<SampleRouteOptions, "maxGrid"> & Pick<PlanRouteOptions, "airwayMeaByLeg" | "airwayNameByLeg">): RouteWalkthroughStep[];
+export type ProfileViewport = {
+    width: number;
+    height: number;
+    padLeft: number;
+    padRight: number;
+    padTop: number;
+    padBottom: number;
+};
+export type SvgPoint = [x: number, y: number];
+export type ProfileMeaSegment = {
+    x1: number;
+    x2: number;
+    y: number;
+    meaFt: number;
+    startNm: number;
+    endNm: number;
+};
+export type ProfileWarningBand = {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    legIndex: number;
+    startNm: number;
+    endNm: number;
+    minClearanceFt: number;
+    maxTerrainFt: number;
+    note: string;
+};
+export type ProfileAirspaceSlab = {
+    id: string;
+    kind: CrossingKind;
+    name: string;
+    isSpecialUse: boolean;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    entryNm: number;
+    exitNm: number;
+    floorFt: number;
+    ceilingFt: number;
+    floorText: string;
+    ceilingText: string;
+};
+export type ProfileTick = {
+    value: number;
+    pos: number;
+    label: string;
+};
+export type RouteProfileGeometry = {
+    viewport: ProfileViewport;
+    plot: {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+    };
+    totalNm: number;
+    minAltFt: number;
+    maxAltFt: number;
+    terrainPoints: SvgPoint[];
+    maxTerrainPoints: SvgPoint[];
+    plannedPoints: SvgPoint[];
+    terrainPolyline: string;
+    maxTerrainPolyline: string;
+    plannedPolyline: string;
+    meaSegments: ProfileMeaSegment[];
+    lowClearanceBands: ProfileWarningBand[];
+    airspaceSlabs: ProfileAirspaceSlab[];
+    xTicksNm: ProfileTick[];
+    yTicksFt: ProfileTick[];
+    /** Always true: elevation-grid terrain clearance is never an obstacle check. */
+    notObstacleCheck: true;
+    disclaimer: string;
+};
+/**
+ * Pure SVG-coordinate projector for the vertical route profile tab.
+ * Converts terrain/planned samples, MEAs, low-clearance warnings, and airspace crossings into
+ * deterministic pixel coordinates and tick marks within the given viewport.
+ */
+export declare function buildRouteProfileGeometry(profile: RouteProfileResult, crossings: readonly AirspaceCrossing[], viewport: ProfileViewport): RouteProfileGeometry;
+export type JoinedRoutePoint = RoutePoint & {
+    source: "route" | "sid" | "star" | "iap";
+    procedureName?: string;
+    procedureType?: ProcType;
+    /** Published altitude constraint verbatim from CIFP/OFN, or null when unpublished (never fabricated). */
+    publishedAlt: string | null;
+    /** Numeric published altitude (ft MSL) ONLY when publishedAlt is non-null; null otherwise. */
+    publishedAltFt: number | null;
+    /** Published speed constraint verbatim (e.g. "210K-"), or null when unpublished. */
+    publishedSpeed: string | null;
+    role?: Fix["role"];
+    fixKind?: FixKind | null;
+    seg?: Segment;
+};
+export type AttachedProcedure = {
+    role: "sid" | "star" | "iap";
+    airport: string;
+    type: ProcType;
+    name: string;
+    joinFix: string | null;
+    paths: Path[];
+    fixes: Fix[];
+    conditionalLegs: ConditionalLeg[];
+    hasUnconstrainedFixes: boolean;
+    course: number | null;
+    glidepath: number | null;
+    fafToMap: number | null;
+};
+export type JoinRouteProceduresInput = {
+    sid?: Procedure | null;
+    star?: Procedure | null;
+    iap?: Procedure | null;
+};
+export type JoinedRoutePlan = {
+    /** Pure RoutePlan with joined procedure waypoints, ready for planRoute / sampleRouteProfile / sampleRouteCrossings. */
+    plan: RoutePlan;
+    /** Rich joined points preserving published altitudes, speeds, roles, and procedure provenance. */
+    points: JoinedRoutePoint[];
+    /** Attached procedures with preserved published paths and conditionalLegs metadata. */
+    procedures: {
+        sid: AttachedProcedure | null;
+        star: AttachedProcedure | null;
+        iap: AttachedProcedure | null;
+    };
+    /** Flattened conditional leg metadata across all attached procedures (never conflated with resolved paths). */
+    conditionalLegs: (ConditionalLeg & {
+        procedure: string;
+        procedureType: ProcType;
+        airport: string;
+    })[];
+    /** Advisory notes (e.g. ignored mismatched procedure types or unconstrained procedure fixes). */
+    notes: string[];
+};
+/**
+ * Pure procedure-join helper attaching published SID, STAR, and/or IAP waypoints and paths onto the
+ * departure and destination ends of a RoutePlan. Strictly preserves published altitudes (`publishedAlt`),
+ * speeds (`publishedSpeed`), path epistemic metadata, and `conditionalLegs` without fabricating altitudes
+ * for unconstrained fixes.
+ */
+export declare function joinRouteProcedures(plan: RoutePlan, procs: JoinRouteProceduresInput): JoinedRoutePlan;
+export type PreferredRoute = {
+    origin: string;
+    destination: string;
+    routeString: string;
+    type: string;
+    altitude: string;
+    aircraft: string;
+    direction: string;
+    area: string;
+    hours: string[];
+    points: RoutePoint[];
+    airwayMeaByLeg: (number | null)[];
+    airwayNameByLeg: (string | null)[];
+    unresolved: string[];
+    complete: boolean;
+};
+export type PreferredRoutesResult = {
+    routes: PreferredRoute[];
+    totalRows: number;
+    skippedHigh: number;
+    loadedWhole: number;
+    partial: number;
+};
+/**
+ * Pure FAA 28-day Preferred Route (PFR) low-altitude and TEC CSV parser.
+ * Filters out high-altitude jet routes per spec, expands published airways, resolves radial/distance
+ * tokens (e.g. `EMI321`, `EMI321015`, `EMI321/15`) via WGS84 `geodesicDirect` (or radial intersection
+ * when two radials are paired) when the base navaid/waypoint exists in `data`, and reports whole-route
+ * load coverage (`{ routes, totalRows, skippedHigh, loadedWhole, partial }`).
+ */
+export declare function parsePreferredRoutes(csvText: string, data: RouteLookupData): PreferredRoutesResult;

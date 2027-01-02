@@ -3,17 +3,27 @@ import fs from "node:fs";
 import { test } from "node:test";
 import type { AirspaceFile } from "./airspace.js";
 import { decodeDem } from "./dem.js";
+import { along } from "./fly.js";
+import { geodesicInverse } from "./geodesic.js";
+import type { Procedure } from "./procedure.js";
 import {
+  DEFAULT_SAMPLE_STEP_NM,
   MAX_ROUTE_POINTS,
+  MAX_ROUTE_SAMPLES,
+  buildRouteProfileGeometry,
+  buildRouteWalkthroughSteps,
   cruisingAltitudeNote,
   decodeRouteParam,
   encodeRouteParam,
+  joinRouteProcedures,
+  parsePreferredRoutes,
   parseTypedRoute,
   planRoute,
   resolvePoint,
   sampleRouteCrossings,
   sampleRouteProfile,
   windTriangle,
+  type AirspaceCrossing,
   type RoutePlan,
   type RoutePoint,
 } from "./route.js";
@@ -526,18 +536,46 @@ test("M3: long 32-point cross-country/global route caps total samples and comple
   };
 
   const t0 = performance.now();
-  const { crossings, profile } = sampleRouteCrossings(longPlan, phx, null);
+  const res = sampleRouteCrossings(longPlan, phx, null);
+  const { crossings, profile } = res;
   const elapsedMs = performance.now() - t0;
 
+  assert.equal(MAX_ROUTE_SAMPLES, 4000);
   assert.ok(Array.isArray(crossings));
   assert.ok(
-    profile.samples.length <= 2100,
-    `expected bounded samples <= 2100, got ${profile.samples.length}`,
+    profile.samples.length <= MAX_ROUTE_SAMPLES + MAX_ROUTE_POINTS,
+    `expected bounded samples <= ${MAX_ROUTE_SAMPLES + MAX_ROUTE_POINTS}, got ${profile.samples.length}`,
   );
+  assert.equal(profile.stepWidened, true);
+  assert.equal(res.stepWidened, true);
+  assert.equal(res.sampleStepNm, profile.sampleStepNm);
+  assert.ok(profile.sampleStepNm > DEFAULT_SAMPLE_STEP_NM);
   assert.ok(
     elapsedMs < 200,
     `expected long 32-point route sampling in < 200 ms, took ${elapsedMs.toFixed(1)} ms`,
   );
+
+  // Route up to 2,000 NM stays at exact 0.5 NM step (stepWidened === false) and completes in < 60 ms
+  const transconPlan: RoutePlan = {
+    points: [
+      { id: "KLAX", name: "LOS ANGELES", lat: 33.9425, lon: -118.4081, kind: "airport" },
+      { id: "KORD", name: "CHICAGO OHARE", lat: 41.9786, lon: -87.9048, kind: "airport" },
+    ],
+    rules: "ifr",
+    cruiseFt: 11000,
+    tasKt: 150,
+    windDirDeg: 270,
+    windKt: 20,
+    gph: 10,
+  };
+  const t1 = performance.now();
+  const transcon = sampleRouteCrossings(transconPlan, phx, null);
+  const transconMs = performance.now() - t1;
+  assert.equal(transcon.stepWidened, false, "1,515 NM route must not widen 0.5 NM step");
+  assert.equal(transcon.sampleStepNm, 0.5);
+  assert.equal(transcon.profile.stepWidened, false);
+  assert.equal(transcon.profile.sampleStepNm, 0.5);
+  assert.ok(transconMs < 60, `expected <= 2,000 NM route at 0.5 NM step in < 60 ms, took ${transconMs.toFixed(1)} ms`);
 });
 
 test("L5: exiting and re-entering an airspace emits two separate crossings instead of merging across the gap", () => {
@@ -639,4 +677,403 @@ test("L6: encodeRouteParam truncates multi-byte UTF-8 names to stay within MAX_E
   assert.ok(decoded.points.every((p) => p.name.length > 0 && p.name.length <= 64));
   // Deterministic round-trip of the decoded plan
   assert.deepEqual(decodeRouteParam(encodeRouteParam(decoded)), decoded);
+});
+
+test("encodeRouteParam sanitizes blank, whitespace-only, and control-character-only point names and IDs cleanly", () => {
+  const plan: RoutePlan = {
+    points: [
+      { id: "KCHD", name: "", lat: 33.2691, lon: -111.81112, kind: "airport" },
+      { id: "   \u0007\n\t  ", name: "   \u0000\u001f\u007f  ", lat: 33.43302, lon: -111.9702, kind: "custom" },
+      { name: "  \tTRIM ME\u0008  ", lat: 32.11608, lon: -110.94103, kind: "custom" },
+    ],
+    rules: "vfr",
+    cruiseFt: 5500,
+    tasKt: 110,
+    windDirDeg: 270,
+    windKt: 10,
+    gph: 8.5,
+  };
+
+  const encoded = encodeRouteParam(plan);
+  const decoded = decodeRouteParam(encoded);
+  assert.ok(decoded, "blank/whitespace/control-only names must encode to a decodable link");
+  assert.equal(decoded.points.length, 3);
+  assert.equal(decoded.points[0].name, "KCHD", "blank name falls back to clean ID when available");
+  assert.equal(decoded.points[0].id, "KCHD");
+  assert.equal(decoded.points[1].name, "33.433,-111.970", "blank name & id fall back to rounded coordinates");
+  assert.equal(decoded.points[1].id, undefined, "control-only/whitespace id is omitted cleanly");
+  assert.equal(decoded.points[2].name, "TRIM ME");
+  assert.equal(encodeRouteParam(decoded), encoded, "re-encoding decoded plan is deterministic");
+
+  // Untrusted raw payloads containing blank/control-only names directly are still rejected by decodeRouteParam
+  assert.equal(
+    decodeRouteParam(toBase64Url({ v: 1, r: "v", a: 5500, t: 110, wd: 0, ws: 0, g: 8, p: [["c", 33, -111, "   \u0007  "]] })),
+    null,
+  );
+});
+
+test("buildRouteWalkthroughSteps produces per-leg descriptors, fly.ts-compatible flightLine, and antimeridian bounds", async () => {
+  const phx = loadArea("phoenix");
+  const dem = await loadDem("phoenix", "dem.bin");
+  const maxDem = await loadDem("phoenix", "max.bin");
+
+  const parsed = parseTypedRoute("KCHD KCGZ KTUS", phx);
+  const plan: RoutePlan = {
+    points: parsed.points,
+    rules: "vfr",
+    cruiseFt: 5500,
+    tasKt: 110,
+    windDirDeg: 270,
+    windKt: 10,
+    gph: 8.5,
+  };
+
+  const steps = buildRouteWalkthroughSteps(plan, phx, dem, maxDem);
+  assert.equal(steps.length, 2);
+
+  assert.equal(steps[0].index, 0);
+  assert.equal(steps[0].fromName, parsed.points[0].name);
+  assert.equal(steps[0].toName, parsed.points[1].name);
+  assert.equal(steps[0].headingRef, "true");
+  assert.ok(steps[0].headingDeg !== null && steps[0].headingDeg > 150 && steps[0].headingDeg < 190);
+  assert.ok(steps[0].distNm > 15 && steps[0].distNm < 25, `KCHD->KCGZ distNm=${steps[0].distNm}`);
+  assert.ok(Math.abs(steps[0].distNm + steps[1].distNm - 84.3) <= 0.2);
+  assert.ok(steps[0].timeMin !== null && steps[0].timeMin > 8);
+  assert.ok(steps[0].fuelGal !== null && steps[0].fuelGal > 1);
+  assert.equal(steps[0].plannedFt, 5500);
+  assert.equal(steps[0].terrainWarning, false);
+  assert.equal(steps[0].notObstacleCheck, true);
+  assert.ok(steps[0].airspaceEntered.some((c) => c.kind === "D" && /chandler/i.test(c.name)));
+  assert.ok(steps[1].airspaceEntered.some((c) => c.kind === "C" && /tucson/i.test(c.name)));
+
+  // flightLine is directly consumable by fly.ts along() and spans start -> end with valid framing bounds
+  for (const st of steps) {
+    assert.ok(st.flightLine.length >= 2);
+    const startPt = along(st.flightLine, 0);
+    const midPt = along(st.flightLine, 0.5);
+    const endPt = along(st.flightLine, 1);
+    assert.ok(Math.abs(startPt[0] - st.from.lat) < 0.01);
+    assert.ok(Math.abs(endPt[0] - st.to.lat) < 0.01);
+    assert.ok(Number.isFinite(midPt[0]) && Number.isFinite(midPt[1]) && Number.isFinite(midPt[2]));
+    const [s, w, n, e] = st.bounds;
+    assert.ok(s < n && w < e, `valid bounds [s,w,n,e]: ${JSON.stringify(st.bounds)}`);
+    assert.ok(s <= st.from.lat && n >= st.from.lat);
+    assert.ok(w <= st.from.lon && e >= st.from.lon);
+  }
+
+  // Mountainous Denver route flags terrainWarning on the walkthrough step
+  const den = loadArea("denver");
+  const denDem = await loadDem("denver", "dem.bin");
+  const denMax = await loadDem("denver", "max.bin");
+  const denSteps = buildRouteWalkthroughSteps(
+    {
+      points: [resolvePoint("KBJC", den)!, { name: "PEAK", lat: 39.9, lon: -105.75, kind: "custom" }],
+      rules: "vfr",
+      cruiseFt: 9500,
+      tasKt: 115,
+      windDirDeg: 270,
+      windKt: 15,
+      gph: 9,
+    },
+    den,
+    denDem,
+    denMax,
+  );
+  assert.equal(denSteps.length, 1);
+  assert.equal(denSteps[0].terrainWarning, true);
+
+  // Alaska antimeridian leg keeps unwrapped continuous longitudes and tight bounds
+  const akSteps = buildRouteWalkthroughSteps(
+    {
+      points: [
+        { id: "PASY", name: "SHEMYA", lat: 52.71222, lon: -185.88639, kind: "airport", elevFt: 98 },
+        { id: "PADK", name: "ADAK", lat: 51.87796, lon: -176.64603, kind: "airport", elevFt: 18 },
+      ],
+      rules: "ifr",
+      cruiseFt: 9000,
+      tasKt: 140,
+      windDirDeg: 270,
+      windKt: 20,
+      gph: 11,
+    },
+    phx,
+    null,
+  );
+  assert.equal(akSteps.length, 1);
+  const [, akW, , akE] = akSteps[0].bounds;
+  assert.ok(akE - akW < 20, `antimeridian framing bounds must stay tight (< 20 deg), got ${akE - akW}`);
+
+  // Single-point plan returns []
+  assert.deepEqual(buildRouteWalkthroughSteps({ ...plan, points: [parsed.points[0]] }, phx, dem), []);
+});
+
+test("buildRouteProfileGeometry projects deterministic SVG polylines, MEAs, low-clearance bands, and airspace slabs", async () => {
+  const phx = loadArea("phoenix");
+  const dem = await loadDem("phoenix", "dem.bin");
+  const maxDem = await loadDem("phoenix", "max.bin");
+
+  const parsed = parseTypedRoute("TUS V105 PXR", phx);
+  const plan: RoutePlan = {
+    points: parsed.points,
+    rules: "ifr",
+    cruiseFt: 9000,
+    tasKt: 120,
+    windDirDeg: 270,
+    windKt: 15,
+    gph: 9,
+  };
+  const { crossings, profile } = sampleRouteCrossings(plan, phx, dem, {
+    maxGrid: maxDem,
+    airwayMeaByLeg: parsed.airwayMeaByLeg,
+  });
+
+  const viewport = { width: 800, height: 240, padLeft: 56, padRight: 20, padTop: 16, padBottom: 28 };
+  const geom = buildRouteProfileGeometry(profile, crossings, viewport);
+  const geomRepeat = buildRouteProfileGeometry(profile, crossings, viewport);
+  assert.deepEqual(geom, geomRepeat, "SVG profile projection must be 100% deterministic");
+
+  assert.equal(geom.notObstacleCheck, true);
+  assert.ok(/not an obstacle check/i.test(geom.disclaimer));
+  assert.equal(geom.terrainPoints.length, profile.samples.length);
+  assert.equal(geom.maxTerrainPoints.length, profile.samples.length);
+  assert.equal(geom.plannedPoints.length, profile.samples.length);
+  assert.ok(geom.terrainPolyline.length > 0 && geom.plannedPolyline.length > 0);
+
+  // All projected coordinates stay within plot rectangle
+  const plotRight = viewport.width - viewport.padRight;
+  const plotBottom = viewport.height - viewport.padBottom;
+  for (const [x, y] of [...geom.terrainPoints, ...geom.maxTerrainPoints, ...geom.plannedPoints]) {
+    assert.ok(x >= viewport.padLeft && x <= plotRight, `x=${x} within [${viewport.padLeft}, ${plotRight}]`);
+    assert.ok(y >= viewport.padTop && y <= plotBottom, `y=${y} within [${viewport.padTop}, ${plotBottom}]`);
+  }
+
+  // V105 TUS -> PXR has two distinct MEA bands: 8,000 ft then 5,000 ft
+  assert.equal(geom.meaSegments.length, 2);
+  assert.equal(geom.meaSegments[0].meaFt, 8000);
+  assert.equal(geom.meaSegments[1].meaFt, 5000);
+  assert.ok(geom.meaSegments[0].y < geom.meaSegments[1].y, "higher MEA 8000 must sit above 5000 in SVG Y");
+
+  // Airspace slabs and axis ticks
+  assert.equal(geom.airspaceSlabs.length, crossings.length);
+  for (const slab of geom.airspaceSlabs) {
+    assert.ok(slab.width > 0 && slab.height > 0);
+    assert.ok(slab.x >= viewport.padLeft && slab.x <= plotRight);
+    assert.ok(slab.y >= viewport.padTop && slab.y <= plotBottom);
+  }
+  assert.ok(geom.xTicksNm.length >= 2 && geom.xTicksNm[0].value === 0);
+  assert.ok(geom.yTicksFt.length >= 3 && geom.yTicksFt[0].value === 0);
+
+  // Mountainous Denver route emits lowClearanceBands
+  const den = loadArea("denver");
+  const denDem = await loadDem("denver", "dem.bin");
+  const denMax = await loadDem("denver", "max.bin");
+  const denProfile = sampleRouteProfile(
+    {
+      points: [resolvePoint("KBJC", den)!, { name: "PEAK", lat: 39.9, lon: -105.75, kind: "custom" }],
+      rules: "vfr",
+      cruiseFt: 9500,
+      tasKt: 115,
+      windDirDeg: 270,
+      windKt: 15,
+      gph: 9,
+    },
+    den,
+    denDem,
+    { maxGrid: denMax },
+  );
+  const denGeom = buildRouteProfileGeometry(denProfile, [], viewport);
+  assert.ok(denGeom.lowClearanceBands.length >= 1);
+  assert.equal(denGeom.notObstacleCheck, true);
+  assert.ok(denGeom.lowClearanceBands[0].width > 0 && denGeom.lowClearanceBands[0].height === plotBottom - viewport.padTop);
+
+  // Manual crossing without numeric floorFt/ceilingFt falls back cleanly to floorText/ceilingText parsing
+  const textOnlyCrossing: AirspaceCrossing = {
+    id: "manual-c",
+    kind: "C",
+    name: "MANUAL C",
+    isSpecialUse: false,
+    floorText: "SFC",
+    ceilingText: "4,000",
+    entryNm: 5,
+    exitNm: 15,
+    legs: [0],
+    requirements: { clearance: false, radio: true, transponder: true },
+  };
+  const fallbackGeom = buildRouteProfileGeometry(profile, [textOnlyCrossing], viewport);
+  assert.equal(fallbackGeom.airspaceSlabs.length, 1);
+  assert.equal(fallbackGeom.airspaceSlabs[0].ceilingFt, 4000);
+  assert.ok(fallbackGeom.airspaceSlabs[0].height > 0);
+});
+
+test("joinRouteProcedures attaches SID/STAR/IAP preserving published altitudes, speeds, and conditionalLegs without fabricating altitudes", () => {
+  const phx = loadArea("phoenix");
+  const kphxProcs = JSON.parse(fs.readFileSync("data/phoenix/procedures/KPHX.json", "utf8")) as Procedure[];
+  const sid = kphxProcs.find((p) => p.type === "SID" && p.fixes.length >= 2)!;
+  const star = kphxProcs.find((p) => p.type === "STAR" && p.name === "EAGUL6")!;
+  const iap = kphxProcs.find((p) => p.type === "IAP" && p.name === "ILS RWY 25L")!;
+  assert.ok(sid && star && iap, "expected real KPHX SID, EAGUL6 STAR, and ILS RWY 25L IAP");
+
+  const kphx = resolvePoint("KPHX", phx)!;
+  const ktus = resolvePoint("KTUS", phx)!;
+  const basePlan: RoutePlan = {
+    points: [kphx, ktus],
+    rules: "ifr",
+    cruiseFt: 9000,
+    tasKt: 130,
+    windDirDeg: 270,
+    windKt: 15,
+    gph: 10,
+  };
+  const snapshotBefore = JSON.stringify(basePlan);
+
+  // Join SID onto departure end
+  const withSid = joinRouteProcedures(basePlan, { sid });
+  assert.equal(JSON.stringify(basePlan), snapshotBefore, "must not mutate input plan");
+  assert.ok(withSid.procedures.sid);
+  assert.equal(withSid.procedures.sid.name, sid.name);
+  assert.equal(withSid.points[0].id, "KPHX");
+  assert.equal(withSid.points[withSid.points.length - 1].id, "KTUS");
+  assert.ok(withSid.points.some((p) => p.source === "sid"));
+
+  // Every SID fix with alt === null MUST keep publishedAlt === null and publishedAltFt === null (never fabricate!)
+  for (const pt of withSid.points.filter((p) => p.source === "sid")) {
+    const rawFix = sid.fixes.find((f) => f.name === pt.name);
+    assert.ok(rawFix);
+    assert.equal(pt.publishedAlt, rawFix.alt);
+    assert.equal(pt.publishedAltFt, rawFix.alt !== null ? rawFix.ft : null);
+    assert.equal(pt.publishedSpeed, rawFix.speed ?? null);
+  }
+
+  // Join EAGUL6 STAR and ILS RWY 25L IAP onto destination KPHX
+  const inboundPlan: RoutePlan = {
+    points: [ktus, kphx],
+    rules: "ifr",
+    cruiseFt: 9000,
+    tasKt: 130,
+    windDirDeg: 270,
+    windKt: 15,
+    gph: 10,
+  };
+  const withArrival = joinRouteProcedures(inboundPlan, { star, iap });
+  assert.ok(withArrival.procedures.star && withArrival.procedures.iap);
+  assert.equal(withArrival.points[0].id, "KTUS");
+  assert.equal(withArrival.points[withArrival.points.length - 1].id, "KPHX");
+  assert.ok(withArrival.points.some((p) => p.source === "star" && p.publishedAlt !== null));
+  assert.ok(withArrival.points.some((p) => p.source === "iap" && p.role === "FAF"));
+  // Missed-approach fixes stay in attached procedure metadata, not enroute destination waypoints
+  assert.ok(withArrival.points.every((p) => p.seg !== "missed"));
+  // Conditional legs from ILS RWY 25L missed approach are strictly preserved
+  assert.ok(withArrival.conditionalLegs.length >= (iap.conditionalLegs?.length ?? 0));
+  assert.ok(withArrival.procedures.iap.paths.some((p) => p.seg === "missed"));
+
+  // Unconstrained SID never fabricates altitudes and records an advisory note
+  const unconstrainedSid: Procedure = {
+    airport: "KSEA",
+    type: "SID",
+    name: "SUMMA2",
+    paths: [{ seg: "common", pts: [[47.45, -122.31, 429], [46.6, -121.4, 429]], status: "resolved" }],
+    fixes: [
+      { name: "SUMMA", lat: 46.6, lon: -121.4, ft: 429, alt: null, role: null, seg: "common", speed: null },
+    ],
+    course: null,
+    glidepath: null,
+    fafToMap: null,
+    conditionalLegs: [{ seg: "transition", pathTerm: "VA", courseDeg: 164, alt: "900+", altFt: 900, reason: "VA climb" }],
+  };
+  const unconRes = joinRouteProcedures(
+    {
+      points: [{ id: "KSEA", name: "SEATTLE", lat: 47.45, lon: -122.31, kind: "airport", elevFt: 429 }],
+      rules: "ifr",
+      cruiseFt: 11000,
+      tasKt: 130,
+      windDirDeg: 0,
+      windKt: 0,
+      gph: 10,
+    },
+    { sid: unconstrainedSid },
+  );
+  const summa = unconRes.points.find((p) => p.name === "SUMMA")!;
+  assert.equal(summa.publishedAlt, null);
+  assert.equal(summa.publishedAltFt, null, "must NEVER fabricate published altitude from interpolated fix.ft");
+  assert.equal(unconRes.conditionalLegs.length, 1);
+  assert.equal(unconRes.conditionalLegs[0].pathTerm, "VA");
+  assert.ok(unconRes.notes.some((n) => /no fix altitude constraints/i.test(n)));
+
+  // Mismatched procedure type is ignored with a note
+  const mismatch = joinRouteProcedures(basePlan, { sid: iap });
+  assert.equal(mismatch.procedures.sid, null);
+  assert.ok(mismatch.notes.some((n) => /expected type SID, got IAP/i.test(n)));
+});
+
+test("parsePreferredRoutes filters high-altitude jet routes, resolves radial/distance tokens via geodesicDirect, and reports coverage", () => {
+  const phx = loadArea("phoenix");
+  const lookupData = {
+    airports: [
+      ...phx.airports,
+      { id: "KBWI", name: "BALTIMORE", lat: 39.1754, lon: -76.6684, elev: 146, variation: -11 },
+      { id: "KDCA", name: "REAGAN NATIONAL", lat: 38.8514, lon: -77.0377, elev: 15, variation: -11 },
+    ],
+    waypoints: [
+      ...phx.waypoints,
+      { name: "EMI", lat: 39.4950, lon: -76.9786, ft: 0 },
+      { name: "HAR", lat: 40.3022, lon: -77.0696, ft: 0 },
+    ],
+    airways: phx.airways,
+  };
+
+  const csv = [
+    "Orig,Route String,Dest,Hours1,Hours2,Hours3,Type,Area,Altitude,Aircraft,Direction,Seq,DCNTR,ACNTR",
+    'KTUS,"TUS V105 PXR",KPHX,0000-2359,,,L,,AT OR BELOW 10000,NON-JET,,1,ZAB,ZAB',
+    'BWI,"EMI321 EMI321015 EMI321/20",DCA,1100-0300,,,TEC,PCT,"6,000-10,000",TURBOPROP,SW,1,ZDC,ZDC',
+    'BWI,"EMI321 HAR190",DCA,,,,L,,,,SW,2,ZDC,ZDC',
+    'KPHX,"PXR J80 ABQ",KDEN,,,,H,,FL240-FL410,JET,,1,ZAB,ZDV',
+    'KPHX,"PXR Q100 LAS",KLAS,,,,SH,,FL280,JET,,2,ZAB,ZLA',
+    'KPHX,"PXR UNKNOWNFIX EMI450 ZZZ321",KTUS,,,,L,,,ALL,,3,ZAB,ZAB',
+  ].join("\r\n");
+
+  const parsed = parsePreferredRoutes(csv, lookupData);
+  assert.equal(parsed.totalRows, 6);
+  assert.equal(parsed.skippedHigh, 2, "must filter out H and SH / J80 / Q100 high-altitude routes");
+  assert.equal(parsed.loadedWhole, 3);
+  assert.equal(parsed.partial, 1);
+  assert.equal(parsed.routes.length, parsed.loadedWhole + parsed.partial);
+  assert.equal(parsed.totalRows, parsed.skippedHigh + parsed.loadedWhole + parsed.partial);
+
+  // Row 1: real Phoenix airway expansion (KTUS -> TUS V105 PXR -> KPHX)
+  const phxRoute = parsed.routes[0];
+  assert.equal(phxRoute.complete, true);
+  assert.equal(phxRoute.type, "L");
+  assert.ok(phxRoute.points.some((p) => p.name === "TFD"));
+  assert.ok(phxRoute.airwayNameByLeg.includes("V105"));
+
+  // Row 2: TEC route with quoted comma altitude and EMI radial/distance tokens
+  const tecRoute = parsed.routes[1];
+  assert.equal(tecRoute.complete, true);
+  assert.equal(tecRoute.type, "TEC");
+  assert.equal(tecRoute.altitude, "6,000-10,000");
+  assert.equal(tecRoute.hours[0], "1100-0300");
+
+  const emi = { lat: 39.4950, lon: -76.9786 };
+  const p321 = tecRoute.points.find((p) => p.name === "EMI321")!;
+  const p321015 = tecRoute.points.find((p) => p.name === "EMI321015")!;
+  const p321slash20 = tecRoute.points.find((p) => p.name === "EMI321/20")!;
+  assert.ok(p321 && p321015 && p321slash20);
+
+  // Check WGS84 geodesic bearings (321M + (-11W var) = 310T) and distances (10 NM default, 15 NM, 20 NM)
+  const inv10 = geodesicInverse(emi.lat, emi.lon, p321.lat, p321.lon);
+  const inv15 = geodesicInverse(emi.lat, emi.lon, p321015.lat, p321015.lon);
+  const inv20 = geodesicInverse(emi.lat, emi.lon, p321slash20.lat, p321slash20.lon);
+  assert.ok(Math.abs(inv10.nm - 10) < 0.05 && Math.abs(inv10.azimuth - 310) < 0.5, `EMI321: ${JSON.stringify(inv10)}`);
+  assert.ok(Math.abs(inv15.nm - 15) < 0.05 && Math.abs(inv15.azimuth - 310) < 0.5, `EMI321015: ${JSON.stringify(inv15)}`);
+  assert.ok(Math.abs(inv20.nm - 20) < 0.05 && Math.abs(inv20.azimuth - 310) < 0.5, `EMI321/20: ${JSON.stringify(inv20)}`);
+
+  // Row 3: paired radial intersection (EMI321 HAR190)
+  const intRoute = parsed.routes[2];
+  assert.equal(intRoute.complete, true);
+  assert.ok(intRoute.points.some((p) => p.name === "EMI321/HAR190"));
+
+  // Row 6: partial route preserves valid fixes and reports unknown fix, invalid radial (>360), and missing navaid
+  const partialRoute = parsed.routes[3];
+  assert.equal(partialRoute.complete, false);
+  assert.deepEqual(partialRoute.unresolved, ["UNKNOWNFIX", "EMI450", "ZZZ321"]);
 });
