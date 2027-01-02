@@ -40,7 +40,12 @@ function sampleMax(g: Int16Array, cols: number, rows: number, x: number, y: numb
   return Math.max(g[k], g[k + 1], g[k + cols], g[k + cols + 1]);
 }
 
-export async function openTerrain(base: string, map: Streamed, get: typeof fetch = fetch, opts: { conservativeMax?: boolean } = {}): Promise<Terrain> {
+export async function openTerrain(
+  base: string,
+  map: Streamed,
+  get: typeof fetch = fetch,
+  opts: { conservativeMax?: boolean; onLoad?: (bounds: Bounds) => void } = {},
+): Promise<Terrain> {
   const file = async (name: string) => {
     const res = await get(`${base}${name}.bin`, { signal: AbortSignal.timeout(20_000) });
     if (res.status === 404) return null;
@@ -73,23 +78,69 @@ export async function openTerrain(base: string, map: Streamed, get: typeof fetch
     },
     async near(b) {
       const want: Promise<boolean>[] = [];
-      for (let s = corner(Math.max(b.s, edge.s)); s < Math.min(b.n, edge.n); s += BLOCK) for (let w = corner(Math.max(b.w, edge.w)); w < Math.min(b.e, edge.e); w += BLOCK) {
-        const name = blockName(s, w), g = held.get(name);
-        if (g !== undefined) {
-          held.delete(name);
-          held.set(name, g);
-        } else {
-          if (!coming.has(name)) coming.set(name, file(`terrain/${name}`).then((got) => !!held.set(name, got), () => false).finally(() => coming.delete(name)));
-          want.push(coming.get(name)!);
-        }
-        if (opts.conservativeMax) {
-          const mg = heldMax.get(name);
-          if (mg !== undefined) {
-            heldMax.delete(name);
-            heldMax.set(name, mg);
-          } else {
-            if (!comingMax.has(name)) comingMax.set(name, file(`terrain-max/${name}`).then((got) => !!heldMax.set(name, got), () => false).finally(() => comingMax.delete(name)));
-            want.push(comingMax.get(name)!);
+      const seen = new Set<string>();
+      const lonRanges: [number, number][] = [];
+      if (b.w > b.e) {
+        // Dateline-spanning box (e.g., w = 179, e = -179).
+        if (edge.w < -180 && b.w > edge.e) lonRanges.push([b.w - 360, b.e]);
+        else lonRanges.push([b.w, 180], [-180, b.e]);
+      } else {
+        lonRanges.push([b.w, b.e]);
+        if (edge.w < -180 && b.e > edge.e) lonRanges.push([b.w - 360, b.e - 360]);
+      }
+      let minS = Infinity, maxN = -Infinity, minW = Infinity, maxE = -Infinity;
+      const markLoaded = (s: number, w: number) => {
+        if (s < minS) minS = s;
+        if (s + BLOCK > maxN) maxN = s + BLOCK;
+        if (w < minW) minW = w;
+        if (w + BLOCK > maxE) maxE = w + BLOCK;
+      };
+      for (const [rw, re] of lonRanges) {
+        for (let s = corner(Math.max(b.s, edge.s)); s < Math.min(b.n, edge.n); s += BLOCK) {
+          for (let w = corner(Math.max(rw, edge.w)); w < Math.min(re, edge.e); w += BLOCK) {
+            const name = blockName(s, w);
+            if (seen.has(name)) continue;
+            seen.add(name);
+            const g = held.get(name);
+            if (g !== undefined) {
+              held.delete(name);
+              held.set(name, g);
+            } else {
+              if (!coming.has(name)) {
+                coming.set(
+                  name,
+                  file(`terrain/${name}`)
+                    .then((got) => {
+                      held.set(name, got);
+                      if (got) markLoaded(s, w);
+                      return true;
+                    }, () => false)
+                    .finally(() => coming.delete(name)),
+                );
+              }
+              want.push(coming.get(name)!);
+            }
+            if (opts.conservativeMax) {
+              const mg = heldMax.get(name);
+              if (mg !== undefined) {
+                heldMax.delete(name);
+                heldMax.set(name, mg);
+              } else {
+                if (!comingMax.has(name)) {
+                  comingMax.set(
+                    name,
+                    file(`terrain-max/${name}`)
+                      .then((got) => {
+                        heldMax.set(name, got);
+                        if (got) markLoaded(s, w);
+                        return true;
+                      }, () => false)
+                      .finally(() => comingMax.delete(name)),
+                  );
+                }
+                want.push(comingMax.get(name)!);
+              }
+            }
           }
         }
       }
@@ -99,6 +150,7 @@ export async function openTerrain(base: string, map: Streamed, get: typeof fetch
       for (const [name] of full.slice(0, Math.max(0, full.length - HELD))) held.delete(name);
       const fullMax = [...heldMax].filter(([, g]) => g);
       for (const [name] of fullMax.slice(0, Math.max(0, fullMax.length - HELD))) heldMax.delete(name);
+      if (minS < maxN) opts.onLoad?.({ s: minS, n: maxN, w: minW, e: maxE });
       return all;
     },
   };

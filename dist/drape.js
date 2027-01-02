@@ -146,9 +146,16 @@ export function drapeRing(outer, holes, grid, _triangulate) {
                         const dz = s.z1 - s.z0;
                         const dx = s.x1 - s.x0;
                         const xm = s.x0 + ((zm - s.z0) / dz) * dx;
-                        const xa = s.x0 + ((za - s.z0) / dz) * dx;
-                        const xb = s.x0 + ((zb - s.z0) / dz) * dx;
-                        hits.push({ xm, xa, xb });
+                        if (cellSegs.includes(s)) {
+                            const xa = s.x0 + ((za - s.z0) / dz) * dx;
+                            const xb = s.x0 + ((zb - s.z0) / dz) * dx;
+                            hits.push({ xm, xa, xb });
+                        }
+                        else {
+                            // Segment lies strictly outside [x0, x1] in this row; clamp directly without extrapolating past [s.minZ, s.maxZ].
+                            const xc = xm <= x0 ? x0 : x1;
+                            hits.push({ xm, xa: xc, xb: xc });
+                        }
                     }
                 }
                 if (hits.length < 2)

@@ -6,7 +6,7 @@ type Path = Procedure["paths"][number];
  * approach's transition, common route and final.
  */
 export declare function flightPaths(p: Procedure): Path[];
-/** flightPaths as one line. With only a missed approach, its first point. */
+/** flightPaths as one line. With only a missed approach, its first point; empty when a procedure has no paths. */
 export declare function flightLine(p: Procedure): Point[];
 /** When each flown path draws over a flight's timeline (0 to 1): its share of the ground distance, so the line grows
  * under the airplane. Paths off the route are left out. */

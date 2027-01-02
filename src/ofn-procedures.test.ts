@@ -426,3 +426,200 @@ test("a heading leg that meets the next course only past its fix goes to the fix
   assert.deepEqual(past.spans.map((s) => [s.pathTerm, s.status, s.approx]), [["CF", "conditional", true]]);
   assert.equal(past.pts.length, 2);
 });
+
+test("OFN v2 contract: FC/FD start-fix anchoring, Alaska antimeridian bounds, MultiLineString, conditional-only procs, and schema metadata", async () => {
+  const { flightLine } = await import("./fly.js");
+  const baseProps = {
+    leg_uid: "u",
+    airport_id: "PANC",
+    proc_type: "IAP" as const,
+    proc_id: "V07R",
+    route_type: "V",
+    transition_id: "",
+    seq_no: 10,
+    path_term: "FC",
+    fix_ident: "ENA",
+    fix_role: "IAF",
+    is_missed_approach: false,
+    is_flyover: false,
+    geom_status: "RESOLVED" as const,
+    status_reason: "",
+    mag_var_used_deg: 14.0,
+    mag_var_source: "IGRF14",
+    true_course_deg: 90.0,
+    length_m: 37040,
+    arc_radius_m: null,
+    arc_sweep_deg: null,
+    alt_desc: "@",
+    alt1_ft: 3000,
+    alt2_ft: null,
+    speed_kt: null,
+    speed_desc: "",
+    vpa_deg: null,
+    rnp_nm: null,
+    source_id: "cifp:2613",
+    layer: "procedure_leg" as const,
+    is_approximation: false,
+    approximation_assumptions: { climb_ft_per_nm: 300 },
+  };
+
+  // 1. FC and FD start-anchored fixes must register at parts[0][0] (the anchor fix), not the distant leg endpoint.
+  const fcStart: OpenFlightNavProcedureCollection = {
+    type: "FeatureCollection",
+    metadata: {
+      contract: "openflightnav.procedure_geometry.v2",
+      schema_version: "2.0.0",
+      airac_cycle: "2613",
+      effective_start_utc: "2026-12-24T09:01:00+00:00",
+      effective_end_utc: "2027-01-21T09:01:00+00:00",
+      airport_id: "PANC",
+    },
+    features: [
+      {
+        type: "Feature",
+        geometry: { type: "LineString", coordinates: [[-151.195, 60.614], [-150.100, 60.614]] },
+        properties: { ...baseProps, seq_no: 10, path_term: "FC", fix_ident: "ENA" },
+      },
+      {
+        type: "Feature",
+        geometry: { type: "LineString", coordinates: [[-150.100, 60.614], [-149.700, 60.614]] },
+        properties: { ...baseProps, seq_no: 20, path_term: "FD", fix_ident: "ANC01", fix_role: "IF" },
+      },
+    ],
+  };
+  const [pFc] = importOpenFlightNavProcedures(fcStart);
+  const ena = pFc.fixes.find((f) => f.name === "ENA")!;
+  const anc01 = pFc.fixes.find((f) => f.name === "ANC01")!;
+  assert.ok(Math.abs(ena.lat - 60.614) < 1e-4 && Math.abs(ena.lon - -151.195) < 1e-4, `FC fix anchored at start: ${ena.lat}, ${ena.lon}`);
+  assert.ok(Math.abs(anc01.lat - 60.614) < 1e-4 && Math.abs(anc01.lon - -150.100) < 1e-4, `FD fix anchored at start: ${anc01.lat}, ${anc01.lon}`);
+
+  // 2. Alaska extended-negative bounds unwrap +174.11 -> -185.89 and preserve continuous MultiLineString across +-180.
+  const akBounds: Bounds = { s: 50, w: -190, n: 72, e: -128 };
+  const akFc: OpenFlightNavProcedureCollection = {
+    type: "FeatureCollection",
+    metadata: {
+      contract: "openflightnav.procedure_geometry.v2",
+      schema_version: "2.0.0",
+      airac_cycle: "2613",
+      airport_id: "PASY",
+    },
+    features: [
+      {
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [174.11361, 52.71222] },
+        properties: { ...baseProps, airport_id: "PASY", proc_id: "R10", seq_no: 10, path_term: "IF", fix_ident: "SYA" },
+      },
+      {
+        type: "Feature",
+        geometry: {
+          type: "MultiLineString",
+          coordinates: [
+            [[-179.9, 52.0], [-180.0, 52.0]],
+            [[180.0, 52.0], [179.7, 52.0]],
+          ],
+        },
+        properties: { ...baseProps, airport_id: "PASY", proc_id: "R10", seq_no: 20, path_term: "TF", fix_ident: "WEST1", alt1_ft: 2000 },
+      },
+    ],
+  };
+  const [pAk] = importOpenFlightNavProcedures(akFc, { bounds: akBounds });
+  assert.ok(pAk, "Alaska procedure preserved under extended-negative bounds");
+  const sya = pAk.fixes.find((f) => f.name === "SYA")!;
+  assert.ok(Math.abs(sya.lon - -185.88639) < 1e-4, `SYA unwrapped to ${sya.lon}`);
+  const west1 = pAk.fixes.find((f) => f.name === "WEST1")!;
+  assert.ok(Math.abs(west1.lon - -180.3) < 1e-4, `WEST1 unwrapped to ${west1.lon}`);
+  assert.equal(pAk.paths.length, 2);
+  assert.deepEqual(pAk.paths[0].pts.map((q) => q[1]), [-179.9, -180]);
+  assert.deepEqual(pAk.paths[1].pts.map((q) => q[1]), [-180, -180.3]);
+
+  // 3. Conditional-only procedure (e.g. KBFL OILDA1 / PANC POTTR3) is preserved with paths: [] and conditionalLegs.
+  const condOnly: OpenFlightNavProcedureCollection = {
+    type: "FeatureCollection",
+    metadata: {
+      contract: "openflightnav.procedure_geometry.v2",
+      schema_version: "2.0.0",
+      airac_cycle: "2613",
+      airport_id: "PANC",
+    },
+    features: [
+      {
+        type: "Feature",
+        geometry: null,
+        properties: {
+          ...baseProps,
+          proc_type: "SID",
+          proc_id: "POTTR3",
+          route_type: "4",
+          transition_id: "RW07R",
+          seq_no: 10,
+          path_term: "VA",
+          fix_ident: "",
+          geom_status: "CONDITIONAL",
+          status_reason: "Heading climb to altitude",
+          layer: "procedure_leg_conditional_metadata",
+        },
+      },
+      {
+        type: "Feature",
+        geometry: null,
+        properties: {
+          ...baseProps,
+          leg_uid: "u2",
+          proc_type: "SID",
+          proc_id: "POTTR3",
+          route_type: "4",
+          transition_id: "RW07R",
+          seq_no: 20,
+          path_term: "VM",
+          fix_ident: "",
+          geom_status: "CONDITIONAL",
+          status_reason: "Manual vectors",
+          layer: "procedure_leg_conditional_metadata",
+        },
+      },
+    ],
+  };
+  const [pCond] = importOpenFlightNavProcedures(condOnly);
+  assert.ok(pCond, "conditional-only procedure must not be dropped");
+  assert.equal(pCond.name, "POTTR3");
+  assert.deepEqual(pCond.paths, []);
+  assert.equal(pCond.conditionalLegs?.length, 2);
+  assert.deepEqual(flightLine(pCond), []);
+
+  // 4. Schema 2.1.0 forward-compat hooks: contract_minor, airport_mag_var_deg fallback on TF-to-MAP, FACF->IF, RESOLVED_NOMINAL.
+  const v21: OpenFlightNavProcedureCollection = {
+    type: "FeatureCollection",
+    metadata: {
+      contract: "openflightnav.procedure_geometry.v2",
+      contract_minor: 1,
+      schema_version: "2.1.0",
+      airac_cycle: "2613",
+      airport_id: "KPHX",
+      airport_mag_var_deg: 11.5,
+    },
+    features: [
+      {
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [-111.80, 33.43] },
+        properties: { ...baseProps, airport_id: "KPHX", proc_id: "R25L", route_type: "R", seq_no: 10, path_term: "IF", fix_ident: "INIT1", fix_role: "FACF", mag_var_used_deg: null, true_course_deg: null },
+      },
+      {
+        type: "Feature",
+        geometry: { type: "LineString", coordinates: [[-111.80, 33.43], [-112.00, 33.43]] },
+        properties: { ...baseProps, airport_id: "KPHX", proc_id: "R25L", route_type: "R", seq_no: 20, path_term: "TF", fix_ident: "RW25L", fix_role: "MAP", mag_var_used_deg: null, true_course_deg: null },
+      },
+      {
+        type: "Feature",
+        geometry: { type: "LineString", coordinates: [[-112.00, 33.43], [-112.05, 33.43], [-112.00, 33.43]] },
+        properties: { ...baseProps, airport_id: "KPHX", proc_id: "R25L", route_type: "R", seq_no: 30, path_term: "HM", fix_ident: "HLD01", fix_role: "", is_missed_approach: true, geom_status: "RESOLVED_NOMINAL" },
+      },
+    ],
+  };
+  const [p21] = importOpenFlightNavProcedures(v21);
+  assert.equal(p21.fixes.find((f) => f.name === "INIT1")?.role, "IF", "FACF maps defensively to IF");
+  // Due west (270 true) minus 11.5 deg east mag var = 258.5 -> 259 deg magnetic.
+  assert.equal(p21.course, 259, `expected geodesic TF-to-MAP fallback course 259, got ${p21.course}`);
+  const nom = p21.paths.find((x) => x.pathTerm === "HM")!;
+  assert.equal(nom.status, "nominal");
+  assert.equal(nom.approx, false);
+});

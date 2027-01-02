@@ -18,7 +18,8 @@ import { areaCeilingHundreds, areaCeilingText, areaFloorHundreds, areaFloorText,
 import { decodeDem } from "./dem.js";
 import { drapeRing } from "./drape.js";
 import { EXTENT } from "./fade.js";
-import { farLayer, thin, type FarLayer } from "./far.js";
+import { farFloorFt, farLayer, thin, type FarLayer } from "./far.js";
+import { FT_PER_NM } from "./geodesic.js";
 import { streamGround } from "./ground.js";
 import { decodeObstacles, type Obstacle } from "./obstacles.js";
 import { splitPathByStatus, type Airport, type Fix, type Point, type Procedure, type Segment } from "./procedure.js";
@@ -31,7 +32,6 @@ import type { Camera, ProcedureRef, Resolved, Target } from "./scene.js";
 import { along, flightLine, flightShares } from "./fly.js";
 import { PLANE_GLB } from "./plane.js";
 
-const FT_PER_NM = 6076;
 const BLUE = 0x2f6bff;
 const MAGENTA = 0xd0349c;
 const GRAY = 0x7d8a96;
@@ -193,6 +193,8 @@ type Live = {
   dim: number;
   /** Takes its shapes and tag away again; undefined while it has none. */
   clear?: () => void;
+  /** True while this area's built mesh includes a terrain-draped AGL surface. */
+  draped?: boolean;
 };
 
 export async function build(
@@ -276,8 +278,18 @@ export async function build(
   // Separate conservative cell-maximum grid (when available): used only for AGL anti-poke-through clearance, never as representative ground.
   const maxDem = maxGrid && (await decodeDem(maxGrid));
   // Bilinear between the grid points, which are the ground mesh's vertices; the same sampling the quizzes use.
-  const terrain = country && (await openTerrain(new URL(".", url).href, data.projection!));
-  const groundAt = (x: number, z: number) => nm(terrain ? terrain.at(...toLatLon(x, z)) : groundFt(data, dem, ...toLatLon(x, z)));
+  let onTerrainLoad: ((loaded: Bounds) => void) | undefined;
+  const terrain = country && (await openTerrain(new URL(".", url).href, data.projection!, fetch, {
+    conservativeMax: !!data.maxDem,
+    onLoad: (loaded) => onTerrainLoad?.(loaded),
+  }));
+  const groundFtAt = (x: number, z: number) => (terrain ? terrain.at(...toLatLon(x, z)) : groundFt(data, dem, ...toLatLon(x, z)));
+  const groundAt = (x: number, z: number) => nm(groundFtAt(x, z));
+  // Conservative cell-maximum terrain sampler for AGL sheet anti-poke-through clearance only (never used for ground mesh or readouts).
+  const drapeGroundAt = (x: number, z: number) => {
+    const [lat, lon] = toLatLon(x, z);
+    return nm(terrain ? (terrain.maxAt?.(lat, lon) ?? terrain.at(lat, lon)) : groundFt(data, dem, lat, lon));
+  };
   // A sheet a set height above the ground, for floors written AGL. It lies on a grid of cells twice the terrain's,
   // each corner lifted above the highest ground around it (using conservative maxDem when available) so no ridge pokes
   // through; interior cells emit direct quads and only boundary cells are clipped.
@@ -290,7 +302,7 @@ export async function build(
       const [x0, z0] = [Math.min(...xs), Math.min(...zs)], c = Math.max(1.5, (Math.max(...xs) - x0) / 16, (Math.max(...zs) - z0) / 16);
       const nx = Math.ceil((Math.max(...xs) - x0) / c) || 1, nz = Math.ceil((Math.max(...zs) - z0) / c) || 1;
       // Heights every half cell, from half a cell outside.
-      const m = 2 * nx + 3, half = Float32Array.from({ length: m * (2 * nz + 3) }, (_, k) => groundAt(x0 + ((k % m) - 1) * (c / 2), z0 + (Math.floor(k / m) - 1) * (c / 2)));
+      const m = 2 * nx + 3, half = Float32Array.from({ length: m * (2 * nz + 3) }, (_, k) => drapeGroundAt(x0 + ((k % m) - 1) * (c / 2), z0 + (Math.floor(k / m) - 1) * (c / 2)));
       const t = new Float32Array((nx + 1) * (nz + 1));
       for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
         let h = -Infinity;
@@ -550,6 +562,7 @@ export async function build(
     world.add(group);
     live.clear = () => {
       live.clear = undefined;
+      live.draped = false;
       world.remove(group);
       group.traverse((o) => {
         const m = o as THREE.Mesh;
@@ -638,6 +651,7 @@ export async function build(
       const shape = new THREE.Shape(r.map((p) => new THREE.Vector2(p[0], -p[1])));
       for (const h of rHoles) shape.holes.push(new THREE.Path(h.map((p) => new THREE.Vector2(p[0], -p[1]))));
       if (!s.walls) {
+        live.draped = true;
         const sheet = drape(r, rHoles, nm(area.floorAgl ?? (area.floor - surface)));
         // One layer, as the fills: overlapping 700 ft areas at one height tint once and don't fight.
         const mesh = new THREE.Mesh(sheet, paint(`${area.kind} sheet`, () => new THREE.MeshBasicMaterial({ color: s.color, transparent: true, opacity: s.roof, depthWrite: false, ...BOTH_SIDES, ...oneLayer })));
@@ -666,6 +680,7 @@ export async function build(
       live.picks.push(fill);
       group.add(fill);
       if (aglDrapeFloor) {
+        live.draped = true;
         const aglSheet = drape(r, rHoles, nm(area.floorAgl!));
         const aglMesh = new THREE.Mesh(aglSheet, roof);
         aglMesh.renderOrder = s.over ? 3 : 2;
@@ -751,18 +766,19 @@ export async function build(
       tips.renderOrder = 1.6;
       const spots = items.map((it) => {
         const [x, z] = toMap(it.lat, it.lon);
-        // A map's own ground is coarse until it streams in, so the FAA's figures give the base, and it runs 250 ft on
-        // down so none hangs over ground drawn a little low.
-        const baseY = country ? nm(it.amsl - it.agl - 250) : groundAt(x, z);
-        const topY = Math.max(baseY + nm(it.agl), nm(it.amsl));
-        return { it, x, z, baseY, h: Math.max(nm(100), topY - baseY) };
+        const baseY = country ? Math.min(groundAt(x, z), nm(it.amsl - it.agl - 250)) : groundAt(x, z);
+        const topY = country ? nm(it.amsl) : Math.max(baseY + nm(it.agl), nm(it.amsl));
+        return { it, x, z, baseY, topY, h: Math.max(nm(100), topY - baseY) };
       });
       const m = new THREE.Matrix4(), q = new THREE.Quaternion(), posV = new THREE.Vector3(), sclV = new THREE.Vector3();
       const lay = (list: typeof spots, wide: number) => {
         obstacleItems = list.map((s) => s.it);
-        list.forEach(({ x, z, baseY, h }, i) => {
-          masts.setMatrixAt(i, m.compose(posV.set(x, baseY, z), q, sclV.set(wide, h, wide)));
-          tips.setMatrixAt(i, m.compose(posV.set(x, baseY + h, z), q, sclV.set(wide, 0.25, wide)));
+        list.forEach((s, i) => {
+          // On national maps, anchor base cleanly into streamed terrain without ever raising the top above FAA AMSL.
+          const baseY = country ? Math.min(groundAt(s.x, s.z), nm(s.it.amsl - s.it.agl - 250)) : s.baseY;
+          const h = country ? Math.max(nm(100), s.topY - baseY) : s.h;
+          masts.setMatrixAt(i, m.compose(posV.set(s.x, baseY, s.z), q, sclV.set(wide, h, wide)));
+          tips.setMatrixAt(i, m.compose(posV.set(s.x, baseY + h, s.z), q, sclV.set(wide, 0.25, wide)));
         });
         masts.count = tips.count = list.length;
         masts.instanceMatrix.needsUpdate = tips.instanceMatrix.needsUpdate = true;
@@ -907,14 +923,39 @@ export async function build(
     const from = (l: Live) => !l.clear && (l.goal === 1 || l.t > 0) && inMode(l);
     for (const kind of new Set(lives.filter((l) => !far.has(l.area.kind) && from(l)).map((l) => l.area.kind))) {
       const s = STYLE[kind], flat = kind === "DC60", lines = flat || kind === "MODEC";
-      const layer = farLayer(lives.filter((l) => l.area.kind === kind).map((l) => ({ area: l.area, rings: l.rings })), { color: s.color, roof: lines ? 0 : s.roof, wall: lines ? 0 : s.wall, walls: s.walls && !lines, over: !!s.over, turn: turn(kind) },
-        (a) => nm(Math.max(a.floor, a.ground ?? 0)),
-        (a, x, z) => (flat ? groundAt(x, z) + nm(100) : s.walls ? nm(a.ceiling) : groundAt(x, z) + nm(a.floor - (a.ground ?? 0))));
+      const layer = farLayer(
+        lives.filter((l) => l.area.kind === kind).map((l) => ({ area: l.area, rings: l.rings, holes: l.holes })),
+        { color: s.color, roof: lines ? 0 : s.roof, wall: lines ? 0 : s.wall, walls: s.walls && !lines, over: !!s.over, turn: turn(kind) },
+        (a, x, z) => nm(farFloorFt(a, groundOf(a, data), groundFtAt, x, z)),
+        (a, x, z) => (flat ? groundAt(x, z) + nm(100) : s.walls ? nm(a.ceiling) : groundAt(x, z) + nm(a.floorAgl ?? (a.floor - (a.ground ?? 0)))),
+      );
       far.set(kind, layer);
       world.add(layer.group);
     }
     for (const layer of far.values()) layer.show((a) => from(livesOf.get(a)!));
   };
+  if (country) {
+    onTerrainLoad = (loaded) => {
+      let refreshed = false;
+      for (const l of lives) {
+        if (!l.clear || !l.draped) continue;
+        const [s, n, w, e] = l.box;
+        if (n >= loaded.s && s <= loaded.n && e >= loaded.w && w <= loaded.e) {
+          l.clear();
+          refreshed = true;
+        }
+      }
+      if (refreshed) {
+        surveyed = "";
+        surveyAt = 0;
+        dirty = true;
+      }
+      if (obstacleGroup.visible) {
+        layObstacles();
+        dirty = true;
+      }
+    };
+  }
 
   const setKind = (kind: Kind) => raised(kind, lives.some((l) => l.area.kind === kind && l.goal === 1));
   const put = (l: Live, on: boolean) => {
@@ -1732,7 +1773,8 @@ export async function build(
       // The airplane, at a point or flying a procedure's route; its tag is the altitude.
       const plane = sc.airplane;
       const file = plane && "along" in plane ? [...procs, ...framing].find((p) => same(p, plane.along)) : undefined;
-      flight = !plane ? null : "at" in plane ? [plane.at] : file ? flightLine(file) : null;
+      const flownLine = file ? flightLine(file) : null;
+      flight = !plane ? null : "at" in plane ? [plane.at] : flownLine?.length ? flownLine : null;
       if (plane && !flight) console.warn("skycake: the airplane's procedure was not passed to apply");
       planeTag = null;
       if (flight?.length === 1) {

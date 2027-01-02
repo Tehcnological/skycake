@@ -110,9 +110,13 @@ export function suaKind(typeCode: string | null): Kind | null {
 
 /** Boundary airspace record (TYPE_CODE, LOCAL_TYPE) to a kind: TRSAs, SFRAs, special air traffic rule areas, offshore
  * Class E, permanent national defense TFRs and national security areas. The ADIZ is left out. */
-export function boundaryKind(typeCode: string | null, localType: string | null, lowerVal = NaN): Kind | null {
+export function boundaryKind(typeCode: string | null, localType: string | null, lowerVal = NaN, lowerCode: string | null = null): Kind | null {
   if (typeCode === "TRSA") return "TRSA";
-  if (localType === "CLASS_E7") return lowerVal === 700 ? "E700" : "EFLOOR";
+  if (localType === "CLASS_E7") {
+    if (lowerCode === "SFC" && lowerVal === 0) return "E";
+    if (lowerVal === 700 && (lowerCode === null || lowerCode === "SFC")) return "E700";
+    return "EFLOOR";
+  }
   if (localType === "NDA_TFR") return "TFR";
   if (typeCode === "NSA") return "NSA";
   if (typeCode !== "SATA") return null;

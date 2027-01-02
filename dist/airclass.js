@@ -1,12 +1,17 @@
 // Class of airspace at a point, and what that class requires of an ordinary airplane (14 CFR 91.129, 91.130, 91.131, 91.215). Pure: no DOM.
 import { ceilingFtAt, floorFtAt, groundOf, inArea, isSurface } from "./airspace.js";
 import { geodesicNm } from "./geodesic.js";
-/** Ground height in feet: bilinear over the representative DEM (row 0 north, column 0 west, over the bounds), or the field elevation without a grid. */
+const normLon = (data, lon) => data.bounds.w < -180 && lon > data.bounds.e ? lon - 360 : lon;
+/** Ground height in feet: bilinear over the representative DEM (row 0 north, column 0 west, over the bounds), a terrain
+ * sampler callback, or the field elevation without a grid. */
 export function groundFt(data, grid, lat, lon) {
+    const nLon = normLon(data, lon);
     if (!grid)
         return data.ground;
+    if (typeof grid === "function")
+        return grid(lat, nLon);
     const { nx, ny } = data.dem, { s, w, n, e } = data.bounds;
-    const fi = Math.max(0, Math.min(nx - 1, ((lon - w) / (e - w)) * (nx - 1)));
+    const fi = Math.max(0, Math.min(nx - 1, ((nLon - w) / (e - w)) * (nx - 1)));
     const fj = Math.max(0, Math.min(ny - 1, ((n - lat) / (n - s)) * (ny - 1)));
     const i = Math.min(Math.floor(fi), nx - 2), j = Math.min(Math.floor(fj), ny - 2);
     const [a, c] = [fi - i, fj - j];
@@ -14,26 +19,30 @@ export function groundFt(data, grid, lat, lon) {
     return (h(0, 0) * (1 - a) + h(1, 0) * a) * (1 - c) + (h(0, 1) * (1 - a) + h(1, 1) * a) * c;
 }
 const within = (a, lat, lon) => inArea(a, lat, lon);
-/** Class E floor in feet MSL at a point (14 CFR 71.71): surface inside surface Class E, else lowest of E700 (700 AGL)
- * and any published EFLOOR floor when present, else default 1,200 AGL; capped at 14,500 MSL. */
+/** Class E floor in feet MSL at a point (14 CFR 71.71): surface inside surface Class E, else lowest of E700 (700 AGL,
+ * or published MSL when floorRef === "MSL") and any published EFLOOR floor when present, else default 1,200 AGL; capped at 14,500 MSL. */
 function classEFloorMsl(ins, localGround, data) {
     if (ins.some((a) => a.kind === "E" && isSurface(a, groundOf(a, data))))
         return localGround;
     const floors = [];
-    if (ins.some((a) => a.kind === "E700"))
-        floors.push(localGround + 700);
-    // An "E" left here is a surface area's extension from a set height (Honolulu's, from 1,800 MSL).
-    for (const a of ins)
-        if (a.kind === "EFLOOR" || a.kind === "E")
+    for (const a of ins) {
+        if (a.kind === "E700") {
+            floors.push(a.floorRef === "MSL" ? floorFtAt(a, localGround, groundOf(a, data)) : localGround + (a.floorAgl ?? 700));
+        }
+        else if (a.kind === "EFLOOR" || a.kind === "E") {
+            // An "E" left here is a surface area's extension from a set height (Honolulu's, from 1,800 MSL).
             floors.push(floorFtAt(a, localGround, groundOf(a, data)));
+        }
+    }
     if (floors.length)
         return Math.min(14500, ...floors);
     return Math.min(localGround + 1200, 14500);
 }
 export function classAt(data, grid, lat, lon, ft) {
-    const g = groundFt(data, grid, lat, lon);
+    const nLon = normLon(data, lon);
+    const g = groundFt(data, grid, lat, nLon);
     const agl = ft - g;
-    const ins = data.areas.filter((a) => within(a, lat, lon));
+    const ins = data.areas.filter((a) => within(a, lat, nLon));
     const slab = (a) => floorFtAt(a, g, groundOf(a, data)) <= ft && ft < ceilingFtAt(a, g);
     // 91.215(b)(4): above the ceiling and within the lateral boundaries of a B or C area, outer shelves included.
     const overBC = ins.some((a) => (a.kind === "B" || a.kind === "C") && ft >= ceilingFtAt(a, g));
@@ -75,12 +84,13 @@ function edgeNm(lat, lon, r) {
 }
 /** Within 0.5 NM of an outline edge (outer or hole), or 300 ft of a floor, ceiling, or level where the class changes. */
 export function nearBoundary(data, grid, lat, lon, ft) {
+    const nLon = normLon(data, lon);
     const KINDS = ["B", "C", "D", "E", "E700", "EFLOOR", "MODEC"];
     const outlines = data.areas.filter((a) => KINDS.includes(a.kind));
-    if (outlines.some((a) => a.rings.some((r) => edgeNm(lat, lon, r) <= 0.5) || a.holes?.some((hs) => hs.some((h) => edgeNm(lat, lon, h) <= 0.5))))
+    if (outlines.some((a) => a.rings.some((r) => edgeNm(lat, nLon, r) <= 0.5) || a.holes?.some((hs) => hs.some((h) => edgeNm(lat, nLon, h) <= 0.5))))
         return true;
-    const g = groundFt(data, grid, lat, lon);
-    const ins = data.areas.filter((a) => within(a, lat, lon));
+    const g = groundFt(data, grid, lat, nLon);
+    const ins = data.areas.filter((a) => within(a, lat, nLon));
     const levels = [14500, 10000];
     for (const a of ins) {
         if (["B", "C", "D", "E"].includes(a.kind))

@@ -3,6 +3,7 @@
 // see-through ground shows every overlap, so tiles being swapped would flash.
 import * as THREE from "three";
 import { CELLS, WINDOW, WORLD, onMap, fadeSize, roots, type Streamed } from "./fade.js";
+import { FT_PER_NM } from "./geodesic.js";
 import { insetsIn } from "./insets.js";
 import type { Projection } from "./projection.js";
 import type { Terrain } from "./terrain.js";
@@ -13,7 +14,6 @@ const FAA = "https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/service
 const SERVICE = { sectional: { name: "VFR_Sectional", zoom: 12 }, low: { name: "IFR_AreaLow", zoom: 11 } };
 /** tac: the TACs where there are any, each already laid on the sectional, and the sectional elsewhere. */
 export type Worn = keyof typeof SERVICE | "tac";
-const FT_PER_NM = 6076.12;
 /** The finest zoom drawn. Past our own tiles it comes from the FAA's finest, the only one it doesn't shrink by dropping pixels. */
 const MAX = 11;
 const SIZE = 512;

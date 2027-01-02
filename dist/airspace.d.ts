@@ -106,7 +106,7 @@ export declare function classKind(cls: string | null, localType: string | null, 
 export declare function suaKind(typeCode: string | null): Kind | null;
 /** Boundary airspace record (TYPE_CODE, LOCAL_TYPE) to a kind: TRSAs, SFRAs, special air traffic rule areas, offshore
  * Class E, permanent national defense TFRs and national security areas. The ADIZ is left out. */
-export declare function boundaryKind(typeCode: string | null, localType: string | null, lowerVal?: number): Kind | null;
+export declare function boundaryKind(typeCode: string | null, localType: string | null, lowerVal?: number, lowerCode?: string | null): Kind | null;
 /** An altitude in feet MSL. SFC values are heights above the ground; FL values are hundreds of feet; unlimited is Infinity. */
 export declare function feet(val: number, uom: string | null, code: string | null, ground: number): number;
 /** The surface under an area: its own on a whole-country map, else the file's one height. */

@@ -6,13 +6,15 @@ export type Class = {
     overBC: boolean;
     agl: number;
 };
-/** Ground height in feet: bilinear over the representative DEM (row 0 north, column 0 west, over the bounds), or the field elevation without a grid. */
-export declare function groundFt(data: AirspaceFile, grid: Int16Array | null, lat: number, lon: number): number;
-export declare function classAt(data: AirspaceFile, grid: Int16Array | null, lat: number, lon: number, ft: number): Class;
+export type GroundSource = Int16Array | ((lat: number, lon: number) => number) | null;
+/** Ground height in feet: bilinear over the representative DEM (row 0 north, column 0 west, over the bounds), a terrain
+ * sampler callback, or the field elevation without a grid. */
+export declare function groundFt(data: AirspaceFile, grid: GroundSource, lat: number, lon: number): number;
+export declare function classAt(data: AirspaceFile, grid: GroundSource, lat: number, lon: number, ft: number): Class;
 export declare function needs(c: Class, ft: number): {
     clearance: boolean;
     radio: boolean;
     transponder: boolean;
 };
 /** Within 0.5 NM of an outline edge (outer or hole), or 300 ft of a floor, ceiling, or level where the class changes. */
-export declare function nearBoundary(data: AirspaceFile, grid: Int16Array | null, lat: number, lon: number, ft: number): boolean;
+export declare function nearBoundary(data: AirspaceFile, grid: GroundSource, lat: number, lon: number, ft: number): boolean;

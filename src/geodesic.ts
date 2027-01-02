@@ -5,11 +5,26 @@ const WGS84_A = 6378137.0;
 const WGS84_F = 1 / 298.257223563;
 const WGS84_B = WGS84_A * (1 - WGS84_F);
 export const METERS_PER_NM = 1852.0;
+export const FT_PER_NM = METERS_PER_NM / 0.3048;
 const RAD = Math.PI / 180;
 const DEG = 180 / Math.PI;
 
+/** Unwrap longitude to the continuous branch nearest refLon (within +/-180 deg). */
+export function unwrapLonNear(lon: number, refLon: number): number {
+  let out = lon;
+  while (out - refLon > 180) out -= 360;
+  while (out - refLon < -180) out += 360;
+  return out;
+}
+
 /** Point reached from (lat, lon) along initial true azimuth (degrees clockwise from north) for distNm nautical miles on WGS84. */
-export function geodesicDirect(latDeg: number, lonDeg: number, azimuthDeg: number, distNm: number): [lat: number, lon: number] {
+export function geodesicDirect(
+  latDeg: number,
+  lonDeg: number,
+  azimuthDeg: number,
+  distNm: number,
+  continuous = lonDeg < -180,
+): [lat: number, lon: number] {
   const s = distNm * METERS_PER_NM;
   if (s === 0) return [latDeg, lonDeg];
   const phi1 = latDeg * RAD;
@@ -61,8 +76,12 @@ export function geodesicDirect(latDeg: number, lonDeg: number, azimuthDeg: numbe
       (sigma + C * sinSigma * (cos2SigmaM + C * cosSigma * (-1 + 2 * cos2SigmaM * cos2SigmaM)));
 
   let lon2 = lonDeg + L * DEG;
-  if (lon2 > 180) lon2 -= 360;
-  else if (lon2 < -180) lon2 += 360;
+  if (continuous) {
+    lon2 = unwrapLonNear(lon2, lonDeg);
+  } else {
+    if (lon2 > 180) lon2 -= 360;
+    else if (lon2 < -180) lon2 += 360;
+  }
   return [phi2 * DEG, lon2];
 }
 
@@ -150,6 +169,7 @@ export function geodesicArcPoints(
   endLon: number,
   turnDir: "L" | "R",
   maxStepDeg = 5,
+  continuous = centerLon < -180 || startLon < -180 || endLon < -180,
 ): [lat: number, lon: number][] {
   const s0 = geodesicInverse(centerLat, centerLon, startLat, startLon);
   const s1 = geodesicInverse(centerLat, centerLon, endLat, endLon);
@@ -164,13 +184,17 @@ export function geodesicArcPoints(
   }
   const steps = Math.max(2, Math.ceil(Math.abs(sweep) / Math.max(1, maxStepDeg)));
   const out: [number, number][] = [[startLat, startLon]];
+  let prevLon = startLon;
   for (let i = 1; i < steps; i++) {
     const t = i / steps;
     const az = (s0.azimuth + sweep * t + 360) % 360;
     const rNm = s0.nm + (s1.nm - s0.nm) * t;
-    out.push(geodesicDirect(centerLat, centerLon, az, rNm));
+    const [la, rawLo] = geodesicDirect(centerLat, centerLon, az, rNm, continuous);
+    const lo = continuous ? unwrapLonNear(rawLo, prevLon) : rawLo;
+    prevLon = lo;
+    out.push([la, lo]);
   }
-  out.push([endLat, endLon]);
+  out.push([endLat, continuous ? unwrapLonNear(endLon, prevLon) : endLon]);
   return out;
 }
 
@@ -189,6 +213,7 @@ export function geodesicRayIntersection(
   az2Deg: number,
   second: "forward" | "inbound" | "either" = "forward",
   maxDistNm = 200,
+  continuous = lon1 < -180 || lon2 < -180,
 ): [lat: number, lon: number] | null {
   const a1 = az1Deg * RAD, a2 = az2Deg * RAD;
   const dx1 = Math.sin(a1), dy1 = Math.cos(a1);
@@ -198,8 +223,8 @@ export function geodesicRayIntersection(
   // How far along each: solved flat, then again for the gap left between the two geodesics until there is none.
   let t1 = 0, t2 = 0;
   for (let iter = 0; iter < 50; iter++) {
-    const [la1, lo1] = geodesicDirect(lat1, lon1, az1Deg, t1);
-    const [la2, lo2] = geodesicDirect(lat2, lon2, az2Deg, t2);
+    const [la1, lo1] = geodesicDirect(lat1, lon1, az1Deg, t1, continuous);
+    const [la2, lo2] = geodesicDirect(lat2, lon2, az2Deg, t2, continuous);
     let dl = lo2 - lo1;
     if (dl > 180) dl -= 360;
     else if (dl < -180) dl += 360;
@@ -229,10 +254,11 @@ export function geodesicRayCircleIntersection(
   centerLon: number,
   radiusNm: number,
   maxDistNm = 150,
+  continuous = startLon < -180 || centerLon < -180,
 ): [lat: number, lon: number] | null {
   if (!(radiusNm > 0)) return null;
   const f = (s: number) => {
-    const [la, lo] = geodesicDirect(startLat, startLon, azDeg, s);
+    const [la, lo] = geodesicDirect(startLat, startLon, azDeg, s, continuous);
     return geodesicNm(la, lo, centerLat, centerLon) - radiusNm;
   };
   const step = 0.25;
@@ -252,7 +278,7 @@ export function geodesicRayCircleIntersection(
           hi = mid;
         }
       }
-      return geodesicDirect(startLat, startLon, azDeg, 0.5 * (lo + hi));
+      return geodesicDirect(startLat, startLon, azDeg, 0.5 * (lo + hi), continuous);
     }
     prevS = s;
     prevV = v;

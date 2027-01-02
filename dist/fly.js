@@ -17,11 +17,11 @@ export function flightPaths(p) {
         out.push(next);
     return out;
 }
-/** flightPaths as one line. With only a missed approach, its first point. */
+/** flightPaths as one line. With only a missed approach, its first point; empty when a procedure has no paths. */
 export function flightLine(p) {
     const paths = flightPaths(p);
     if (!paths.length)
-        return [p.paths[0].pts[0]];
+        return p.paths[0]?.pts.length ? [p.paths[0].pts[0]] : [];
     const line = paths.flatMap((x) => x.pts);
     return line.filter((q, i) => i === 0 || !same(q, line[i - 1]));
 }

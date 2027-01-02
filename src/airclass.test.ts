@@ -125,3 +125,41 @@ test("near the E floor and 2,500 AGL", () => {
   assert.equal(nearBoundary(bare, grid, hl, ho, top + 250), true);
   assert.equal(nearBoundary(bare, grid, hl, ho, top + 700), false);
 });
+
+test("H-4 & M-3: E700 with floorRef MSL honors MSL floor, terrain callback sampler works, and antimeridian lon wraps cleanly", async () => {
+  // Synthetic E700 with floorRef="MSL" at 700 MSL over 500 ft island terrain: 800 MSL must be Class E (not G).
+  const synth: AirspaceFile = {
+    ...data,
+    bounds: { s: 50, w: -190, n: 72, e: -128 },
+    ground: 0,
+    areas: [
+      {
+        id: "e700-offshore-msl",
+        kind: "E700",
+        name: "OFFSHORE TEST",
+        floor: 700,
+        ceiling: 700,
+        floorRef: "MSL",
+        ceilRef: "MSL",
+        ground: 0,
+        rings: [[[52, -187], [52, -185], [53, -185], [53, -187]]],
+      },
+    ],
+  };
+  const sampler = (_lat: number, _lon: number) => 500;
+  assert.equal(groundFt(synth, sampler, 52.5, -186), 500);
+  assert.equal(classAt(synth, sampler, 52.5, -186, 800).kind, "E");
+  assert.equal(classAt(synth, sampler, 52.5, -186, 650).kind, "G");
+  // Positive east longitude (+174 deg = -186 deg) matches the exact same area and boundary.
+  assert.equal(classAt(synth, sampler, 52.5, 174.0, 800).kind, "E");
+  assert.equal(nearBoundary(synth, sampler, 52.5, 174.0, 800), true); // within 300 ft of 700 MSL floor
+
+  // Live check on maps/alaska around Shemya (+174.11361 E == -185.88639 W).
+  const ak: AirspaceFile = JSON.parse(readFileSync("maps/alaska/area.json", "utf8"));
+  const akFar = await decodeDem(readFileSync("maps/alaska/far.bin"));
+  assert.equal(groundFt(ak, akFar, 52.71222, 174.11361), groundFt(ak, akFar, 52.71222, -185.88639));
+  assert.deepEqual(
+    classAt(ak, akFar, 52.71222, 174.11361, 900),
+    classAt(ak, akFar, 52.71222, -185.88639, 900),
+  );
+});

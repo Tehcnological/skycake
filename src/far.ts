@@ -1,7 +1,7 @@
 // Airspace seen from far off on the USA and Alaska maps: every raised area of a type in one simplified mesh, so thousands
 // draw at once. The nearest areas stand in full instead (src/viewer.ts), and each area is in one or the other.
 import * as THREE from "three";
-import type { Area } from "./airspace.js";
+import { isSurface, type Area } from "./airspace.js";
 
 /** Points closer than this to the last one kept are left out, NM. */
 const DETAIL = 1.2;
@@ -13,9 +13,23 @@ export function thin(ring: number[][], least = DETAIL): number[][] {
     const last = out[out.length - 1];
     if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) >= least) out.push(p);
   }
+  if (out.length > 3 && Math.hypot(out[out.length - 1][0] - out[0][0], out[out.length - 1][1] - out[0][1]) < 1e-9) out.pop();
   if (out.length >= 3) return out;
   const n = ring.length;
   return n <= 3 ? ring : [ring[0], ring[Math.floor(n / 3)], ring[Math.floor((2 * n) / 3)]];
+}
+
+/** Far-layer floor altitude in feet MSL: SFC drops to -1,000 ft (sea-level Z-fight guard), AGL follows local ground + floorAgl. */
+export function farFloorFt(
+  a: Pick<Area, "floor" | "floorRef" | "floorAgl">,
+  surface: number,
+  groundFtAt: (x: number, z: number) => number,
+  x: number,
+  z: number,
+): number {
+  if (isSurface(a, surface)) return -1000;
+  if (a.floorRef === "AGL" && a.floorAgl !== undefined) return groundFtAt(x, z) + a.floorAgl;
+  return a.floor;
 }
 
 /** over: seen through, so it lies over the other airspace instead of taking its pixels. */
@@ -23,26 +37,52 @@ export type FarStyle = { color: number; roof: number; wall: number; walls: boole
 export type FarLayer = { group: THREE.Group; /** Draws the areas for which on is true. */ show(on: (a: Area) => boolean): void; /** Draws one area, or stops. */ one(a: Area, on: boolean): void; /** Its outlines. */ rims: THREE.LineSegments };
 
 /**
- * One type's areas. rings: on the map, NM. floor and ceiling: heights of an area at a point, NM; walls only where the type has
- * them.
+ * One type's areas. rings: on the map, NM; optional parallel holes array per ring.
+ * floor and ceiling: heights of an area at a point, NM; walls only where the type has them.
  */
-export function farLayer(areas: { area: Area; rings: number[][][] }[], s: FarStyle, floor: (a: Area, x: number, z: number) => number, ceiling: (a: Area, x: number, z: number) => number): FarLayer {
+export function farLayer(
+  areas: { area: Area; rings: number[][][]; holes?: number[][][][] }[],
+  s: FarStyle,
+  floor: (a: Area, x: number, z: number) => number,
+  ceiling: (a: Area, x: number, z: number) => number,
+): FarLayer {
   const at: number[] = [], roofs: number[] = [], sides: number[] = [], lines: number[] = [];
   /** Where each area's corners lie in the three indexes, and whether it is drawn. */
   const parts: { area: Area; at: [from: number, to: number][]; on: boolean }[] = [];
-  for (const { area, rings } of areas) {
+  for (const { area, rings, holes } of areas) {
     const from = [roofs.length, sides.length, lines.length];
-    for (const full of rings) {
-      const r = thin(full), first = at.length / 3, n = r.length;
-      // The top ring, then the bottom one.
-      for (const [x, z] of r) at.push(x, ceiling(area, x, z), z);
-      if (s.walls) for (const [x, z] of r) at.push(x, floor(area, x, z), z);
+    for (let ringIdx = 0; ringIdx < rings.length; ringIdx++) {
+      const r = thin(rings[ringIdx]);
+      const hRings = (holes?.[ringIdx] ?? []).map((h) => thin(h)).filter((h) => h.length >= 3);
+      const contours = [r, ...hRings];
+      const first = at.length / 3;
+      const topCount = contours.reduce((sum, c) => sum + c.length, 0);
+      // The top contours (outer then holes), then the bottom ones in the same order.
+      for (const c of contours) for (const [x, z] of c) at.push(x, ceiling(area, x, z), z);
+      if (s.walls) for (const c of contours) for (const [x, z] of c) at.push(x, floor(area, x, z), z);
       // A type that is only a line has no fill at all: an unseen one would still take its pixels from others (one layer).
-      if (s.roof) for (const tri of THREE.ShapeUtils.triangulateShape(r.map(([x, z]) => new THREE.Vector2(x, z)), [])) roofs.push(...tri.map((i) => first + i));
-      for (let i = 0; i < n; i++) {
-        const j = (i + 1) % n;
-        lines.push(first + i, first + j);
-        if (s.walls) sides.push(first + i, first + n + i, first + j, first + j, first + n + i, first + n + j);
+      if (s.roof) {
+        const tris = THREE.ShapeUtils.triangulateShape(
+          r.map(([x, z]) => new THREE.Vector2(x, z)),
+          hRings.map((h) => h.map(([x, z]) => new THREE.Vector2(x, z))),
+        );
+        for (const tri of tris) roofs.push(first + tri[0], first + tri[1], first + tri[2]);
+      }
+      let offset = 0;
+      for (const c of contours) {
+        const n = c.length;
+        for (let i = 0; i < n; i++) {
+          const j = (i + 1) % n;
+          const aTop = first + offset + i;
+          const bTop = first + offset + j;
+          lines.push(aTop, bTop);
+          if (s.walls) {
+            const aBot = first + topCount + offset + i;
+            const bBot = first + topCount + offset + j;
+            sides.push(aTop, aBot, bTop, bTop, aBot, bBot);
+          }
+        }
+        offset += n;
       }
     }
     parts.push({ area, at: [roofs, sides, lines].map((l, i) => [from[i], l.length]), on: false });

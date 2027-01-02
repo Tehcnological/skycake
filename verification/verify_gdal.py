@@ -1,6 +1,7 @@
 """
 Layer 2 Independent Open-Source GIS Oracle (GDAL / OGR GEOS + PROJ).
-Validates all 17 SkyCake regions on disk (including lossless SCD1 dem.bin and max.bin decoding):
+Validates all 17 SkyCake regions (`data/*`) AND both national maps (`maps/usa`, `maps/alaska`),
+including lossless SCD1 dem/maxDem and national terrain/terrain-max block decoding:
   - OGC IsValid() on every individual Polygon AND full MultiPolygon per area (catching overlapping sibling outer rings)
   - Zero flattened/nested exterior rings
   - Explicit vertical reference presence and zero missing maxDem products
@@ -15,6 +16,7 @@ from osgeo import ogr, osr, gdal
 gdal.UseExceptions()
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
+MAPS = ROOT / "maps"
 
 WGS84_A = 6378137.0
 WGS84_F = 1.0 / 298.257223563
@@ -28,14 +30,9 @@ def decode_scd1(path: Path) -> np.ndarray:
     if len(raw) >= 8 and raw[:4] == b"SCD1":
         nx, ny = struct.unpack("<HH", raw[4:8])
         zz = np.frombuffer(gzip.decompress(raw[8:]), dtype="<u2").reshape(ny, nx)
-        diff = ((zz >> 1).astype(np.int32)) ^ (-(zz & 1).astype(np.int32))
-        out = np.zeros((ny, nx), dtype=np.int32)
-        for j in range(ny):
-            for i in range(nx):
-                pred = 0 if (i == 0 and j == 0) else (out[0, i - 1] if j == 0 else (out[j - 1, 0] if i == 0 else out[j, i - 1] + out[j - 1, i] - out[j - 1, i - 1]))
-                val = (pred + diff[j, i]) & 0xFFFF
-                out[j, i] = val - 65536 if val >= 32768 else val
-        return out.astype("<i2")
+        diff = ((zz >> 1).astype(np.int64)) ^ (-(zz & 1).astype(np.int64))
+        out = np.cumsum(np.cumsum(diff, axis=1, dtype=np.int64), axis=0, dtype=np.int64)
+        return (out & 0xFFFF).astype(np.uint16).view("<i2")
     return np.frombuffer(raw, dtype="<i2")
 
 
@@ -90,9 +87,10 @@ def make_ogr_poly(outer, holes=None):
 
 def main():
     totals = {
-        "regions": 0, "areas": 0, "outer_polys": 0, "hole_rings": 0,
+        "regions": 0, "national_maps": 0, "areas": 0, "outer_polys": 0, "hole_rings": 0,
         "invalid_polys": 0, "invalid_multipolys": 0, "nested_outer_errors": 0,
         "missing_altref": 0, "missing_maxdem": 0, "dem_max_violations": 0,
+        "national_blocks_checked": 0,
         "dem_bytes": 0, "max_dem_bytes": 0,
     }
     invalid_list = []
@@ -102,13 +100,20 @@ def main():
     dca_err_ft = None
     disney_err_ft = None
 
-    for rdir in sorted(DATA.iterdir()):
-        if not rdir.is_dir() or not (rdir / "area.json").exists():
-            continue
-        totals["regions"] += 1
+    targets = [("data", d) for d in sorted(DATA.iterdir()) if d.is_dir() and (d / "area.json").exists()]
+    if MAPS.exists():
+        targets += [("maps", d) for d in sorted(MAPS.iterdir()) if d.is_dir() and (d / "area.json").exists()]
+
+    for scope, rdir in targets:
+        if scope == "data":
+            totals["regions"] += 1
+        else:
+            totals["national_maps"] += 1
+        label = f"{scope}/{rdir.name}"
         ad = json.loads((rdir / "area.json").read_text(encoding="utf-8"))
         dem_path = rdir / ad["dem"]["url"]
-        totals["dem_bytes"] += dem_path.stat().st_size
+        if scope == "data":
+            totals["dem_bytes"] += dem_path.stat().st_size
         dem = decode_scd1(dem_path).reshape(ad["dem"]["ny"], ad["dem"]["nx"])
         if not ad.get("maxDem"):
             totals["missing_maxdem"] += 1
@@ -117,15 +122,33 @@ def main():
             if not mp_path.exists():
                 totals["missing_maxdem"] += 1
             else:
-                totals["max_dem_bytes"] += mp_path.stat().st_size
+                if scope == "data":
+                    totals["max_dem_bytes"] += mp_path.stat().st_size
                 mdem = decode_scd1(mp_path).reshape(ad["maxDem"]["ny"], ad["maxDem"]["nx"])
                 if int(np.sum(mdem < dem)) > 0:
                     totals["dem_max_violations"] += 1
 
-        # DEM vs CIFP airport elevation residuals
-        for apt in ad.get("airports", []):
-            est = bilinear_ft(dem, ad["bounds"], apt["lat"], apt["lon"])
-            airport_res_ft.append(est - apt["elev"])
+        if scope == "maps":
+            tdir, tmaxdir = rdir / "terrain", rdir / "terrain-max"
+            if not tdir.exists() or not tmaxdir.exists():
+                totals["missing_maxdem"] += 1
+            else:
+                for bpath in sorted(tdir.glob("*.bin")):
+                    mpath = tmaxdir / bpath.name
+                    if not mpath.exists():
+                        totals["missing_maxdem"] += 1
+                        continue
+                    rep_b = decode_scd1(bpath)
+                    max_b = decode_scd1(mpath)
+                    totals["national_blocks_checked"] += 1
+                    if rep_b.shape != max_b.shape or int(np.sum(max_b < rep_b)) > 0:
+                        totals["dem_max_violations"] += 1
+
+        # Regional DEM vs CIFP airport elevation residuals
+        if scope == "data":
+            for apt in ad.get("airports", []):
+                est = bilinear_ft(dem, ad["bounds"], apt["lat"], apt["lon"])
+                airport_res_ft.append(est - apt["elev"])
 
         for a in ad["areas"]:
             totals["areas"] += 1
@@ -141,19 +164,19 @@ def main():
                 p = make_ogr_poly(r, hs)
                 if not p.IsValid():
                     totals["invalid_polys"] += 1
-                    invalid_list.append(f"{rdir.name}/{a['id']}[{idx}]")
+                    invalid_list.append(f"{label}/{a['id']}[{idx}]")
                 polys.append(p)
                 mp.AddGeometry(p)
             if len(polys) > 1 and not mp.IsValid():
                 totals["invalid_multipolys"] += 1
-                invalid_mp_list.append(f"{rdir.name}/{a['id']}")
+                invalid_mp_list.append(f"{label}/{a['id']}")
             for i in range(len(polys)):
                 for j in range(len(polys)):
                     if i != j and polys[j].GetArea() < polys[i].GetArea() and polys[i].Contains(polys[j]):
                         totals["nested_outer_errors"] += 1
-                        nested_list.append(f"{rdir.name}/{a['id']}[{j} in {i}]")
+                        nested_list.append(f"{label}/{a['id']}[{j} in {i}]")
 
-            if a["kind"] == "DC60":
+            if scope == "data" and a["kind"] == "DC60":
                 b = ad["bounds"]
                 errs = []
                 for la, lo in a["rings"][0]:
@@ -161,7 +184,7 @@ def main():
                         errs.append(abs(vincenty_inverse_m(38.85944, -77.03644, la, lo) - 60.0 * NM_M) * FT_PER_M)
                 if errs:
                     dca_err_ft = round(max(errs), 2)
-            if a["name"] == "DISNEYLAND THEME PARK TFR":
+            if scope == "data" and a["name"] == "DISNEYLAND THEME PARK TFR":
                 errs = [abs(vincenty_inverse_m(33 + 48/60 + 5/3600, -(117 + 55/60 + 17/3600), la, lo) - 3.0 * NM_M) * FT_PER_M for la, lo in a["rings"][0]]
                 if errs:
                     disney_err_ft = round(max(errs), 2)
