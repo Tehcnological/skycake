@@ -606,7 +606,7 @@ export async function build(
       group.traverse((o) => {
         const m = o as THREE.Mesh;
         m.geometry?.dispose();
-        for (const x of [m.material ?? []].flat()) if (x.userData.own) x.dispose();
+        for (const x of [m.material ?? []].flat()) if (!country || x.userData.own) x.dispose();
       });
       group.clear();
       live.picks = [];
@@ -801,7 +801,7 @@ export async function build(
   let obstacleMasts: THREE.InstancedMesh | null = null;
   let obstacleTips: THREE.InstancedMesh | null = null;
   let layObstacles = () => {};
-  let updateObstaclesTerrain = (_loaded: Bounds) => {};
+  let updateObstaclesTerrain = (_loaded?: Bounds) => {};
   let obstacleLoad: Promise<void> | null = null;
   const ensureObstacles = () => {
     if (obstacleLoad) return obstacleLoad;
@@ -860,7 +860,7 @@ export async function build(
           for (let i = 0; i < obstacleSpots.length; i++) {
             const s = obstacleSpots[i];
             const it = s.obstacle;
-            if (it.lat < loaded.s || it.lat > loaded.n || it.lon < loaded.w || it.lon > loaded.e) continue;
+            if (loaded && (it.lat < loaded.s || it.lat > loaded.n || it.lon < loaded.w || it.lon > loaded.e)) continue;
             const baseY = Math.min(groundAt(s.x, s.z), nm(it.amsl - it.agl - 250));
             if (Math.abs(baseY - s.baseY) < 1e-4) continue;
             const h = Math.max(nm(100), nm(it.amsl) - baseY);
@@ -1704,6 +1704,7 @@ export async function build(
     camera.updateProjectionMatrix();
     // A new shape (full screen, a turned phone) would clip what was in view.
     if (changed && framed) frame(framed.spots, framed.tilt, true);
+    if (streamed) streamedBusy = true;
     // Drawn now: setSize clears the canvas, and waiting for the next frame shows it blank (a flash while dragging the
     // plate's divider). Not before the loop starts, when the scene is still being built.
     if (looping) draw();
@@ -1721,7 +1722,10 @@ export async function build(
       if (on) {
         const had = !!obstacleLoad;
         await ensureObstacles();
-        if (had) layObstacles();
+        if (had) {
+          updateObstaclesTerrain();
+          layObstacles();
+        }
       } else {
         label(null, 0, 0);
       }
@@ -2028,6 +2032,7 @@ export async function build(
       controls.dispose();
       streamed?.dispose();
       for (const l of lives) l.clear?.();
+      widened.length = 0;
       for (const m of shared.values()) m.dispose();
       shared.clear();
       for (const f of far.values()) {
@@ -2072,6 +2077,7 @@ export async function build(
       badgeBox.remove();
       el3d.remove();
       renderer.dispose();
+      renderer.forceContextLoss?.();
     },
   };
 

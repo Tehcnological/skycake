@@ -353,7 +353,7 @@ export function freeRoam(c) {
         const wanted = sceneOf(r);
         const load = (refs) => Promise.all(refs.map(async (p) => (await c.procedures(p.airport)).find((x) => x.name === p.name)));
         const [loaded, framing] = await Promise.all([load(wanted.procedures ?? []), load(framedOnly(wanted))]);
-        if (mine !== ticket)
+        if (mine !== ticket || signal.aborted)
             return;
         // The toggles are read now, after the files arrived, so one pressed during the load is not undone.
         const scene = { ...wanted, raise: raiseNow(c.first, shown ? v.raisedAreas() : null), tags: tagsOn, height: scale, chart };
@@ -702,6 +702,22 @@ export function freeRoam(c) {
             back();
         });
     }
+    // Mount lifecycle cleanup: tears down document/media listeners, plate observers, and picker on remount/unmount.
+    const onUnmount = () => {
+        ticket++;
+        inView?.stop();
+        inView = null;
+        off.abort();
+        plates.destroy();
+        document.documentElement.classList.remove("skycake-full");
+    };
+    if (c.signal) {
+        if (c.signal.aborted) {
+            onUnmount();
+            return Promise.resolve();
+        }
+        c.signal.addEventListener("abort", onUnmount, { once: true, signal });
+    }
     sheet(null);
     return refresh(true);
 }
@@ -721,10 +737,22 @@ export function wakeOnTap(c) {
     const change = () => asleep(true);
     phone.addEventListener("change", change);
     asleep(true);
-    return () => {
+    let undone = false;
+    const undo = () => {
+        if (undone)
+            return;
+        undone = true;
         seen.disconnect();
         phone.removeEventListener("change", change);
         button.remove();
         fig.classList.remove("sc-asleep");
+        c.signal?.removeEventListener("abort", undo);
     };
+    if (c.signal) {
+        if (c.signal.aborted)
+            undo();
+        else
+            c.signal.addEventListener("abort", undo, { once: true });
+    }
+    return undo;
 }

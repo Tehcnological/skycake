@@ -327,6 +327,15 @@ const mounted = new WeakMap<HTMLElement, () => void>();
 export async function mount(host: HTMLElement, o: Options): Promise<void> {
   mounted.get(host)?.();
   mounted.delete(host);
+  const ac = new AbortController();
+  const { signal } = ac;
+  let mountedView: { dispose: () => void } | null = null;
+  const teardown = () => {
+    ac.abort();
+    mountedView?.dispose();
+    mountedView = null;
+  };
+  mounted.set(host, teardown);
   const L: Labels = { ...LABELS, ...o.labels, camera: { ...LABELS.camera, ...o.labels?.camera }, kinds: { ...LABELS.kinds, ...o.labels?.kinds }, groups: { ...LABELS.groups, ...o.labels?.groups }, charts: { ...LABELS.charts, ...o.labels?.charts }, modes: { ...LABELS.modes, ...o.labels?.modes }, ask: { ...LABELS.ask, ...o.labels?.ask } };
   const base = new URL(o.base, location.href);
   const url = (p: string) => new URL(p, base).href;
@@ -347,15 +356,16 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
     fig.addEventListener("skycake-loading", (e) => {
       const msg = L.loadStep((e as CustomEvent).detail?.step);
       if (msg && loadStatus) loadStatus.textContent = msg;
-    });
+    }, { signal });
   }
   host.replaceChildren(fig);
 
   try {
-    const data: AirspaceFile = await fetch(url("area.json")).then((r) => {
+    const data: AirspaceFile = await fetch(url("area.json"), { signal }).then((r) => {
       if (!r.ok) throw new Error(`skycake: ${r.status} for ${url("area.json")}`);
       return r.json();
     });
+    if (signal.aborted) return;
     // Data built for an older engine can hold areas this one doesn't draw (the ADIZ, Class E by its floor).
     data.areas = data.areas.filter((x) => KINDS.includes(x.kind));
     // The viewer takes absolute URLs.
@@ -373,14 +383,22 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
     // (including in background tabs).
     if (!o.close) {
       await new Promise<void>((done) => {
-        new IntersectionObserver(([e], io) => {
+        if (signal.aborted) return done();
+        const io = new IntersectionObserver(([e]) => {
           if (!e.isIntersecting) return;
           io.disconnect();
           done();
-        }).observe(view);
+        });
+        io.observe(view);
+        signal.addEventListener("abort", () => {
+          io.disconnect();
+          done();
+        }, { once: true });
       });
     }
+    if (signal.aborted) return;
     const { build, fraction, START_SCALE } = await import("./viewer.js");
+    if (signal.aborted) return;
     const show = (a: Area | null, x: number, y: number) => {
       tip.hidden = !a;
       if (!a) return;
@@ -411,7 +429,11 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
       a11y.on,
       showObstacle,
     );
-    mounted.set(host, () => v.dispose());
+    if (signal.aborted) {
+      v.dispose();
+      return;
+    }
+    mountedView = v;
 
     // Keyboard: arrows turn the view, Shift and arrows move it, + and - zoom, only while the view has focus.
     const { turn: STEP, pan: PAN, zoom: ZOOM } = STEPS;
@@ -436,17 +458,17 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
       e.preventDefault();
       if (view.hasAttribute("data-pen") && ["+", "=", "-"].includes(e.key)) return;
       act[e.key]();
-    });
+    }, { signal });
 
     // Every mode: CSS covers most browsers; iPhone Safari also needs its own gesture events stopped, or a pinch zooms
     // the page. sc-preview (free roam's map in the page on a phone) and sc-asleep (a walkthrough's or quiz's, until tapped)
     // leave them to the page.
     const taken = () => !fig.classList.contains("sc-preview") && !(fig.classList.contains("sc-asleep") && !fig.classList.contains("full"));
-    for (const t of ["gesturestart", "gesturechange", "gestureend"]) fig.addEventListener(t, (e) => taken() && e.preventDefault());
-    fig.addEventListener("dblclick", (e) => taken() && !(e.target instanceof HTMLInputElement) && e.preventDefault());
-    fig.addEventListener("touchmove", (e) => fig.classList.contains("full") && e.touches.length > 1 && e.preventDefault(), { passive: false });
+    for (const t of ["gesturestart", "gesturechange", "gestureend"]) fig.addEventListener(t, (e) => taken() && e.preventDefault(), { signal });
+    fig.addEventListener("dblclick", (e) => taken() && !(e.target instanceof HTMLInputElement) && e.preventDefault(), { signal });
+    fig.addEventListener("touchmove", (e) => fig.classList.contains("full") && e.touches.length > 1 && e.preventDefault(), { passive: false, signal });
     // A long press on the map would open the browser's menu. The search box keeps its own, for paste.
-    if (matchMedia("(pointer: coarse)").matches) fig.addEventListener("contextmenu", (e) => e.target instanceof HTMLInputElement || e.preventDefault());
+    if (matchMedia("(pointer: coarse)").matches) fig.addEventListener("contextmenu", (e) => e.target instanceof HTMLInputElement || e.preventDefault(), { signal });
 
     const loaded = new Map<string, Promise<Procedure[]>>();
     const procedures = (id: string) => {
@@ -454,9 +476,17 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
       return loaded.get(id)!;
     };
     const { freeRoam } = await import("./freeroam.js");
+    if (signal.aborted) {
+      teardown();
+      return;
+    }
     const { zoomButtons } = await import("./pad.js");
+    if (signal.aborted) {
+      teardown();
+      return;
+    }
     const airport = o.airport ?? null;
-    const context: Context = { fig, view: v, data, first: firstScene(o, data, (m) => console.warn(m)), airport, labels: L, procedures, url, startScale: START_SCALE, close: o.close, a11y: a11y.on, title: o.title };
+    const context: Context = { fig, view: v, data, first: firstScene(o, data, (m) => console.warn(m)), airport, labels: L, procedures, url, startScale: START_SCALE, close: o.close, a11y: a11y.on, title: o.title, signal };
     view.append(h("div", { class: "sc-pen-zoom", role: "group", "aria-label": L.camera.group }, ...zoomButtons(context)));
     // Free roam's new controls are always built and shown by CSS, so the switch changes the mode in place.
     if (a11y.row)
@@ -468,6 +498,7 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
       };
     const mode = o.mode ?? "explore";
     const ready = () => {
+      if (signal.aborted) return;
       fig.classList.remove("sc-busy");
       loader?.remove();
     };
@@ -475,16 +506,33 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
       await freeRoam(context);
       return ready();
     }
-    const explore = (from: Scene, back?: () => void) => void freeRoam({ ...context, first: from, back });
+    const explore = (from: Scene, back?: () => void) => {
+      if (signal.aborted) return;
+      void freeRoam({ ...context, first: from, back });
+    };
     if ("quiz" in mode) {
       const { quiz } = await import("./quizui.js");
+      if (signal.aborted) {
+        teardown();
+        return;
+      }
       await quiz(context, mode, o.onResult ?? (() => {}), explore);
       return ready();
     }
     const { player } = await import("./player.js");
+    if (signal.aborted) {
+      teardown();
+      return;
+    }
     await player(context, mode.walkthrough, mode.next, explore);
     ready();
   } catch (err) {
+    if (signal.aborted) {
+      teardown();
+      return;
+    }
+    teardown();
+    if (mounted.get(host) === teardown) mounted.delete(host);
     if (loader) {
       const retry = h("button", { type: "button", class: "sc-pill sc-retry" }, L.retry);
       retry.addEventListener("click", () => void mount(host, o).catch((e) => console.error(e)));

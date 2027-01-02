@@ -35,6 +35,8 @@ export type Context = {
   title?: { name: string; note?: string };
   /** Free roam entered from a quiz: a button that leaves free roam and goes back to it. */
   back?: () => void;
+  /** Mount lifecycle abort signal: tears down external listeners and observers on unmount/remount. */
+  signal?: AbortSignal;
 };
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -373,7 +375,7 @@ export function freeRoam(c: Context): Promise<void> {
     const wanted = sceneOf(r);
     const load = (refs: ProcedureRef[]) => Promise.all(refs.map(async (p) => (await c.procedures(p.airport)).find((x) => x.name === p.name)));
     const [loaded, framing] = await Promise.all([load(wanted.procedures ?? []), load(framedOnly(wanted))]);
-    if (mine !== ticket) return;
+    if (mine !== ticket || signal.aborted) return;
     // The toggles are read now, after the files arrived, so one pressed during the load is not undone.
     const scene: Scene = { ...wanted, raise: raiseNow(c.first, shown ? v.raisedAreas() : null), tags: tagsOn, height: scale as 1 | 4, chart };
     let resolved;
@@ -692,6 +694,22 @@ export function freeRoam(c: Context): Promise<void> {
       back();
     });
   }
+  // Mount lifecycle cleanup: tears down document/media listeners, plate observers, and picker on remount/unmount.
+  const onUnmount = () => {
+    ticket++;
+    inView?.stop();
+    inView = null;
+    off.abort();
+    plates.destroy();
+    document.documentElement.classList.remove("skycake-full");
+  };
+  if (c.signal) {
+    if (c.signal.aborted) {
+      onUnmount();
+      return Promise.resolve();
+    }
+    c.signal.addEventListener("abort", onUnmount, { once: true, signal });
+  }
   sheet(null);
   return refresh(true);
 }
@@ -712,10 +730,19 @@ export function wakeOnTap(c: Context): () => void {
   const change = () => asleep(true);
   phone.addEventListener("change", change);
   asleep(true);
-  return () => {
+  let undone = false;
+  const undo = () => {
+    if (undone) return;
+    undone = true;
     seen.disconnect();
     phone.removeEventListener("change", change);
     button.remove();
     fig.classList.remove("sc-asleep");
+    c.signal?.removeEventListener("abort", undo);
   };
+  if (c.signal) {
+    if (c.signal.aborted) undo();
+    else c.signal.addEventListener("abort", undo, { once: true });
+  }
+  return undo;
 }

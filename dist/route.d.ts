@@ -11,6 +11,8 @@ export declare const DEFAULT_CLIMB_FT_PER_NM = 400;
 export declare const DEFAULT_DESCENT_FT_PER_NM = 300;
 /** Default horizontal sampling interval along geodesic legs in NM. */
 export declare const DEFAULT_SAMPLE_STEP_NM = 0.5;
+/** Maximum total interpolated samples across a route to bound CPU work on long multi-point routes. */
+export declare const MAX_ROUTE_SAMPLES = 2000;
 export declare const TERRAIN_DISCLAIMER = "Terrain clearance check uses elevation grid only; it is not an obstacle check.";
 /** Special use and special-rule airspace kinds checked directly alongside classAt(). */
 export declare const SPECIAL_CROSSING_KINDS: readonly Kind[];

@@ -28,6 +28,8 @@ export type Context = {
     };
     /** Free roam entered from a quiz: a button that leaves free roam and goes back to it. */
     back?: () => void;
+    /** Mount lifecycle abort signal: tears down external listeners and observers on unmount/remount. */
+    signal?: AbortSignal;
 };
 export declare function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string | boolean | undefined>, ...kids: (Node | string)[]): HTMLElementTagNameMap[K];
 /** An inline stroke icon built as elements, so strict CSPs allow it. */

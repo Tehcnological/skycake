@@ -254,6 +254,32 @@ test("14 CFR 91.159 (VFR) and 91.179 (IFR) at exact course and altitude edges", 
   assert.equal(belowMea.belowMea, true);
   assert.equal(belowMea.suggestedFt, 9000);
   assert.ok(belowMea.note && /MEA/i.test(belowMea.note));
+
+  // M2: IFR wrong-hemisphere suggested altitude must stay >= MEA with valid 14 CFR 91.179 parity
+  for (const [meaFt, expectedSuggested] of [
+    [5000, 6000],
+    [7000, 8000],
+    [9000, 10000],
+  ] as const) {
+    const west = cruisingAltitudeNote({
+      rules: "ifr",
+      altitudeFt: meaFt,
+      courseDeg: 270,
+      airwayMeaFt: meaFt,
+    });
+    assert.equal(west.ok, false);
+    assert.equal(west.belowMea, false);
+    assert.equal(west.suggestedFt, expectedSuggested, `westbound MEA ${meaFt} must suggest ${expectedSuggested}`);
+    assert.ok(west.suggestedFt! >= meaFt);
+  }
+  const eastEvenMea = cruisingAltitudeNote({
+    rules: "ifr",
+    altitudeFt: 6000,
+    courseDeg: 90,
+    airwayMeaFt: 6000,
+  });
+  assert.equal(eastEvenMea.ok, false);
+  assert.equal(eastEvenMea.suggestedFt, 7000);
 });
 
 test("link encoding round-trip and adversarial/malformed rejection", () => {
@@ -319,6 +345,10 @@ test("link encoding round-trip and adversarial/malformed rejection", () => {
     toBase64Url({ v: 1, r: "v", a: 5500, t: 110, wd: 0, ws: -5, g: 8, p: [["c", 33, -111, "NEGWIND"]] }),
     toBase64Url({ v: 1, r: "v", a: 5500, t: 110, wd: 0, ws: 0, g: -1, p: [["c", 33, -111, "NEGGPH"]] }),
     toBase64Url({ v: 1, r: "v", a: 5500, t: 110, wd: 0, ws: 0, g: 8, p: [["x", 33, -111, "BADKIND"]] }),
+    // M1: prototype keys must be rejected cleanly by Object.hasOwn
+    toBase64Url({ v: 1, r: "v", a: 5500, t: 110, wd: 0, ws: 0, g: 8, p: [["constructor", 33, -111, "PROTO1"]] }),
+    toBase64Url({ v: 1, r: "v", a: 5500, t: 110, wd: 0, ws: 0, g: 8, p: [["toString", 33, -111, "PROTO2"]] }),
+    toBase64Url({ v: 1, r: "v", a: 5500, t: 110, wd: 0, ws: 0, g: 8, p: [["__proto__", 33, -111, "PROTO3"]] }),
     toBase64Url({ v: 1, r: "v", a: 5500, t: 110, wd: 0, ws: 0, g: 8, la: [5500], p: [["c", 33, -111, "BADLA"]] }),
     Buffer.from('{"v":1,"r":"v","a":NaN,"t":110,"wd":0,"ws":0,"g":8,"p":[["c",33,-111,"A"]]}', "utf8").toString("base64url"),
     Buffer.from('{"v":1,"r":"v","a":Infinity,"t":110,"wd":0,"ws":0,"g":8,"p":[["c",33,-111,"A"]]}', "utf8").toString("base64url"),
@@ -474,4 +504,139 @@ test("planRoute handles antimeridian Alaska legs and invalid wind legs cleanly",
   assert.equal(badWind.totalFuelGal, null);
   assert.equal(badWind.legs[0].headingDeg, null);
   assert.equal(badWind.legs[0].gsKt, null);
+});
+
+test("M3: long 32-point cross-country/global route caps total samples and completes quickly", () => {
+  const phx = loadArea("phoenix");
+  // Alternating global points spanning > 200,000 NM across 31 legs
+  const points: RoutePoint[] = Array.from({ length: MAX_ROUTE_POINTS }, (_, i) => ({
+    name: `P${i}`,
+    lat: i % 2 === 0 ? 48.0 : -45.0,
+    lon: i % 2 === 0 ? -122.0 : 140.0,
+    kind: "custom",
+  }));
+  const longPlan: RoutePlan = {
+    points,
+    rules: "ifr",
+    cruiseFt: 11000,
+    tasKt: 150,
+    windDirDeg: 0,
+    windKt: 0,
+    gph: 10,
+  };
+
+  const t0 = performance.now();
+  const { crossings, profile } = sampleRouteCrossings(longPlan, phx, null);
+  const elapsedMs = performance.now() - t0;
+
+  assert.ok(Array.isArray(crossings));
+  assert.ok(
+    profile.samples.length <= 2100,
+    `expected bounded samples <= 2100, got ${profile.samples.length}`,
+  );
+  assert.ok(
+    elapsedMs < 200,
+    `expected long 32-point route sampling in < 200 ms, took ${elapsedMs.toFixed(1)} ms`,
+  );
+});
+
+test("L5: exiting and re-entering an airspace emits two separate crossings instead of merging across the gap", () => {
+  const boxArea: AirspaceFile = {
+    edition: "test",
+    bounds: { s: 32, n: 35, w: -113, e: -110 },
+    ground: 1000,
+    charts: { sectional: "sectional.webp" },
+    dem: { url: "dem.bin", nx: 2, ny: 2 },
+    airports: [],
+    airways: [],
+    waypoints: [],
+    areas: [
+      {
+        id: "test-class-d",
+        kind: "D",
+        name: "TEST D",
+        floor: 1000,
+        ceiling: 4000,
+        floorRef: "SFC",
+        rings: [
+          [
+            [33.0, -112.0],
+            [33.0, -111.8],
+            [33.2, -111.8],
+            [33.2, -112.0],
+          ],
+        ],
+      },
+      {
+        id: "test-moa",
+        kind: "MOA",
+        name: "TEST MOA",
+        floor: 2000,
+        ceiling: 8000,
+        rings: [
+          [
+            [33.0, -112.0],
+            [33.0, -111.8],
+            [33.2, -111.8],
+            [33.2, -112.0],
+          ],
+        ],
+      },
+    ],
+  };
+
+  // Start outside west -> cross through the airspace -> exit well east -> loop back across the airspace again
+  const plan: RoutePlan = {
+    points: [
+      { name: "W1", lat: 33.1, lon: -112.15, kind: "custom" },
+      { name: "E1", lat: 33.1, lon: -111.65, kind: "custom" },
+      { name: "E2", lat: 33.15, lon: -111.65, kind: "custom" },
+      { name: "W2", lat: 33.15, lon: -112.15, kind: "custom" },
+    ],
+    rules: "vfr",
+    cruiseFt: 3000,
+    tasKt: 110,
+    windDirDeg: 0,
+    windKt: 0,
+    gph: 8,
+  };
+
+  const { crossings } = sampleRouteCrossings(plan, boxArea, () => 1000, { stepNm: 0.5 });
+  const dVisits = crossings.filter((c) => c.id === "test-class-d");
+  const moaVisits = crossings.filter((c) => c.id === "test-moa");
+
+  assert.equal(dVisits.length, 2, `expected 2 separate Class D crossings, got ${JSON.stringify(dVisits)}`);
+  assert.ok(dVisits[0].exitNm < dVisits[1].entryNm - 1, "first exit must precede second entry with a gap");
+  assert.equal(moaVisits.length, 2, `expected 2 separate MOA crossings, got ${JSON.stringify(moaVisits)}`);
+  assert.ok(moaVisits[0].exitNm < moaVisits[1].entryNm - 1, "first MOA exit must precede second entry with a gap");
+});
+
+test("L6: encodeRouteParam truncates multi-byte UTF-8 names to stay within MAX_ENCODED_LEN and round-trip cleanly", () => {
+  const multiByteName = "\u3042".repeat(64); // 64 three-byte UTF-8 characters (192 UTF-8 bytes raw)
+  const plan: RoutePlan = {
+    points: Array.from({ length: MAX_ROUTE_POINTS }, (_, i) => ({
+      id: `\u6771${i}`,
+      name: multiByteName,
+      lat: 33 + i * 0.05,
+      lon: -112 + i * 0.05,
+      kind: "custom",
+      elevFt: 1200 + i,
+      variationDeg: 10.5,
+    })),
+    rules: "ifr",
+    cruiseFt: 7000,
+    tasKt: 120,
+    windDirDeg: 270,
+    windKt: 15,
+    gph: 9,
+  };
+
+  const encoded = encodeRouteParam(plan);
+  assert.ok(encoded.length <= 8192, `encoded length ${encoded.length} must be <= 8192`);
+  const decoded = decodeRouteParam(encoded);
+  assert.ok(decoded, "32-point multi-byte UTF-8 route link must decode cleanly");
+  assert.equal(decoded.points.length, MAX_ROUTE_POINTS);
+  assert.ok(decoded.points.every((p) => p.name.length > 0 && p.name.length <= 64));
+  // Deterministic round-trip of the decoded plan
+  assert.deepEqual(decodeRouteParam(encodeRouteParam(decoded)), decoded);
 });

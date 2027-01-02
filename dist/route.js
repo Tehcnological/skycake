@@ -4,7 +4,7 @@
 // Not for navigation.
 import { classAt, groundFt, needs } from "./airclass.js";
 import { areaCeilingText, areaFloorText, areasAt, ceilingFtAt, floorFtAt, groundOf, } from "./airspace.js";
-import { geodesicDirect, geodesicInverse, geodesicNm } from "./geodesic.js";
+import { geodesicDirect, geodesicInverse, geodesicNm, unwrapLonNear } from "./geodesic.js";
 const RAD = Math.PI / 180;
 const DEG = 180 / Math.PI;
 /** Maximum waypoints accepted in a route link or plan to bound untrusted input. */
@@ -17,6 +17,8 @@ export const DEFAULT_CLIMB_FT_PER_NM = 400;
 export const DEFAULT_DESCENT_FT_PER_NM = 300;
 /** Default horizontal sampling interval along geodesic legs in NM. */
 export const DEFAULT_SAMPLE_STEP_NM = 0.5;
+/** Maximum total interpolated samples across a route to bound CPU work on long multi-point routes. */
+export const MAX_ROUTE_SAMPLES = 2000;
 export const TERRAIN_DISCLAIMER = "Terrain clearance check uses elevation grid only; it is not an obstacle check.";
 /** Special use and special-rule airspace kinds checked directly alongside classAt(). */
 export const SPECIAL_CROSSING_KINDS = [
@@ -42,15 +44,6 @@ function lonInBounds(lon, bounds) {
     if (bounds && bounds.w < -180 && lon > bounds.e)
         return lon - 360;
     return lon;
-}
-/** Choose a consistent longitude branch near a reference longitude (preserves Alaska lon < -180). */
-function unwrapLonNear(lon, refLon) {
-    let out = lon;
-    while (out - refLon > 180)
-        out -= 360;
-    while (out - refLon < -180)
-        out += 360;
-    return out;
 }
 function sampleElevation(data, sampler, lat, lon) {
     if (typeof sampler === "function")
@@ -470,10 +463,10 @@ export function cruisingAltitudeNote(params) {
         const parityText = hemisphere === "east" ? "odd thousands (e.g. 3,000, 5,000)" : "even thousands (e.g. 4,000, 6,000)";
         const rangeText = hemisphere === "east" ? "000-179 deg" : "180-359 deg";
         notes.push(`14 CFR 91.179 IFR cruising altitude for ${rangeText} (${courseLabel}) requires ${parityText}.`);
-        suggestedFt = nearestValidIfrAltitude(Math.max(altitudeFt, minFloor), hemisphere);
+        suggestedFt = nearestValidIfrAltitude(Math.max(altitudeFt, minFloor), hemisphere, airwayMeaFt);
     }
     else if (belowMea) {
-        suggestedFt = nearestValidIfrAltitude(minFloor, hemisphere, true);
+        suggestedFt = nearestValidIfrAltitude(minFloor, hemisphere, airwayMeaFt);
     }
     return {
         ok: matchesIfr && !belowMea,
@@ -499,11 +492,15 @@ function nearestValidVfrAltitude(altFt, hemisphere, maxGroundFt) {
         return hemisphere === "east" ? 17500 : 16500;
     return candidates.reduce((best, cur) => (Math.abs(cur - altFt) < Math.abs(best - altFt) ? cur : best));
 }
-function nearestValidIfrAltitude(altFt, hemisphere, atOrAbove = false) {
+function nearestValidIfrAltitude(altFt, hemisphere, minFloorFt = null) {
     const start = hemisphere === "east" ? 1000 : 2000;
     const candidates = [];
     for (let a = start; a <= 41000; a += 2000) {
-        if (!atOrAbove || a >= altFt)
+        if (minFloorFt === null || a >= minFloorFt)
+            candidates.push(a);
+    }
+    for (let a = hemisphere === "east" ? 45000 : 43000; a <= 60000; a += 4000) {
+        if (minFloorFt === null || a >= minFloorFt)
             candidates.push(a);
     }
     if (!candidates.length)
@@ -641,7 +638,7 @@ function resolveClimbDescentGradients(plan) {
  * rises above the flight path). Always sets `notObstacleCheck: true`.
  */
 export function sampleRouteProfile(plan, data, grid, options = {}) {
-    const stepNm = options.stepNm && options.stepNm > 0 ? options.stepNm : DEFAULT_SAMPLE_STEP_NM;
+    const requestedStepNm = options.stepNm && options.stepNm > 0 ? options.stepNm : DEFAULT_SAMPLE_STEP_NM;
     const includeClimbDescent = options.includeClimbDescent ?? true;
     const { climbFtPerNm, descentFtPerNm } = resolveClimbDescentGradients(plan);
     const maxSampler = options.maxGrid ?? grid;
@@ -660,6 +657,7 @@ export function sampleRouteProfile(plan, data, grid, options = {}) {
         });
         totalNm += nm;
     }
+    const stepNm = Math.max(requestedStepNm, totalNm / MAX_ROUTE_SAMPLES);
     const startPt = plan.points[0];
     const endPt = plan.points[plan.points.length - 1];
     const startIsAirport = includeClimbDescent && startPt?.kind === "airport";
@@ -826,14 +824,15 @@ export function sampleRouteCrossings(plan, data, grid, options = {}) {
         areaById.set(a.id, a);
     const intGrid = grid instanceof Int16Array ? grid : null;
     const crossings = [];
-    const crossingById = new Map();
-    const record = (id, kind, name, isSpecialUse, floorText, ceilingText, distNm, legIndex, req) => {
-        const existing = crossingById.get(id);
-        if (existing) {
-            existing.exitNm = Math.max(existing.exitNm, distNm);
-            if (!existing.legs.includes(legIndex))
-                existing.legs.push(legIndex);
-            existing.requirements = mergeRequirements(existing.requirements, req);
+    const activeById = new Map();
+    const record = (id, kind, name, isSpecialUse, floorText, ceilingText, distNm, legIndex, sampleIdx, req) => {
+        const existing = activeById.get(id);
+        if (existing && sampleIdx - existing.lastIdx <= 1) {
+            existing.entry.exitNm = Math.max(existing.entry.exitNm, distNm);
+            if (!existing.entry.legs.includes(legIndex))
+                existing.entry.legs.push(legIndex);
+            existing.entry.requirements = mergeRequirements(existing.entry.requirements, req);
+            existing.lastIdx = sampleIdx;
         }
         else {
             const entry = {
@@ -848,22 +847,23 @@ export function sampleRouteCrossings(plan, data, grid, options = {}) {
                 legs: [legIndex],
                 requirements: { ...req },
             };
-            crossingById.set(id, entry);
+            activeById.set(id, { entry, lastIdx: sampleIdx });
             crossings.push(entry);
         }
     };
-    for (const smp of profile.samples) {
+    for (let sampleIdx = 0; sampleIdx < profile.samples.length; sampleIdx++) {
+        const smp = profile.samples[sampleIdx];
         const qLon = lonInBounds(smp.lon, data.bounds);
         const cls = classAt(data, intGrid, smp.lat, qLon, smp.plannedFt);
         const req = needs(cls, smp.plannedFt);
         if (cls.kind === "A") {
-            record("class-a", "CLASS_A", "Class A", false, "18,000", "FL600", smp.distNm, smp.legIndex, req);
+            record("class-a", "CLASS_A", "Class A", false, "18,000", "FL600", smp.distNm, smp.legIndex, sampleIdx, req);
         }
         else if (cls.area) {
             const area = areaById.get(cls.area);
             if (area) {
                 const gRef = groundOf(area, data);
-                record(area.id, area.kind, area.name, false, areaFloorText(area, gRef), areaCeilingText(area, gRef), smp.distNm, smp.legIndex, req);
+                record(area.id, area.kind, area.name, false, areaFloorText(area, gRef), areaCeilingText(area, gRef), smp.distNm, smp.legIndex, sampleIdx, req);
             }
         }
         for (const area of areasAt(data, smp.lat, qLon)) {
@@ -873,7 +873,7 @@ export function sampleRouteCrossings(plan, data, grid, options = {}) {
             const lo = floorFtAt(area, smp.groundFt, gRef);
             const hi = ceilingFtAt(area, smp.groundFt);
             if (lo <= smp.plannedFt && smp.plannedFt < hi) {
-                record(area.id, area.kind, area.name, true, areaFloorText(area, gRef), areaCeilingText(area, gRef), smp.distNm, smp.legIndex, req);
+                record(area.id, area.kind, area.name, true, areaFloorText(area, gRef), areaCeilingText(area, gRef), smp.distNm, smp.legIndex, sampleIdx, req);
             }
         }
     }
@@ -891,8 +891,25 @@ const CODE_TO_KIND = {
     w: "waypoint",
     c: "custom",
 };
+const utf8Encoder = new TextEncoder();
+/** Truncate text at whole Unicode code points so both UTF-16 length and JSON-escaped UTF-8 bytes stay within budget. */
+function truncateUtf8Json(text, maxChars, maxJsonUtf8Bytes) {
+    const stripped = text.replace(/[\u0000-\u001f\u007f]/g, "");
+    let out = "";
+    let bytes = 0;
+    for (const ch of stripped) {
+        if (out.length + ch.length > maxChars)
+            break;
+        const chBytes = utf8Encoder.encode(JSON.stringify(ch)).length - 2;
+        if (bytes + chBytes > maxJsonUtf8Bytes)
+            break;
+        out += ch;
+        bytes += chBytes;
+    }
+    return out;
+}
 function toBase64Url(text) {
-    const bytes = new TextEncoder().encode(text);
+    const bytes = utf8Encoder.encode(text);
     let bin = "";
     for (let i = 0; i < bytes.length; i++)
         bin += String.fromCharCode(bytes[i]);
@@ -925,17 +942,19 @@ function cleanText(v, maxLen) {
  */
 export function encodeRouteParam(plan) {
     const pts = plan.points.slice(0, MAX_ROUTE_POINTS).map((p) => {
+        const cleanName = truncateUtf8Json(p.name, 64, 64);
+        const cleanId = typeof p.id === "string" ? truncateUtf8Json(p.id, 16, 16) : "";
         const tuple = [
             KIND_TO_CODE[p.kind],
             round5(p.lat),
             round5(p.lon),
-            p.name.slice(0, 64),
+            cleanName,
         ];
         const hasVar = p.variationDeg !== undefined && Number.isFinite(p.variationDeg);
         const hasElev = p.elevFt !== undefined && Number.isFinite(p.elevFt);
-        const hasId = typeof p.id === "string" && p.id.length > 0;
+        const hasId = cleanId.length > 0;
         if (hasId || hasElev || hasVar)
-            tuple.push(hasId ? p.id.slice(0, 16) : null);
+            tuple.push(hasId ? cleanId : null);
         if (hasElev || hasVar)
             tuple.push(hasElev ? Math.round(p.elevFt) : null);
         if (hasVar)
@@ -999,7 +1018,7 @@ export function decodeRouteParam(param) {
             if (!Array.isArray(item) || item.length < 4 || item.length > 7)
                 return null;
             const [code, lat, lon, rawName, rawId, rawElev, rawVar] = item;
-            if (typeof code !== "string" || !(code in CODE_TO_KIND))
+            if (typeof code !== "string" || !Object.hasOwn(CODE_TO_KIND, code))
                 return null;
             if (!finiteInRange(lat, -90, 90))
                 return null;

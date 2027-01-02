@@ -93,6 +93,7 @@ export async function quiz(c: Context, mode: QuizMode, onResult: (r: QuizResult)
   fig.append(box);
   fig.classList.add("sc-quizzing");
   const unwake = wakeOnTap(c);
+  const off = new AbortController();
 
   // Generated questions draw from the terrain the view loaded and, when a generator can ask about them, the procedures.
   const filters = { kinds: mode.kinds, airports: mode.airports };
@@ -101,6 +102,11 @@ export async function quiz(c: Context, mode: QuizMode, onResult: (r: QuizResult)
   const rng = Math.random;
   const ids = selectQuizAirports(data, mode.airports, rng);
   const procedures = wantsProcedures ? (await Promise.all(ids.map(c.procedures))).flat() : [];
+  if (c.signal?.aborted) {
+    unwake();
+    plates.destroy();
+    return;
+  }
   const make = maker({ data, grid: v.dem(), procedures, ask: L.ask, facts: L.facts }, rng);
   const start = (): Attempt | null => (mode.quiz === "practice" ? practice(make, mode.types ?? TYPES, filters, rng) : attempt(mode.quiz, make, rng));
 
@@ -232,7 +238,24 @@ export async function quiz(c: Context, mode: QuizMode, onResult: (r: QuizResult)
     );
   };
 
+  const onUnmount = () => {
+    off.abort();
+    unwake();
+    stage.stop();
+    open?.remove();
+    open = null;
+    plates.destroy();
+  };
+  if (c.signal) {
+    if (c.signal.aborted) {
+      onUnmount();
+      return;
+    }
+    c.signal.addEventListener("abort", onUnmount, { once: true, signal: off.signal });
+  }
+
   function leave() {
+    off.abort();
     unwake();
     stage.stop();
     open?.remove();

@@ -527,7 +527,7 @@ obstacleTip) {
                 const m = o;
                 m.geometry?.dispose();
                 for (const x of [m.material ?? []].flat())
-                    if (x.userData.own)
+                    if (!country || x.userData.own)
                         x.dispose();
             });
             group.clear();
@@ -831,7 +831,7 @@ obstacleTip) {
                     for (let i = 0; i < obstacleSpots.length; i++) {
                         const s = obstacleSpots[i];
                         const it = s.obstacle;
-                        if (it.lat < loaded.s || it.lat > loaded.n || it.lon < loaded.w || it.lon > loaded.e)
+                        if (loaded && (it.lat < loaded.s || it.lat > loaded.n || it.lon < loaded.w || it.lon > loaded.e))
                             continue;
                         const baseY = Math.min(groundAt(s.x, s.z), nm(it.amsl - it.agl - 250));
                         if (Math.abs(baseY - s.baseY) < 1e-4)
@@ -1722,6 +1722,8 @@ obstacleTip) {
         // A new shape (full screen, a turned phone) would clip what was in view.
         if (changed && framed)
             frame(framed.spots, framed.tilt, true);
+        if (streamed)
+            streamedBusy = true;
         // Drawn now: setSize clears the canvas, and waiting for the next frame shows it blank (a flash while dragging the
         // plate's divider). Not before the loop starts, when the scene is still being built.
         if (looping)
@@ -1740,8 +1742,10 @@ obstacleTip) {
             if (on) {
                 const had = !!obstacleLoad;
                 await ensureObstacles();
-                if (had)
+                if (had) {
+                    updateObstaclesTerrain();
                     layObstacles();
+                }
             }
             else {
                 label(null, 0, 0);
@@ -2094,6 +2098,7 @@ obstacleTip) {
             streamed?.dispose();
             for (const l of lives)
                 l.clear?.();
+            widened.length = 0;
             for (const m of shared.values())
                 m.dispose();
             shared.clear();
@@ -2140,6 +2145,7 @@ obstacleTip) {
             badgeBox.remove();
             el3d.remove();
             renderer.dispose();
+            renderer.forceContextLoss?.();
         },
     };
     frame(whole(), country ? WHOLE_TILT : 32, true);

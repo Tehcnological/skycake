@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { pruneOrphanCaches, SAVED_MARK } from "./offline.js";
+import { cacheLockName, pruneOrphanCaches, SAVED_MARK, type LocksLike } from "./offline.js";
 
 /** app/sw.js at a data format, answering one request for an area file from what is saved. */
 async function answer(format: number, saved: string[]): Promise<string> {
@@ -68,6 +68,18 @@ test("W9: immutable content-hashed chunks serve cache-first without waiting on n
   assert.equal(netCalls, 2);
 });
 
+function mockLocks(held: ReadonlySet<string> = new Set()): { locks: LocksLike; requested: { name: string; ifAvailable?: boolean }[] } {
+  const requested: { name: string; ifAvailable?: boolean }[] = [];
+  const locks: LocksLike = {
+    request: async (name, options, callback) => {
+      requested.push({ name, ifAvailable: options.ifAvailable });
+      if (held.has(name) && options.ifAvailable) return callback(null);
+      return callback({ name });
+    },
+  };
+  return { locks, requested };
+}
+
 test("W9: pruneOrphanCaches deletes incomplete data:* caches while preserving valid 1.2.0/1.3.0 and active saves", async () => {
   const store = new Map<string, Set<string>>([
     ["shell:abc123", new Set(["index.html"])],
@@ -81,8 +93,9 @@ test("W9: pruneOrphanCaches deletes incomplete data:* caches while preserving va
     open: async (name: string) => ({ match: async (req: string) => (store.get(name)?.has(req) ? { ok: true } : undefined) }),
     delete: async (name: string) => store.delete(name),
   };
+  const { locks } = mockLocks();
 
-  const deleted = await pruneOrphanCaches(storage, new Set(["data:miami:inprog"]));
+  const deleted = await pruneOrphanCaches(storage, new Set(["data:miami:inprog"]), locks);
   assert.deepEqual(deleted, ["data:boston:orphan1"]);
   assert.deepEqual([...store.keys()].sort(), [
     "data:miami:inprog",
@@ -90,4 +103,42 @@ test("W9: pruneOrphanCaches deletes incomplete data:* caches while preserving va
     "data:phoenix:old120",
     "shell:abc123",
   ]);
+});
+
+test("H1: pruneOrphanCaches skips pruning safely when Web Locks are unavailable", async () => {
+  const store = new Map<string, Set<string>>([
+    ["data:boston:orphan1", new Set(["data/boston/sectional.webp?format=2"])],
+    ["data:phoenix:inprog-other-tab", new Set(["data/phoenix/dem.bin?format=2"])],
+  ]);
+  const storage = {
+    keys: async () => [...store.keys()],
+    open: async (name: string) => ({ match: async (req: string) => (store.get(name)?.has(req) ? { ok: true } : undefined) }),
+    delete: async (name: string) => store.delete(name),
+  };
+
+  assert.deepEqual(await pruneOrphanCaches(storage, new Set(), null), []);
+  assert.deepEqual(await pruneOrphanCaches(storage, new Set(), undefined), []);
+  assert.deepEqual([...store.keys()].sort(), ["data:boston:orphan1", "data:phoenix:inprog-other-tab"]);
+});
+
+test("H1: pruneOrphanCaches skips caches locked by another tab while pruning unlocked orphans", async () => {
+  const store = new Map<string, Set<string>>([
+    ["data:phoenix:tab-a-saving", new Set(["data/phoenix/dem.bin?format=2"])], // no marker yet, held by Tab A
+    ["data:boston:orphan", new Set(["data/boston/dem.bin?format=2"])], // no marker, unlocked orphan
+    ["data:denver:complete", new Set([SAVED_MARK, "data/denver/dem.bin?format=2"])], // complete saved cache
+  ]);
+  const storage = {
+    keys: async () => [...store.keys()],
+    open: async (name: string) => ({ match: async (req: string) => (store.get(name)?.has(req) ? { ok: true } : undefined) }),
+    delete: async (name: string) => store.delete(name),
+  };
+  const { locks, requested } = mockLocks(new Set([cacheLockName("data:phoenix:tab-a-saving")]));
+
+  const deleted = await pruneOrphanCaches(storage, new Set(), locks);
+  assert.deepEqual(deleted, ["data:boston:orphan"]);
+  assert.deepEqual([...store.keys()].sort(), ["data:denver:complete", "data:phoenix:tab-a-saving"]);
+  assert.ok(
+    requested.some((r) => r.name === "skycake-cache:data:phoenix:tab-a-saving" && r.ifAvailable === true),
+    "must probe cross-tab cache lock with ifAvailable: true",
+  );
 });

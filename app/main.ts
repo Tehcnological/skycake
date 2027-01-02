@@ -2,7 +2,7 @@
 // data is current through; ?area=phoenix opens one full screen (and ?scene={...} a first scene, as in the demo).
 // Every on-screen word here is a placeholder for Chris's copy.
 import { browserStorage, mount, store, stored } from "../src/index.js";
-import { pruneOrphanCaches, SAVED_MARK } from "../src/offline.js";
+import { cacheLockName, pruneOrphanCaches, SAVED_MARK } from "../src/offline.js";
 import { startTour } from "./tour.js";
 
 /** www/data/manifest.json, written by scripts/app.mjs. */
@@ -104,35 +104,47 @@ async function savedThrough(id: string, a: AreaInfo): Promise<string | null | un
 /** progress: the share of the area's files saved so far, 0 to 1. */
 async function save(id: string, a: AreaInfo, progress: (share: number) => void) {
   const name = cacheOf(id, a);
-  saving.add(name);
-  try {
-    const cache = await caches.open(name);
-    // Six at a time, each counted as it lands. cache: "reload" tells the service worker to fetch, not to answer from
-    // the copy being replaced.
-    const queue = [...a.files];
-    let done = 0, failed = false;
-    await Promise.all(Array.from({ length: 6 }, async () => {
-      for (let f = queue.shift(); f !== undefined && !failed; f = queue.shift()) {
-        try {
-          const url = `data/${id}/${f}`, r = await fetch(url, { cache: "reload" });
-          if (!r.ok) throw new Error(`${r.status} for ${url}`);
-          await cache.put(`${url}?format=${DATA_FORMAT}`, r);
-        } catch (e) {
-          failed = true; // the other workers stop, and stop reporting, so the button stays on Retry
-          throw e;
+  const run = async () => {
+    saving.add(name);
+    try {
+      const cache = await caches.open(name);
+      // Six at a time, each counted as it lands. cache: "reload" tells the service worker to fetch, not to answer from
+      // the copy being replaced.
+      const queue = [...a.files];
+      let done = 0, failed = false;
+      await Promise.all(Array.from({ length: 6 }, async () => {
+        for (let f = queue.shift(); f !== undefined && !failed; f = queue.shift()) {
+          try {
+            const url = `data/${id}/${f}`, r = await fetch(url, { cache: "reload" });
+            if (!r.ok) throw new Error(`${r.status} for ${url}`);
+            await cache.put(`${url}?format=${DATA_FORMAT}`, r);
+          } catch (e) {
+            failed = true; // the other workers stop, and stop reporting, so the button stays on Retry
+            throw e;
+          }
+          if (!failed) progress(++done / a.files.length);
         }
-        if (!failed) progress(++done / a.files.length);
-      }
-    }));
-    await cache.put(MARK, new Response(JSON.stringify({ rev: a.rev, through: a.through })));
-  } catch (e) {
-    await caches.delete(name);
-    throw e;
-  } finally {
-    saving.delete(name);
+      }));
+      await cache.put(MARK, new Response(JSON.stringify({ rev: a.rev, through: a.through })));
+    } catch (e) {
+      await caches.delete(name);
+      throw e;
+    } finally {
+      saving.delete(name);
+    }
+    // Second guard: verify the newly saved cache and marker exist before deleting older copies of this area.
+    if (!(await caches.has(name)) || !(await (await caches.open(name)).match(MARK))) {
+      throw new Error(`skycake: saved cache ${name} missing before older cache cleanup`);
+    }
+    for (const k of await caches.keys()) if (isArea(k, id) && k !== name) await caches.delete(k);
+    await navigator.storage?.persist?.();
+  };
+  const locks = navigator.locks;
+  if (locks && typeof locks.request === "function") {
+    await locks.request(cacheLockName(name), () => run());
+  } else {
+    await run();
   }
-  for (const k of await caches.keys()) if (isArea(k, id) && k !== name) await caches.delete(k);
-  await navigator.storage?.persist?.();
 }
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, ...kids: (Node | string)[]): HTMLElementTagNameMap[K] => {
