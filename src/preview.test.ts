@@ -148,7 +148,7 @@ test("isolated loopback preview serves in-place viewer assets with full security
     assert.equal(badHostRes.headers["x-robots-tag"], "noindex, nofollow");
 
     // Block sensitive checkout paths (.git, package.json, _headers, traversal)
-    for (const blocked of ["/.git/HEAD", "/package.json", "/_headers", "/data/../package.json", "/src/route.ts"]) {
+    for (const blocked of ["/.git/HEAD", "/package.json", "/_headers", "/data/../package.json", "/src/viewer.ts"]) {
       const r = await rawRequest(port, blocked, { Host: `127.0.0.1:${port}` });
       assert.ok(r.status === 403 || r.status === 404, `expected 403/404 for ${blocked}, got ${r.status}`);
       assert.equal(r.headers["x-robots-tag"], "noindex, nofollow");
