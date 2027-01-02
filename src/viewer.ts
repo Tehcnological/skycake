@@ -31,6 +31,7 @@ import { fixHit, fixTags, liftOver, placeOrder, tagOpen } from "./roam.js";
 import { FAF_SVG, FIX_SVG } from "./symbols.js";
 import type { Camera, ProcedureRef, Resolved, Target } from "./scene.js";
 import { along, flightLine, flightShares } from "./fly.js";
+import { createRouteSceneLayer, RouteEmphasisController, type RouteSceneInput } from "./route-scene.js";
 
 const BLUE = 0x2f6bff;
 const MAGENTA = 0xd0349c;
@@ -166,6 +167,16 @@ export type View = {
   obstacles(on: boolean): Promise<void>;
   /** Accessibility mode: no motion, forgiving taps, wider area rims and walls, airport tags out of the tab order. */
   setA11y(on: boolean): void;
+  /** Renders or clears the 3D route overlay (path, pins, TOC/TOD, D-6 illustrative SID climb, D-5 airspace emphasis). */
+  setRouteOverlay(input: RouteSceneInput | null): void;
+  /** Applies or restores D-5 route airspace emphasis (dims non-intersecting airspace, highlights entered areas). */
+  setRouteEmphasis(areaIds: readonly string[] | null): void;
+  /** Smoothly pans the camera to focus a geographic coordinate (used by vertical profile clicks and route waypoints). */
+  focusPoint(lat: number, lon: number, altFt?: number, distanceNm?: number): void;
+  /** Frames a set of geographic points (e.g. an entire route or walkthrough leg). */
+  frameRoute(points: readonly [lat: number, lon: number, altFt?: number][], tiltDeg?: number): void;
+  /** Drives the 3D airplane along an arbitrary geodesic flight line (used by Route Walkthrough); null clears it. */
+  flyLine(line: Point[] | null, t?: number): void;
   /** Stops the animation loop, disconnects observers and listeners, and releases GPU and DOM resources. */
   dispose(): void;
 };
@@ -518,7 +529,7 @@ export async function build(
   const taken: number[] = [];
   const place = () => {
     const w = sized[0] || host.clientWidth, h = sized[1] || host.clientHeight;
-    const lists: readonly Tag[][] = [approachTags.length ? placeOrder(approachTags) : approachTags, airportTags, airwayTags, shelfTags];
+    const lists: readonly Tag[][] = [approachTags.length ? placeOrder(approachTags) : approachTags, routeLayer.tags, airportTags, airwayTags, shelfTags];
     // Measured together, before anything moves: a measure after a move makes the page lay itself out again.
     for (let li = 0; li < lists.length; li++) {
       const list = lists[li];
@@ -1191,6 +1202,18 @@ export async function build(
   // A curtain drops from the path to the ground so its height reads from any angle.
   const route = new THREE.Group();
   world.add(route);
+  const routeLayer = createRouteSceneLayer({
+    world,
+    tagBox,
+    toMap,
+    groundAt,
+    nm,
+    onDirty: () => (dirty = true),
+  });
+  const emphasis = new RouteEmphasisController();
+  const emphasisRims = new THREE.Group();
+  world.add(emphasisRims);
+  const baseDim = new WeakMap<Live, number>();
   const path = (
     pts: THREE.Vector3[],
     color: number,
@@ -1260,6 +1283,7 @@ export async function build(
     route.clear();
     for (const t of approachTags) t.el.remove();
     approachTags = [];
+    routePlaneTag = null;
     grows = [];
   };
 
@@ -1291,7 +1315,7 @@ export async function build(
 
   // The airplane: outside the world, so a taller height scale lifts it without stretching it. Built on first use.
   let craft: THREE.Group | null = null, prop: THREE.Object3D | null = null, craftLoad: Promise<void> | null = null;
-  let flight: Point[] | null = null, planeTag: Tag | null = null;
+  let flight: Point[] | null = null, planeTag: Tag | null = null, routePlaneTag: Tag | null = null;
   const planeAt = new THREE.Vector3(), planeTagAt = new THREE.Vector3();
   let perNm = 1; // the model's scale for a 1 NM span
   const loadCraft = () =>
@@ -1322,11 +1346,12 @@ export async function build(
     planeAt.copy(toLocal(p));
     // The altitude tag clears the airplane, whatever the height scale.
     planeTagAt.copy(planeAt).setY(planeAt.y + 0.6 / world.scale.y);
-    if (planeTag) {
+    const activePlaneTag = routePlaneTag ?? planeTag;
+    if (activePlaneTag) {
       const text = Math.round(p[2]).toLocaleString("en-US");
-      if (planeTag.el.textContent !== text) {
-        planeTag.el.textContent = text;
-        planeTag.w = 0;
+      if (activePlaneTag.el.textContent !== text) {
+        activePlaneTag.el.textContent = text;
+        activePlaneTag.w = 0;
       }
     }
     if (!craft) return;
@@ -1774,6 +1799,58 @@ export async function build(
   resizeObserver.observe(host);
   size();
 
+  const applyRouteEmphasis = (areaIds: readonly string[] | null) => {
+    dispose(emphasisRims);
+    emphasisRims.clear();
+    if (areaIds === null) {
+      const res = emphasis.restore();
+      if (!res.restored) return;
+      const restoredRaised = res.raised ?? new Set<string>();
+      for (const l of lives) {
+        put(l, restoredRaised.has(l.area.id));
+        const nextDim = baseDim.get(l) ?? 1;
+        if (country && l.dim !== nextDim) l.clear?.();
+        l.dim = nextDim;
+        if (!country) fade(l.group, l.dim);
+      }
+      if (country) {
+        for (const f of far.values()) fade(f.group, 1);
+        surveyed = "";
+      }
+      for (const k of new Set(lives.map((l) => l.area.kind))) setKind(k);
+      dirty = true;
+      return;
+    }
+
+    const resolvedIds: string[] = [];
+    for (const id of areaIds) {
+      const resolved = resolveAreaId(id, knownAreaIds);
+      if (knownAreaIds.has(resolved)) resolvedIds.push(resolved);
+    }
+    const state = emphasis.activate(
+      lives.filter((l) => l.goal === 1).map((l) => l.area.id),
+      resolvedIds,
+    );
+    for (const l of lives) {
+      put(l, state.raised.has(l.area.id));
+      const nextDim = emphasis.dimFor(l.area.id, baseDim.get(l) ?? 1);
+      if (country && l.dim !== nextDim) l.clear?.();
+      l.dim = nextDim;
+      if (!country) fade(l.group, l.dim);
+      if (state.emphasized.has(l.area.id)) {
+        for (const r of [...l.rings, ...l.holes.flat()]) {
+          emphasisRims.add(loop(r, new THREE.Color(STYLE[l.area.kind].color).lerp(new THREE.Color(0xffffff), 0.45), 2.4));
+        }
+      }
+    }
+    if (country) {
+      for (const f of far.values()) fade(f.group, state.dimFactor);
+      surveyed = "";
+    }
+    for (const k of new Set(lives.map((l) => l.area.kind))) setKind(k);
+    dirty = true;
+  };
+
   const view: View = {
     dem: () => dem,
     maxDem: () => maxDem,
@@ -1797,7 +1874,68 @@ export async function build(
       for (const [m, w] of widened) m.linewidth = on ? w * WIDE : w;
       for (const t of airportTags) t.el.tabIndex = on ? -1 : 0;
       // The mode's tags are larger: measure them again.
-      for (const t of [...approachTags, ...airportTags, ...airwayTags, ...shelfTags]) t.w = 0;
+      for (const t of [...approachTags, ...routeLayer.tags, ...airportTags, ...airwayTags, ...shelfTags]) t.w = 0;
+      dirty = true;
+    },
+    setRouteOverlay: (input) => {
+      const model = routeLayer.update(input);
+      if (!model) {
+        applyRouteEmphasis(null);
+      } else if (input && input.emphasizeAirspace !== false) {
+        applyRouteEmphasis(model.enteredAreaIds);
+      } else {
+        applyRouteEmphasis(null);
+      }
+    },
+    setRouteEmphasis: (areaIds) => {
+      applyRouteEmphasis(areaIds);
+    },
+    focusPoint: (lat, lon, altFt, distanceNm = 20) => {
+      const [x, z] = toMap(lat, lon);
+      const y = (altFt !== undefined ? nm(altFt) : groundAt(x, z)) * world.scale.y;
+      const target = new THREE.Vector3(x, y, z);
+      const tilt = (38 * Math.PI) / 180;
+      const dist = THREE.MathUtils.clamp(distanceNm, controls.minDistance, controls.maxDistance);
+      const p1 = target.clone().add(new THREE.Vector3(0, Math.sin(tilt), Math.cos(tilt)).multiplyScalar(dist));
+      framed = null;
+      free = false;
+      if (still) {
+        camera.position.copy(p1);
+        controls.target.copy(target);
+        fly = null;
+      } else {
+        fly = { p0: camera.position.clone(), p1, t0: controls.target.clone(), t1: target, t: 0 };
+      }
+      dirty = true;
+    },
+    frameRoute: (points, tiltDeg = 36) => {
+      if (!points.length) return;
+      const spots = points.map(([lat, lon, altFt]) => {
+        const [x, z] = toMap(lat, lon);
+        return new THREE.Vector3(x, altFt !== undefined ? nm(altFt) : groundAt(x, z), z);
+      });
+      framed = { spots, tilt: tiltDeg };
+      frame(spots, tiltDeg, false);
+    },
+    flyLine: (line, t = 0) => {
+      if (routePlaneTag) {
+        routePlaneTag.el.remove();
+        const idx = approachTags.indexOf(routePlaneTag);
+        if (idx >= 0) approachTags.splice(idx, 1);
+        routePlaneTag = null;
+      }
+      if (!line || !line.length) {
+        flight = null;
+        if (craft) craft.visible = false;
+        dirty = true;
+        return;
+      }
+      flight = line;
+      tNow = THREE.MathUtils.clamp(t, 0, 1);
+      routePlaneTag = addTag(el("div", "tag plane"), planeTagAt, -2, () => true, approachTags);
+      approachTags.sort((a, c) => a.pri - c.pri);
+      void loadCraft();
+      placePlane();
       dirty = true;
     },
     raise: (kind, on) => {
@@ -1875,9 +2013,12 @@ export async function build(
       const hlFix = (name: string) => hl.some((t) => "fix" in t && t.fix === name);
       for (const l of lives) {
         const on = hl.some((t) => "area" in t && t.area === l.area.id);
+        const bd = dim(on);
+        baseDim.set(l, bd);
+        const effDim = emphasis.isActive() ? emphasis.dimFor(l.area.id, bd) : bd;
         // On a map a change stands the area again, in shared or faint materials.
-        if (country && l.dim !== dim(on)) l.clear?.();
-        l.dim = dim(on);
+        if (country && l.dim !== effDim) l.clear?.();
+        l.dim = effDim;
         if (!country) fade(l.group, l.dim);
         // Flat or raised, a highlighted area gets a brighter outline on the ground (including any cutout holes).
         if (on) for (const r of [...l.rings, ...l.holes.flat()]) route.add(loop(r, new THREE.Color(STYLE[l.area.kind].color).lerp(new THREE.Color(0xffffff), 0.4), 2));
@@ -2101,6 +2242,9 @@ export async function build(
       }
       far.clear();
       clearRoute();
+      routeLayer.dispose();
+      dispose(emphasisRims);
+      world.remove(emphasisRims);
       dispose(airways);
       world.remove(airways);
       if (obstacleMasts || obstacleTips) {

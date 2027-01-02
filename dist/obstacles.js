@@ -139,7 +139,7 @@ export function createObstacleIndex(spots, cellSize) {
             const yLo = minY * scaleY - rTip;
             const yHi = maxY * scaleY + tipHalfH + rTip;
             let tMin = 0;
-            let tMax = (spanX + spanZ) * 2 + 200;
+            let tMax = Infinity;
             if (Math.abs(dy) > 1e-6) {
                 const ta = (yLo - oy) / dy;
                 const tb = (yHi - oy) / dy;
@@ -168,7 +168,7 @@ export function createObstacleIndex(spots, cellSize) {
             }
             else if (oz < bz0 || oz > bz1)
                 return null;
-            if (tMax < tMin)
+            if (tMax < tMin || !Number.isFinite(tMax))
                 return null;
             stamp = (stamp + 1) >>> 0;
             if (stamp === 0) {

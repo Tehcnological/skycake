@@ -4,6 +4,7 @@ import { type Scene } from "./scene.js";
 import type { QuestionType } from "./generate.js";
 import type { Quiz, QuizResult } from "./quiz.js";
 import type { Walkthrough } from "./walkthrough.js";
+import type { RoutePlan } from "./route.js";
 /** On-screen words. Each site can supply its own; these are placeholders. */
 export type Labels = {
     kinds: Record<Kind, string>;
@@ -14,6 +15,7 @@ export type Labels = {
     noMatches: string;
     remove: (name: string) => string;
     procedureTab: string;
+    routeTab: string;
     viewTab: string;
     controls: string;
     diagram: string;
@@ -196,6 +198,10 @@ export type Options = {
     } | QuizMode;
     /** A quiz calls this after each answer and at its end. skycake stores nothing; the site decides what to keep. */
     onResult?: (r: QuizResult) => void;
+    /** Optional initial route plan (e.g. decoded from ?route=) to pre-populate and open the Route Planner. */
+    route?: RoutePlan;
+    /** Optional area identifier for offline saved route tagging and share links. */
+    areaId?: string;
     /** Accessibility mode, driven by the site's own toggle (instrumentready.com: a11yOn()). Left out, skycake shows its own
      * button in free roam and keeps it per browser as "skycake-a11y". See docs/accessibility.md. */
     a11y?: boolean;

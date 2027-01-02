@@ -12,6 +12,8 @@ import { pad } from "./pad.js";
 import { plateView } from "./plate.js";
 import { picker } from "./picker.js";
 import { describe } from "./summary.js";
+import { createRoutePlanner } from "./route-ui.js";
+import type { RoutePlan } from "./route.js";
 
 export type Context = {
   fig: HTMLElement;
@@ -37,6 +39,10 @@ export type Context = {
   back?: () => void;
   /** Mount lifecycle abort signal: tears down external listeners and observers on unmount/remount. */
   signal?: AbortSignal;
+  /** Optional pre-populated RoutePlan (e.g. decoded from ?route=) to open in the Route Planner. */
+  initialRoute?: RoutePlan | null;
+  /** Optional area id for offline saved routes and share links. */
+  areaId?: string;
 };
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -65,6 +71,7 @@ export const ICONS = {
   layers: ["M12 3 3 8l9 5 9-5-9-5Z", "m3 13 9 5 9-5"],
   search: ["M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z", "m20 20-3.5-3.5"],
   procedure: ["M4 19c4-1 6-5 8-9s5-6 8-6"],
+  route: ["M5 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z", "M19 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z", "M7 17c4 0 3-10 10-10"],
   diagram: ["M4 18 18 4", "M8 20 20 8", "M4 9h6"],
   tags: ["M7 4h10a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z", "M6 12h12"],
   view: ["M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z", "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"],
@@ -163,6 +170,7 @@ export function freeRoam(c: Context): Promise<void> {
     const value = h("b", { class: "sc-value" });
     return { button: h("button", { type: "button", class: "sc-tool" }, icon(paths, box), h("span", {}, label), value), value };
   };
+  const routeTool = tool(L.routeTab, ICONS.route);
   const diagramTool = tool(L.diagram, ICONS.diagram);
   const tagsTool = tool(L.tags, ICONS.tags);
   const heightTool = tool(L.height, ICONS.height);
@@ -172,7 +180,7 @@ export function freeRoam(c: Context): Promise<void> {
   const diagramButton = diagramTool.button, fullButton = tool(L.fullScreen, ICONS.full, "0 0 12 12").button;
   const hasIfr = chartsIn(data.charts, "ifr").length > 0;
   modeTool.button.hidden = !hasIfr;
-  const bottomRight = h("div", { class: "sc-br" }, h("div", { class: "sc-panel sc-rail" }, diagramButton, tagsTool.button, heightTool.button, modeTool.button, chartTool.button, ...(c.close ? [] : [fullButton])));
+  const bottomRight = h("div", { class: "sc-br" }, h("div", { class: "sc-panel sc-rail" }, routeTool.button, diagramButton, tagsTool.button, heightTool.button, modeTool.button, chartTool.button, ...(c.close ? [] : [fullButton])));
 
   const seg = (label: string) => {
     const opts = h("div", { class: "sc-seg", role: "group", "aria-label": label });
@@ -191,7 +199,10 @@ export function freeRoam(c: Context): Promise<void> {
   const heightSeg = seg(L.height), modeSeg = seg(L.mode), chartSeg = seg(L.chart);
   modeSeg.row.hidden = !hasIfr;
   const tagsBox = h("input", { type: "checkbox", role: "switch" });
-  const viewSheet = h("div", { class: "sc-panel sc-vs" }, h("label", { class: "sc-row sc-switch" }, h("span", {}, L.tags), tagsBox), heightSeg.row, modeSeg.row, chartSeg.row);
+  // D-1 A: Diagram toggle lives inside the phone View sheet (preserving full airport diagram access & a11y label parity).
+  const viewDiagramValue = h("b", { class: "sc-value" });
+  const viewDiagramButton = h("button", { type: "button", class: "sc-tool sc-vs-diagram" }, icon(ICONS.diagram), h("span", {}, L.diagram), viewDiagramValue);
+  const viewSheet = h("div", { class: "sc-panel sc-vs" }, viewDiagramButton, h("label", { class: "sc-row sc-switch" }, h("span", {}, L.tags), tagsBox), heightSeg.row, modeSeg.row, chartSeg.row);
   // Accessibility mode's own toggle, when the site has none: a symbol under the rail (phone: in the header). Two
   // buttons, kept in step.
   if (c.setA11y) {
@@ -212,14 +223,14 @@ export function freeRoam(c: Context): Promise<void> {
   }
   const caption = fig.querySelector<HTMLElement>(".sc-caption");
 
-  // Phone tab bar. Close always lives at the leading edge of the header (never a 6th scrolling tab); embedded narrow
-  // views also get a full-screen button in the header when not full screen.
+  // Phone tab bar (D-1 A): strictly 5 standard tabs (Airspace, Route, Procedure, View, Plate), with Diagram moved into View.
+  // Close always lives at the leading edge of the header (never a 6th scrolling tab); embedded narrow views also get a full-screen button in the header.
   const tab = (label: string, paths: string[]) => h("button", { type: "button", class: "sc-tab" }, icon(paths), h("span", {}, label));
   const closeTab = h("button", { type: "button", class: "sc-area-close" }, icon(ICONS.close), h("span", {}, L.close));
   const headFull = c.close ? null : h("button", { type: "button", class: "sc-head-full", "aria-label": L.fullScreen, title: L.fullScreen }, icon(ICONS.full, "0 0 12 12"));
-  const tabs = { airspace: tab(L.airspace, ICONS.layers), inView: tab(L.inView, ICONS.list), procedure: tab(L.procedureTab, ICONS.procedure), diagram: tab(L.diagram, ICONS.diagram), view: tab(L.viewTab, ICONS.view), plate: tab(L.plateOpen, ICONS.plate), close: closeTab };
+  const tabs = { airspace: tab(L.airspace, ICONS.layers), inView: tab(L.inView, ICONS.list), route: tab(L.routeTab, ICONS.route), procedure: tab(L.procedureTab, ICONS.procedure), view: tab(L.viewTab, ICONS.view), plate: tab(L.plateOpen, ICONS.plate), close: closeTab };
   tabs.inView.classList.add("sc-inview-tab");
-  const tabBar = h("nav", { class: "sc-tabs", "aria-label": L.controls }, tabs.airspace, tabs.inView, tabs.procedure, tabs.diagram, tabs.view, tabs.plate);
+  const tabBar = h("nav", { class: "sc-tabs", "aria-label": L.controls }, tabs.airspace, tabs.inView, tabs.route, tabs.procedure, tabs.view, tabs.plate);
   head.prepend(closeTab);
   if (headFull) findButton.after(headFull);
 
@@ -284,18 +295,34 @@ export function freeRoam(c: Context): Promise<void> {
   writeSummary();
   viewEl.addEventListener("focus", writeSummary, { signal });
 
+  // Route Planner 1.5.0 panel, D-2 map-picking banner, and 3D route walkthrough bar.
+  const syncRouteToolState = (isOpen: boolean) => {
+    routeTool.button.setAttribute("aria-pressed", String(isOpen));
+    tabs.route.setAttribute("aria-pressed", String(isOpen));
+    const count = routePlanner?.getPlan().points.length ?? 0;
+    routeTool.value.textContent = isOpen ? L.on : count > 0 ? String(count) : L.off;
+    routeTool.button.setAttribute("aria-label", `${L.routeTab}: ${isOpen ? L.on : L.off}`);
+  };
+  const routePlanner = createRoutePlanner(c, {
+    areaId: c.areaId,
+    initialRoute: c.initialRoute,
+    onOpenChange: (isOpen) => syncRouteToolState(isOpen),
+  });
+  syncRouteToolState(false);
+
   // On a phone the map in the page is a preview the page scrolls past; a tap opens it, and only then does it take touches.
   const openButton = h("button", { type: "button", class: "sc-open" }, h("span", { class: "sc-pill" }, icon(ICONS.full, "0 0 12 12"), L.open));
-  fig.querySelector(".view")!.after(openButton, head, topLeft, topRight, bottomRight, viewSheet, ...(plates.el ? [plates.el] : []));
+  fig.querySelector(".view")!.after(openButton, head, topLeft, topRight, bottomRight, viewSheet, routePlanner.panel, routePlanner.pickBanner, routePlanner.walkthroughBar, ...(plates.el ? [plates.el] : []));
   const padEl = pad(c);
   fig.querySelector(".view")!.append(padEl);
   fig.append(tabBar);
 
   let inView: ReturnType<typeof picker> | null = null;
-  const sheet = (name: "kinds" | "view" | "inview" | null) => {
+  const sheet = (name: "kinds" | "view" | "inview" | "route" | null) => {
     fig.classList.toggle("sc-open-kinds", name === "kinds");
     fig.classList.toggle("sc-open-view", name === "view");
     fig.classList.toggle("sc-open-inview", name === "inview");
+    routePlanner.setOpen(name === "route");
     // One thing open at a time on a phone: a sheet closes the search.
     if (name && fig.classList.contains("sc-open-find")) {
       fig.classList.remove("sc-open-find");
@@ -307,6 +334,7 @@ export function freeRoam(c: Context): Promise<void> {
     tabs.airspace.setAttribute("aria-pressed", String(name === "kinds"));
     tabs.inView.setAttribute("aria-pressed", String(name === "inview"));
     tabs.view.setAttribute("aria-pressed", String(name === "view"));
+    syncRouteToolState(name === "route");
     if (name === "inview" && !inView) {
       inView = picker(v, {
         label: (x) => ("area" in x ? L.facts(x.name, x.floor, x.ceiling) : "airport" in x ? `${x.airport} ${x.name}` : x.name),
@@ -336,7 +364,12 @@ export function freeRoam(c: Context): Promise<void> {
   const opener = (a: HTMLElement, b: HTMLElement) => (a.offsetParent ? a : b);
   fig.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    if (fig.classList.contains("sc-open-kinds")) opener(kindButton, tabs.airspace).focus();
+    if (routePlanner.isAddPointMode()) {
+      routePlanner.setAddPointMode(false);
+      return;
+    }
+    if (fig.classList.contains("sc-open-route")) opener(routeTool.button, tabs.route).focus();
+    else if (fig.classList.contains("sc-open-kinds")) opener(kindButton, tabs.airspace).focus();
     else if (fig.classList.contains("sc-open-inview")) opener(inViewButton, tabs.inView).focus();
     else if (fig.classList.contains("sc-open-view")) tabs.view.focus();
     else if (fig.classList.contains("sc-open-find") && e.target !== input) return shutFind();
@@ -349,6 +382,8 @@ export function freeRoam(c: Context): Promise<void> {
   kindButton.addEventListener("click", () => sheet(fig.classList.contains("sc-open-kinds") ? null : "kinds"));
   tabs.airspace.addEventListener("click", () => sheet(fig.classList.contains("sc-open-kinds") ? null : "kinds"));
   tabs.view.addEventListener("click", () => sheet(fig.classList.contains("sc-open-view") ? null : "view"));
+  routeTool.button.addEventListener("click", () => sheet(routePlanner.isOpen() ? null : "route"));
+  tabs.route.addEventListener("click", () => sheet(routePlanner.isOpen() ? null : "route"));
   // Phone search: the header's button (or the Procedure tab) opens it under the header.
   const setFind = (on: boolean, focus = true) => {
     fig.classList.toggle("sc-open-find", on);
@@ -402,31 +437,36 @@ export function freeRoam(c: Context): Promise<void> {
     files = loaded.filter((p): p is Procedure => !!p);
     drawChips();
     const canDiagram = r.airport !== null && (has(r.airport) || !!pdfOf(r.airport));
-    diagramButton.hidden = tabs.diagram.hidden = !anyDiagram;
+    diagramButton.hidden = viewDiagramButton.hidden = !anyDiagram;
     diagramButton.setAttribute("aria-disabled", String(!canDiagram));
-    tabs.diagram.setAttribute("aria-disabled", String(!canDiagram));
+    viewDiagramButton.setAttribute("aria-disabled", String(!canDiagram));
     diagramButton.setAttribute("aria-pressed", String(r.diagram));
-    tabs.diagram.setAttribute("aria-pressed", String(r.diagram));
+    viewDiagramButton.setAttribute("aria-pressed", String(r.diagram));
     if (!r.airport) {
-      diagramTool.value.textContent = L.diagramPick;
-      diagramButton.title = tabs.diagram.title = L.diagramPickHint;
+      diagramTool.value.textContent = viewDiagramValue.textContent = L.diagramPick;
+      diagramButton.title = viewDiagramButton.title = L.diagramPickHint;
       diagramButton.setAttribute("aria-label", `${L.diagram}: ${L.diagramPickHint}`);
+      viewDiagramButton.setAttribute("aria-label", `${L.diagram}: ${L.diagramPickHint}`);
     } else if (pdfOf(r.airport)) {
-      diagramTool.value.textContent = L.diagramPdf;
-      diagramButton.title = tabs.diagram.title = L.diagramPdfHint(r.airport);
+      diagramTool.value.textContent = viewDiagramValue.textContent = L.diagramPdf;
+      diagramButton.title = viewDiagramButton.title = L.diagramPdfHint(r.airport);
       diagramButton.setAttribute("aria-label", `${L.diagram}: ${L.diagramPdfHint(r.airport)}`);
+      viewDiagramButton.setAttribute("aria-label", `${L.diagram}: ${L.diagramPdfHint(r.airport)}`);
     } else if (!has(r.airport)) {
-      diagramTool.value.textContent = L.diagramNone;
-      diagramButton.title = tabs.diagram.title = L.diagramNoneHint(r.airport);
+      diagramTool.value.textContent = viewDiagramValue.textContent = L.diagramNone;
+      diagramButton.title = viewDiagramButton.title = L.diagramNoneHint(r.airport);
       diagramButton.setAttribute("aria-label", `${L.diagram}: ${L.diagramNoneHint(r.airport)}`);
+      viewDiagramButton.setAttribute("aria-label", `${L.diagram}: ${L.diagramNoneHint(r.airport)}`);
     } else if (r.diagram) {
-      diagramTool.value.textContent = r.airport;
-      diagramButton.title = tabs.diagram.title = L.diagramHide(r.airport);
+      diagramTool.value.textContent = viewDiagramValue.textContent = r.airport;
+      diagramButton.title = viewDiagramButton.title = L.diagramHide(r.airport);
       diagramButton.setAttribute("aria-label", `${L.diagram}: ${r.airport} ${L.on}`);
+      viewDiagramButton.setAttribute("aria-label", `${L.diagram}: ${r.airport} ${L.on}`);
     } else {
-      diagramTool.value.textContent = L.off;
-      diagramButton.title = tabs.diagram.title = L.diagramShow(r.airport);
+      diagramTool.value.textContent = viewDiagramValue.textContent = L.off;
+      diagramButton.title = viewDiagramButton.title = L.diagramShow(r.airport);
       diagramButton.setAttribute("aria-label", `${L.diagram}: ${r.airport} ${L.off}`);
+      viewDiagramButton.setAttribute("aria-label", `${L.diagram}: ${r.airport} ${L.off}`);
     }
     plates.procedures(r.procedures, r.airport);
     shown = true;
@@ -537,7 +577,7 @@ export function freeRoam(c: Context): Promise<void> {
     if (fig.classList.contains("sc-open-find")) shutFind();
   });
   fig.addEventListener("pointerdown", (e) => {
-    if (!topRight.contains(e.target as Node) && !diagramButton.contains(e.target as Node) && !tabs.diagram.contains(e.target as Node)) results.hidden = true;
+    if (!topRight.contains(e.target as Node) && !diagramButton.contains(e.target as Node) && !viewDiagramButton.contains(e.target as Node)) results.hidden = true;
   }, { signal });
 
   const toggleDiagramNow = () => {
@@ -554,6 +594,7 @@ export function freeRoam(c: Context): Promise<void> {
     }
     results.hidden = true;
     if (fig.classList.contains("sc-open-find")) setFind(false, false);
+    if (fig.classList.contains("sc-open-view")) sheet(null);
     const turningOn = !r.diagram;
     r = toggleDiagram(r, has);
     // Turning the diagram on with no procedure shown moves the camera to the field, so the runways are in view.
@@ -561,7 +602,7 @@ export function freeRoam(c: Context): Promise<void> {
     refresh();
   };
   diagramButton.addEventListener("click", toggleDiagramNow);
-  tabs.diagram.addEventListener("click", toggleDiagramNow);
+  viewDiagramButton.addEventListener("click", toggleDiagramNow);
   // Each tool's value, on the rail and in the View sheet.
   const drawTags = () => {
     tagsTool.value.textContent = tagsOn ? L.on : L.off;
@@ -700,6 +741,7 @@ export function freeRoam(c: Context): Promise<void> {
       // The quiz has no full screen of its own: back in the page, unless the view is always full (a site's close).
       if (!c.close) goFull(false);
       off.abort();
+      routePlanner.destroy();
       plates.destroy();
       for (const x of [openButton, head, topLeft, topRight, bottomRight, viewSheet, padEl, tabBar, summary]) x.remove();
       viewEl.removeAttribute("aria-describedby");
@@ -713,6 +755,7 @@ export function freeRoam(c: Context): Promise<void> {
     inView?.stop();
     inView = null;
     off.abort();
+    routePlanner.destroy();
     plates.destroy();
     document.documentElement.classList.remove("skycake-full");
   };
@@ -724,7 +767,15 @@ export function freeRoam(c: Context): Promise<void> {
     c.signal.addEventListener("abort", onUnmount, { once: true, signal });
   }
   sheet(null);
-  return refresh(true);
+  return refresh(true).then(() => {
+    if (signal.aborted) return;
+    if (c.initialRoute && c.initialRoute.points.length > 0) {
+      sheet("route");
+      const pts: [number, number, number?][] = c.initialRoute.points.map((p) => [p.lat, p.lon, p.elevFt ?? c.initialRoute!.cruiseFt]);
+      if (pts.length === 1) v.focusPoint(pts[0][0], pts[0][1], pts[0][2], 25);
+      else v.frameRoute(pts, 36);
+    }
+  });
 }
 
 /**

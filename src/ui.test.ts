@@ -201,6 +201,11 @@ function stubView(): View {
     numbers: () => {},
     preload: () => {},
     hints: () => {},
+    setRouteOverlay: () => {},
+    setRouteEmphasis: () => {},
+    focusPoint: () => {},
+    frameRoute: () => {},
+    flyLine: () => {},
     dispose: () => {},
   };
 }

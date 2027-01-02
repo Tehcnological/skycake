@@ -3,6 +3,7 @@ import { type Procedure } from "./procedure.js";
 import { type Scene } from "./scene.js";
 import type { Labels } from "./ui.js";
 import type { View } from "./viewer.js";
+import type { RoutePlan } from "./route.js";
 export type Context = {
     fig: HTMLElement;
     view: View;
@@ -30,6 +31,10 @@ export type Context = {
     back?: () => void;
     /** Mount lifecycle abort signal: tears down external listeners and observers on unmount/remount. */
     signal?: AbortSignal;
+    /** Optional pre-populated RoutePlan (e.g. decoded from ?route=) to open in the Route Planner. */
+    initialRoute?: RoutePlan | null;
+    /** Optional area id for offline saved routes and share links. */
+    areaId?: string;
 };
 export declare function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string | boolean | undefined>, ...kids: (Node | string)[]): HTMLElementTagNameMap[K];
 /** An inline stroke icon built as elements, so strict CSPs allow it. */
@@ -38,6 +43,7 @@ export declare const ICONS: {
     layers: string[];
     search: string[];
     procedure: string[];
+    route: string[];
     diagram: string[];
     tags: string[];
     view: string[];

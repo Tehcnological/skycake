@@ -10,6 +10,7 @@ import type { Quiz, QuizResult } from "./quiz.js";
 import type { Walkthrough } from "./walkthrough.js";
 import { STEPS, browserStorage, initial, store } from "./a11y.js";
 import type { Context } from "./freeroam.js";
+import type { RoutePlan } from "./route.js";
 
 /** On-screen words. Each site can supply its own; these are placeholders. */
 export type Labels = {
@@ -21,6 +22,7 @@ export type Labels = {
   noMatches: string;
   remove: (name: string) => string;
   procedureTab: string;
+  routeTab: string;
   viewTab: string;
   controls: string;
   diagram: string;
@@ -164,6 +166,7 @@ export const LABELS: Labels = {
   noMatches: "no matches",
   remove: (name) => `remove ${name}`,
   procedureTab: "procedure",
+  routeTab: "route",
   viewTab: "view",
   controls: "controls",
   diagram: "diagram",
@@ -304,6 +307,10 @@ export type Options = {
   mode?: "explore" | { walkthrough: Walkthrough; next?: { label: string; href: string } } | QuizMode;
   /** A quiz calls this after each answer and at its end. skycake stores nothing; the site decides what to keep. */
   onResult?: (r: QuizResult) => void;
+  /** Optional initial route plan (e.g. decoded from ?route=) to pre-populate and open the Route Planner. */
+  route?: RoutePlan;
+  /** Optional area identifier for offline saved route tagging and share links. */
+  areaId?: string;
   /** Accessibility mode, driven by the site's own toggle (instrumentready.com: a11yOn()). Left out, skycake shows its own
    * button in free roam and keeps it per browser as "skycake-a11y". See docs/accessibility.md. */
   a11y?: boolean;
@@ -486,7 +493,23 @@ export async function mount(host: HTMLElement, o: Options): Promise<void> {
       return;
     }
     const airport = o.airport ?? null;
-    const context: Context = { fig, view: v, data, first: firstScene(o, data, (m) => console.warn(m)), airport, labels: L, procedures, url, startScale: START_SCALE, close: o.close, a11y: a11y.on, title: o.title, signal };
+    const context: Context = {
+      fig,
+      view: v,
+      data,
+      first: firstScene(o, data, (m) => console.warn(m)),
+      airport,
+      labels: L,
+      procedures,
+      url,
+      startScale: START_SCALE,
+      close: o.close,
+      a11y: a11y.on,
+      title: o.title,
+      signal,
+      ...(o.route ? { initialRoute: o.route } : {}),
+      ...(o.areaId ? { areaId: o.areaId } : {}),
+    };
     view.append(h("div", { class: "sc-pen-zoom", role: "group", "aria-label": L.camera.group }, ...zoomButtons(context)));
     // Free roam's new controls are always built and shown by CSS, so the switch changes the mode in place.
     if (a11y.row)

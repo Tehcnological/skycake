@@ -1,7 +1,8 @@
 import { type AirspaceFile, type Area, type ChartName, type Kind } from "./airspace.js";
 import { type Obstacle } from "./obstacles.js";
-import { type Procedure } from "./procedure.js";
+import { type Point, type Procedure } from "./procedure.js";
 import type { Camera, Resolved } from "./scene.js";
+import { type RouteSceneInput } from "./route-scene.js";
 /** over: drawn over the rest, without hiding what is behind it. */
 type Style = {
     color: number;
@@ -63,6 +64,16 @@ export type View = {
     obstacles(on: boolean): Promise<void>;
     /** Accessibility mode: no motion, forgiving taps, wider area rims and walls, airport tags out of the tab order. */
     setA11y(on: boolean): void;
+    /** Renders or clears the 3D route overlay (path, pins, TOC/TOD, D-6 illustrative SID climb, D-5 airspace emphasis). */
+    setRouteOverlay(input: RouteSceneInput | null): void;
+    /** Applies or restores D-5 route airspace emphasis (dims non-intersecting airspace, highlights entered areas). */
+    setRouteEmphasis(areaIds: readonly string[] | null): void;
+    /** Smoothly pans the camera to focus a geographic coordinate (used by vertical profile clicks and route waypoints). */
+    focusPoint(lat: number, lon: number, altFt?: number, distanceNm?: number): void;
+    /** Frames a set of geographic points (e.g. an entire route or walkthrough leg). */
+    frameRoute(points: readonly [lat: number, lon: number, altFt?: number][], tiltDeg?: number): void;
+    /** Drives the 3D airplane along an arbitrary geodesic flight line (used by Route Walkthrough); null clears it. */
+    flyLine(line: Point[] | null, t?: number): void;
     /** Stops the animation loop, disconnects observers and listeners, and releases GPU and DOM resources. */
     dispose(): void;
 };

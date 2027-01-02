@@ -1,7 +1,7 @@
 // skycake viewer, the standalone app. The start screen lists the areas, each with its offline download and the date its
 // data is current through; ?area=phoenix opens one full screen (and ?scene={...} a first scene, as in the demo).
 // Every on-screen word here is a placeholder for Chris's copy.
-import { browserStorage, mount, store, stored } from "../src/index.js";
+import { browserStorage, decodeRouteParam, mount, store, stored } from "../src/index.js";
 import { cacheLockName, pruneOrphanCaches, SAVED_MARK } from "../src/offline.js";
 import { startTour } from "./tour.js";
 
@@ -297,6 +297,11 @@ try {
     } catch {
       console.warn("skycake: ignoring a scene that is not JSON");
     }
+    const rawRoute = params.get("route");
+    const initialRoute = rawRoute ? decodeRouteParam(rawRoute) : null;
+    if (rawRoute && !initialRoute) {
+      console.warn("skycake: ignoring malformed ?route= parameter");
+    }
     // replace, so Back after Close doesn't reopen the map.
     const a = manifest.areas[chosenArea];
     const title = { name: TEXT.names[chosenArea] ?? chosenArea, note: note(map ?? a, new Date().toISOString().slice(0, 10), map ? undefined : await savedThrough(chosenArea, a)) };
@@ -308,7 +313,14 @@ try {
       progress.value = n;
       statusText.textContent = `${tutorial ? "tutorial" : title.name}: ${words}…`;
     });
-    await mount(root, { base: `${map ? "maps" : "data"}/${chosenArea}/`, title, close: closeToHome, ...(scene && { scene }) });
+    await mount(root, {
+      base: `${map ? "maps" : "data"}/${chosenArea}/`,
+      title,
+      close: closeToHome,
+      areaId: chosenArea,
+      ...(scene && { scene }),
+      ...(initialRoute && { route: initialRoute }),
+    });
     status.remove();
     if (tutorial) {
       const fig = root.querySelector<HTMLElement>(".skycake");

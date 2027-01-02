@@ -73,7 +73,7 @@
 html.skycake-full, html.skycake-full body { overflow: hidden; overscroll-behavior: none; }
 /* Open full screen, every gesture belongs to the view; only the lists still scroll. */
 .skycake.full { position: fixed; inset: 0; z-index: 100; border: 0; border-radius: 0; touch-action: none; }
-.skycake.full .sc-kinds, .skycake.full .sc-results, .skycake.full .sc-chips, .skycake.full .sc-vs { touch-action: pan-y; }
+.skycake.full .sc-kinds, .skycake.full .sc-results, .skycake.full .sc-chips, .skycake.full .sc-vs, .skycake.full .sc-route-panel, .skycake.full .sc-rp-body { touch-action: pan-y; }
 .skycake .view { position: relative; height: max(560px, calc(100svh - 200px)); cursor: grab; touch-action: none; overflow: hidden; }
 .skycake.full .view { flex: 1; height: auto; min-height: 0; }
 .skycake .view canvas { display: block; width: 100%; height: 100%; }
@@ -158,8 +158,8 @@ html.skycake-full, html.skycake-full body { overflow: hidden; overscroll-behavio
 .skycake:has(.sc-where) .sc-tl { top: calc(var(--sc-gap) + 52px); max-height: calc(100% - 2 * var(--sc-gap) - 52px); }
 }
 .skycake .sc-tl .sc-pill { flex: none; }
-/* Above the tool rail (six rows and its padding); the shown procedures scroll when they do not fit. */
-.skycake .sc-tr { right: var(--sc-gap); top: var(--sc-gap); width: min(340px, calc(100% - 244px)); max-height: calc(100% - 3 * var(--sc-gap) - 6 * var(--sc-row) - 16px); }
+/* Above the tool rail (seven rows and its padding); the shown procedures scroll when they do not fit. */
+.skycake .sc-tr { right: var(--sc-gap); top: var(--sc-gap); width: min(340px, calc(100% - 244px)); max-height: calc(100% - 3 * var(--sc-gap) - 7 * var(--sc-row) - 16px); }
 .skycake .sc-findrow { display: flex; gap: 4px; flex: none; }
 .skycake .sc-findrow .sc-search { flex: 1; min-width: 0; }
 .skycake .sc-findrow .sc-pill { flex: none; }
@@ -560,7 +560,7 @@ html.skycake-full, html.skycake-full body { overflow: hidden; overscroll-behavio
 /* The mode's own toggle, when the site has none: a symbol under the tool rail; on a phone, in the header. */
 .skycake .sc-head .sc-a11y-toggle { display: none; }
 /* The search panel stops above the rail, the toggle (one more row) and its gap too. */
-.skycake:has(.sc-a11y-toggle) .sc-tr { max-height: calc(100% - 3 * var(--sc-gap) - 7 * var(--sc-row) - 22px); }
+.skycake:has(.sc-a11y-toggle) .sc-tr { max-height: calc(100% - 3 * var(--sc-gap) - 8 * var(--sc-row) - 22px); }
 @media (max-width: 860px) {
   .skycake:has(.sc-a11y-toggle) .sc-tr { max-height: calc((100% - var(--sc-headh) - var(--sc-tabs)) * 0.6); }
   .skycake .sc-head .sc-a11y-toggle { display: flex; flex: none; border-color: transparent; background: none; }
@@ -639,3 +639,164 @@ html.skycake-full, html.skycake-full body { overflow: hidden; overscroll-behavio
 .skycake.sc-plate-question .sc-caption { position: static; align-self: flex-start; margin: 6px var(--sc-gap); }
 .skycake.sc-plate-question .sc-quiz { position: static; transform: none; width: 100%; margin: 0; }
 .skycake .sc-plate-choices:not(:focus-within) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* Route Planner 1.5.0: docked desktop panel, phone bottom sheet, SVG vertical profile,
+   D-2 map-picking banner, 3D route tags, and Route Walkthrough player. */
+.skycake .sc-vs-diagram { width: 100%; padding: 0; border-bottom: 1px solid var(--sc-hairline); }
+.skycake.sc-route-picking .view { cursor: crosshair; }
+.skycake .sc-rp-pick-banner { position: absolute; z-index: 5; left: 50%; top: var(--sc-gap); transform: translateX(-50%); display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid var(--sc-mark); background: var(--sc-panel); color: var(--sc-ink); font: 600 13px var(--sc-head); }
+.skycake .sc-route-panel { position: absolute; z-index: 4; left: var(--sc-gap); top: var(--sc-gap); bottom: 40px; width: min(410px, calc(100% - 2 * var(--sc-gap) - 170px)); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--sc-edge); background: var(--sc-panel); color: var(--sc-ink); animation: sc-drop-in 0.2s var(--sc-ease) both; }
+@media (min-width: 861px) {
+  .skycake:has(.sc-where) .sc-route-panel { top: calc(var(--sc-gap) + 52px); }
+  .skycake:has(.sc-quiz-back) .sc-route-panel { top: calc(var(--sc-gap) + var(--sc-row) + 6px); }
+  .skycake.sc-plate:not(.sc-plate-full) .sc-route-panel { width: min(390px, calc(100% - var(--sc-share) * 100% - 2 * var(--sc-gap))); }
+  .skycake[data-a11y] .sc-route-panel { bottom: 204px; }
+}
+.skycake .sc-rp-head { display: flex; align-items: center; gap: 6px; flex: none; min-height: var(--sc-row); padding: 0 2px 0 12px; border-bottom: 1px solid var(--sc-hairline); background: var(--sc-bar); }
+.skycake .sc-rp-title { flex: 1; margin: 0; font: 500 15px/1 var(--sc-head); color: var(--sc-ink); }
+.skycake .sc-rp-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); flex: none; border-bottom: 1px solid var(--sc-hairline); background: var(--sc-bar); }
+.skycake .sc-rp-tab { min-height: 36px; padding: 0 6px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--sc-muted); font: 500 13px/1 var(--sc-head); cursor: pointer; transition: color 0.14s, border-color 0.16s var(--sc-ease); }
+.skycake .sc-rp-tab:hover { color: var(--sc-ink); }
+.skycake .sc-rp-tab[aria-selected="true"] { color: var(--sc-ink); font-weight: 600; border-bottom-color: var(--sc-mark); }
+.skycake .sc-rp-status { flex: none; margin: 0; padding: 6px 12px; border-bottom: 1px solid var(--sc-hairline); background: var(--sc-sel); color: var(--sc-ink); font: 500 12.5px/17px var(--sc-sans); }
+.skycake .sc-rp-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; }
+.skycake .sc-rp-row-form { display: flex; gap: 6px; align-items: center; }
+.skycake .sc-rp-input, .skycake .sc-rp-select { box-sizing: border-box; width: 100%; min-width: 0; height: 34px; padding: 0 8px; border: 1px solid var(--sc-frame); border-radius: var(--sc-r-ctl); background: var(--sc-side); color: var(--sc-ink); font: 400 13px var(--sc-sans); }
+.skycake .sc-rp-input-sm { height: 30px; font-size: 12.5px; }
+.skycake .sc-rp-input:focus, .skycake .sc-rp-select:focus { border-color: var(--sc-mark); outline: none; }
+.skycake .sc-rp-select option { background: var(--sc-panel); color: var(--sc-ink); }
+.skycake .sc-rp-btn { flex: none; min-height: 34px; padding: 0 10px; border: 1px solid var(--sc-frame); border-radius: var(--sc-r-ctl); background: var(--sc-side); color: var(--sc-ink); font: 500 13px/1 var(--sc-head); cursor: pointer; transition: background-color 0.14s, border-color 0.14s, color 0.14s; }
+.skycake .sc-rp-btn:hover:not(:disabled) { background: var(--sc-hover); border-color: var(--sc-mark); }
+.skycake .sc-rp-btn:disabled { opacity: 0.45; cursor: default; }
+.skycake .sc-rp-btn-primary, .skycake .sc-rp-add-pt[aria-pressed="true"] { border-color: var(--sc-tile); background: var(--sc-tile); color: var(--sc-tile-ink); font-weight: 600; }
+.skycake .sc-rp-btn-primary:hover:not(:disabled), .skycake .sc-rp-add-pt[aria-pressed="true"]:hover { background: color-mix(in srgb, var(--sc-tile) 85%, #000); }
+.skycake .sc-rp-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font: 400 12px var(--sc-sans); color: var(--sc-muted); }
+.skycake .sc-rp-filter-note { color: var(--sc-muted); }
+.skycake .sc-rp-filter-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border: 1px solid var(--sc-hairline); background: var(--sc-side); color: var(--sc-soft); cursor: pointer; }
+.skycake .sc-rp-filter-pill input { margin: 0; accent-color: var(--sc-tile); }
+.skycake .sc-rp-search-list { display: flex; flex-direction: column; max-height: 170px; overflow-y: auto; border: 1px solid var(--sc-hairline); background: var(--sc-side); }
+.skycake .sc-rp-search-item { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 8px; border: 0; border-bottom: 1px solid var(--sc-hairline); background: none; color: var(--sc-ink); font: 400 13px var(--sc-sans); text-align: left; cursor: pointer; }
+.skycake .sc-rp-search-item:hover { background: var(--sc-hover); }
+.skycake .sc-rp-code { flex: none; font: 600 12.5px var(--sc-mono); color: var(--sc-mark); }
+.skycake .sc-rp-label, .skycake .sc-rp-wpt-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sc-soft); }
+.skycake .sc-rp-badge { flex: none; padding: 1px 5px; border: 1px solid var(--sc-frame); font: 600 10.5px/14px var(--sc-mono); color: var(--sc-ink); }
+.skycake .sc-rp-badge-warn { border-color: #d97706; background: rgb(217 119 6 / 0.2); color: #fcd34d; }
+.skycake .sc-rp-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.skycake .sc-rp-summary-strip { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--sc-hairline); background: var(--sc-side); }
+.skycake .sc-rp-stat-row, .skycake .sc-rp-nav-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(68px, 1fr)); gap: 6px; }
+.skycake .sc-rp-stat { display: flex; flex-direction: column; gap: 2px; padding: 4px 6px; background: var(--sc-panel); border: 1px solid var(--sc-hairline); }
+.skycake .sc-rp-stat span { font: 400 11px var(--sc-sans); color: var(--sc-muted); }
+.skycake .sc-rp-stat b { font: 600 12.5px var(--sc-mono); color: var(--sc-ink); }
+.skycake .sc-rp-waypoints { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.skycake .sc-rp-wpt-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 6px; border: 1px solid var(--sc-hairline); background: var(--sc-side); }
+.skycake .sc-rp-wpt-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 2px 0; border: 0; background: none; color: var(--sc-ink); font: 400 13px var(--sc-sans); text-align: left; cursor: pointer; }
+.skycake .sc-rp-role { flex: none; padding: 1px 4px; font: 700 10px/13px var(--sc-mono); color: #0c0c0c; }
+.skycake .sc-rp-role-dep { background: #22c55e; }
+.skycake .sc-rp-role-wpt { background: #f59e0b; }
+.skycake .sc-rp-role-dest { background: #38bdf8; }
+.skycake .sc-rp-wpt-btns { display: flex; gap: 2px; flex: none; }
+.skycake .sc-rp-icon-btn { min-width: 28px; min-height: 28px; padding: 0; border: 1px solid var(--sc-hairline); background: var(--sc-panel); color: var(--sc-soft); font: 600 13px/1 var(--sc-mono); cursor: pointer; }
+.skycake .sc-rp-icon-btn:hover:not(:disabled) { background: var(--sc-hover); color: var(--sc-ink); border-color: var(--sc-mark); }
+.skycake .sc-rp-icon-btn:disabled { opacity: 0.35; cursor: default; }
+.skycake .sc-rp-access-warn { flex: 1 0 100%; margin: 2px 0 0; font: 400 11.5px/15px var(--sc-sans); color: #fcd34d; }
+.skycake .sc-rp-section { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--sc-hairline); background: var(--sc-side); }
+.skycake .sc-rp-section summary { font: 600 13px var(--sc-head); color: var(--sc-ink); cursor: pointer; }
+.skycake .sc-rp-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.skycake .sc-rp-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.skycake .sc-rp-grid-4 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.skycake .sc-rp-field { display: flex; flex-direction: column; gap: 3px; font: 400 11.5px var(--sc-sans); color: var(--sc-muted); }
+.skycake .sc-rp-seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); height: 34px; border: 1px solid var(--sc-frame); }
+.skycake .sc-rp-seg-btn { border: 0; background: var(--sc-panel); color: var(--sc-muted); font: 600 12.5px var(--sc-head); cursor: pointer; }
+.skycake .sc-rp-seg-btn[aria-pressed="true"] { background: var(--sc-tile); color: var(--sc-tile-ink); }
+.skycake .sc-rp-rule-note { font: 400 12px/16px var(--sc-sans); color: var(--sc-soft); }
+.skycake .sc-rp-link-btn { padding: 1px 6px; border: 1px solid var(--sc-mark); background: var(--sc-sel); color: var(--sc-ink); font: 600 11.5px var(--sc-mono); cursor: pointer; }
+.skycake .sc-rp-alert { margin: 0; padding: 7px 9px; border-left: 3px solid var(--sc-mark); background: var(--sc-panel); font: 400 12px/16px var(--sc-sans); color: var(--sc-ink); }
+.skycake .sc-rp-alert-danger { border-left-color: #ef4444; background: rgb(239 68 68 / 0.14); }
+.skycake .sc-rp-alert-info { border-left-color: #7dd3fc; background: rgb(125 211 252 / 0.12); }
+.skycake .sc-rp-conflict-text { color: #fca5a5; font-weight: 600; }
+.skycake .sc-rp-warn { margin: 0; font: 500 12px/16px var(--sc-sans); color: #fcd34d; }
+.skycake .sc-rp-hint, .skycake .sc-rp-empty { margin: 0; font: 400 12px/17px var(--sc-sans); color: var(--sc-muted); }
+.skycake .sc-rp-disclaimer { margin: 4px 0 0; padding-top: 6px; border-top: 1px solid var(--sc-hairline); font: 400 11px/15px var(--sc-sans); color: var(--sc-muted); }
+
+/* Navigation log table */
+.skycake .sc-rp-table-wrap { overflow-x: auto; border: 1px solid var(--sc-hairline); background: var(--sc-side); }
+.skycake .sc-rp-table { width: 100%; border-collapse: collapse; font: 400 11.5px/15px var(--sc-sans); color: var(--sc-ink); }
+.skycake .sc-rp-table th, .skycake .sc-rp-table td { padding: 5px 6px; border-bottom: 1px solid var(--sc-hairline); text-align: left; white-space: nowrap; }
+.skycake .sc-rp-table th { background: var(--sc-bar); color: var(--sc-muted); font: 600 11px var(--sc-head); }
+.skycake .sc-rp-table .sc-rp-mono { font-family: var(--sc-mono); }
+.skycake .sc-rp-tr-warn { background: rgb(239 68 68 / 0.14); }
+
+/* Vertical profile SVG */
+.skycake .sc-rp-profile-readout { padding: 6px 8px; border: 1px solid var(--sc-hairline); background: var(--sc-side); font: 500 11.5px/16px var(--sc-mono); color: var(--sc-soft); }
+.skycake .sc-rp-svg { width: 100%; height: auto; display: block; border: 1px solid var(--sc-hairline); background: var(--sc-side); cursor: crosshair; }
+.skycake .sc-rp-plot-bg { fill: #0d1117; stroke: var(--sc-hairline); stroke-width: 1; }
+.skycake .sc-rp-grid { stroke: rgb(255 255 255 / 0.08); stroke-width: 1; }
+.skycake .sc-rp-axis-x, .skycake .sc-rp-axis-y { fill: var(--sc-muted); font: 500 9.5px var(--sc-mono); }
+.skycake .sc-rp-terrain { fill: rgb(120 132 148 / 0.45); stroke: #94a3b8; stroke-width: 1.2; }
+.skycake .sc-rp-maxdem { fill: none; stroke: #cbd5e1; stroke-width: 1; stroke-dasharray: 2 2; }
+.skycake .sc-rp-planned { fill: none; stroke: #f59e0b; stroke-width: 2.2; }
+.skycake .sc-rp-mea { stroke: #00a7c4; stroke-width: 1.6; stroke-dasharray: 4 3; }
+.skycake .sc-rp-mea-label { fill: #38bdf8; font: 600 9px var(--sc-mono); }
+.skycake .sc-rp-illustrative { fill: none; stroke: #7dd3fc; stroke-width: 2; stroke-dasharray: 3 3; }
+.skycake .sc-rp-conflict-dot { fill: #ef4444; stroke: #fff; stroke-width: 1; }
+.skycake .sc-rp-warn-band { fill: rgb(239 68 68 / 0.2); }
+.skycake .sc-rp-slab { stroke-width: 1; }
+.skycake .sc-rp-slab-blue { fill: rgb(47 107 255 / 0.18); stroke: rgb(82 164 255 / 0.7); }
+.skycake .sc-rp-slab-magenta { fill: rgb(208 52 156 / 0.18); stroke: rgb(208 52 156 / 0.7); }
+.skycake .sc-rp-slab-orange { fill: rgb(255 122 26 / 0.2); stroke: rgb(255 122 26 / 0.75); }
+.skycake .sc-rp-slab-red { fill: rgb(200 48 60 / 0.22); stroke: rgb(239 68 68 / 0.8); }
+.skycake .sc-rp-slab-classa { fill: rgb(148 163 184 / 0.14); stroke: rgb(148 163 184 / 0.55); }
+.skycake .sc-rp-slab-gray { fill: rgb(125 138 150 / 0.2); stroke: rgb(125 138 150 / 0.65); }
+.skycake .sc-rp-slab-label { fill: var(--sc-ink); font: 600 8.5px var(--sc-mono); pointer-events: none; }
+.skycake .sc-rp-phase-dot.sc-rp-toc { fill: #38bdf8; stroke: #0c0c0c; stroke-width: 1.2; }
+.skycake .sc-rp-phase-dot.sc-rp-tod { fill: #a78bfa; stroke: #0c0c0c; stroke-width: 1.2; }
+.skycake .sc-rp-phase-label { fill: var(--sc-ink); font: 700 9px var(--sc-mono); }
+.skycake .sc-rp-cursor { stroke: var(--sc-ink); stroke-width: 1; stroke-dasharray: 2 2; pointer-events: none; }
+.skycake .sc-rp-cursor-dot { fill: #f59e0b; stroke: #fff; stroke-width: 1.2; pointer-events: none; }
+.skycake .sc-rp-legend { display: flex; flex-wrap: wrap; gap: 10px; font: 400 11px var(--sc-sans); color: var(--sc-soft); }
+.skycake .sc-rp-leg-item::before { content: ""; display: inline-block; width: 14px; height: 3px; margin-right: 5px; vertical-align: middle; }
+.skycake .sc-rp-leg-plan::before { background: #f59e0b; }
+.skycake .sc-rp-leg-terr::before { background: #94a3b8; }
+.skycake .sc-rp-leg-mea::before { background: repeating-linear-gradient(90deg, #00a7c4 0 4px, transparent 4px 7px); }
+.skycake .sc-rp-leg-ill::before { background: repeating-linear-gradient(90deg, #7dd3fc 0 3px, transparent 3px 6px); }
+
+/* Saved routes list */
+.skycake .sc-rp-saved-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+.skycake .sc-rp-saved-row { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--sc-hairline); background: var(--sc-side); }
+.skycake .sc-rp-saved-load { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 0; border: 0; background: none; color: var(--sc-ink); text-align: left; cursor: pointer; }
+.skycake .sc-rp-saved-load b { font: 600 13px var(--sc-head); }
+.skycake .sc-rp-saved-meta { font: 400 11px var(--sc-mono); color: var(--sc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Route walkthrough bar */
+.skycake .sc-rp-walkthrough { position: absolute; z-index: 5; left: 50%; bottom: 42px; transform: translateX(-50%); width: min(560px, calc(100% - 2 * var(--sc-gap))); display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--sc-mark); background: var(--sc-panel); color: var(--sc-ink); }
+.skycake .sc-rp-wt-caption { margin: 0; font: 600 14px/19px var(--sc-head); }
+.skycake .sc-rp-wt-meta { margin: 0; font: 400 12px/16px var(--sc-sans); color: var(--sc-soft); }
+.skycake .sc-rp-wt-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.skycake .sc-rp-wt-count { margin-left: auto; font: 600 12px var(--sc-mono); color: var(--sc-muted); }
+
+/* 3D Route floating tags */
+.skycake .view .tag.rt-pin, .skycake .view .tag.rt-phase, .skycake .view .tag.rt-illustrative { z-index: 2; display: inline-flex; align-items: center; gap: 5px; padding: 2px 6px; border: 1.5px solid #f59e0b; border-radius: 4px; background: #14171cf0; color: #fff; font: 700 11px/1.25 var(--sc-mono); }
+.skycake .view .tag.rt-dep { border-color: #22c55e; }
+.skycake .view .tag.rt-dest { border-color: #38bdf8; }
+.skycake .view .tag.rt-toc { border-color: #38bdf8; color: #bae6fd; }
+.skycake .view .tag.rt-tod { border-color: #a78bfa; color: #ddd6fe; }
+.skycake .view .tag.rt-illustrative { border-color: #7dd3fc; border-style: dashed; color: #e0f2fe; }
+.skycake .view .tag.rt-illustrative.rt-conflict { border-color: #ef4444; color: #fecaca; }
+.skycake .view .tag .rt-badge { padding: 0 4px; border-radius: 3px; background: #d97706; color: #0c0c0c; font-size: 9.5px; }
+
+@media (max-width: 860px) {
+  .skycake .sc-route-panel { left: 0; right: 0; top: auto; bottom: var(--sc-tabs); width: auto; max-height: 64svh; border-width: 1px 0 0; border-color: var(--sc-hairline); border-bottom: 34px solid var(--sc-panel); animation: sc-sheet-up 0.22s var(--sc-ease) both; }
+  .skycake[data-a11y] .sc-route-panel { border-bottom-width: 40px; }
+  .skycake.sc-route-picking .sc-route-panel { display: none; }
+  .skycake .sc-rp-pick-banner { top: auto; bottom: calc(var(--sc-tabs) + 38px); }
+  .skycake .sc-rp-walkthrough { left: var(--sc-gap); right: var(--sc-gap); bottom: calc(var(--sc-tabs) + 36px); width: auto; transform: none; }
+  .skycake .sc-rp-input, .skycake .sc-rp-select { font-size: 16px; height: 40px; }
+  .skycake .sc-rp-btn { min-height: 40px; }
+}
+.skycake[data-a11y] .sc-rp-btn, .skycake[data-a11y] .sc-rp-tab, .skycake[data-a11y] .sc-rp-input, .skycake[data-a11y] .sc-rp-select, .skycake[data-a11y] .sc-rp-icon-btn { min-height: 48px; font-size: 16px; }
+.skycake[data-a11y] .sc-rp-icon-btn { min-width: 48px; }
+.skycake[data-a11y] .sc-rp-seg { height: 48px; }
+@media (forced-colors: active) {
+  .skycake .sc-route-panel, .skycake .sc-rp-pick-banner, .skycake .sc-rp-walkthrough { border-color: CanvasText; }
+  .skycake .sc-rp-tab[aria-selected="true"] { border-bottom-color: Highlight; }
+}

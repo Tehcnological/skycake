@@ -13,6 +13,7 @@ export const LABELS = {
     noMatches: "no matches",
     remove: (name) => `remove ${name}`,
     procedureTab: "procedure",
+    routeTab: "route",
     viewTab: "view",
     controls: "controls",
     diagram: "diagram",
@@ -309,7 +310,23 @@ export async function mount(host, o) {
             return;
         }
         const airport = o.airport ?? null;
-        const context = { fig, view: v, data, first: firstScene(o, data, (m) => console.warn(m)), airport, labels: L, procedures, url, startScale: START_SCALE, close: o.close, a11y: a11y.on, title: o.title, signal };
+        const context = {
+            fig,
+            view: v,
+            data,
+            first: firstScene(o, data, (m) => console.warn(m)),
+            airport,
+            labels: L,
+            procedures,
+            url,
+            startScale: START_SCALE,
+            close: o.close,
+            a11y: a11y.on,
+            title: o.title,
+            signal,
+            ...(o.route ? { initialRoute: o.route } : {}),
+            ...(o.areaId ? { areaId: o.areaId } : {}),
+        };
         view.append(h("div", { class: "sc-pen-zoom", role: "group", "aria-label": L.camera.group }, ...zoomButtons(context)));
         // Free roam's new controls are always built and shown by CSS, so the switch changes the mode in place.
         if (a11y.row)

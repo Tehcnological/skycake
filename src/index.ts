@@ -130,6 +130,33 @@ export {
   type SavedRoute,
   type StorageLike,
 } from "./route-store.js";
+export {
+  ROUTE_DIM_NO_CROSSINGS_OPACITY,
+  ROUTE_DIM_OPACITY,
+  RouteEmphasisController,
+  buildRouteSceneModel,
+  createRouteSceneLayer,
+  disposeRouteObject,
+  type RouteEmphasisSnapshot,
+  type RouteSceneConflictTick,
+  type RouteSceneIllustrativeModel,
+  type RouteSceneInput,
+  type RouteSceneLayer,
+  type RouteSceneLayerDeps,
+  type RouteSceneModel,
+  type RouteScenePhaseMarker,
+  type RouteSceneTag,
+  type RouteSceneWaypointPin,
+} from "./route-scene.js";
+export {
+  buildProfileSvg,
+  createRoutePlanner,
+  facilityBadgesOf,
+  snapMapPoint,
+  type ProfileSvgHandlers,
+  type RoutePlannerCallbacks,
+  type RoutePlannerHandle,
+} from "./route-ui.js";
 export type { PlateRef, Scene, Target } from "./scene.js";
 export type { ChartEntry } from "./tpp.js";
 export type { Question } from "./question.js";
